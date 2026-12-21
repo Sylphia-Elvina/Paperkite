@@ -14,16 +14,17 @@
 - [x] **工程化加固与 Windows 正式打包**：建立 Vitest 前端单测护栏并扩展 Rust 同步/快照边界单测；完成 `CatalogSidebar.vue`、`workspace.ts` 与 `App.vue` 热点模块单一职责拆分、迁移 `@lucide/vue`；配置中文 NSIS/WiX 打包并产出 Windows 正式安装程序（2026-12-21）
 - [x] **交互体验全面打磨与架构升级**：落地圆角纸鸢图标与英文安装目录 `Paperkite`、离线高清晰度霞鹜文楷字体、真实全角首行缩进/段间空行与一键排版（默认行距 1.75 / 段距 0.1em）、设定与笔记统一标签分组与标签管理（中文顿号 `、` 分隔、无 `#`、纵向换行不滚动、支持拖动排序）、多总纲 CRUD 与三分组大纲（正文/大纲词库高亮）、现代查找/替换可折叠结果侧栏、我的页面三级导航与三主题平等单选、新建书籍仅建空书不自动打开、双端常用功能自定义显示隐藏与拖动排序、导入导出图标语义统一、全站自定义弹窗/右键菜单及文案严格脱敏规范；Vitest 扩展至 31 项、Rust 14 项全绿通过（2026-12-21）
 - [x] **v1.0.1 体验修复与双端图标统一**：修复弹窗内划选拖出误关闭（全局 `v-backdrop-close` 指令）、修复导入书籍每章开头丢失首行缩进、双端常用功能新增「隐藏本章剧情」、通过 Adaptive Icon 清单与 Android CI 同步将手机端图标与桌面端完全统一（2026-12-21）
+- [x] **v1.1.0 双端体验修复与功能迭代（6 修 + 10 优 + 运行日志）**：修复 `[object Object]` 错误渲染、移动端四弹窗安全区与「导入与导出」拆分、移动端目录长按拖拽与菜单冲突、Android 触控蓝框、左抽屉章纲标题不一致及 Windows WebView2 图标悬停提示偶发不显示（新增全局自定义 `AppTooltip` 浮层并补齐 12 处关闭按钮 `title`）；落地 Windows NSIS 直接覆盖更新与应用内一键下载安装、书架菜单统一、安卓书籍页瘦身、移动端目录操作菜单化、双端统一正文滚动流与「章纲」图钉置顶切换（含常用功能「章纲」激活态显隐）、桌面右侧栏精简、快捷标点长按排序、新书默认空总纲、回收站自动清理时长配置与双端防膨胀滚动运行日志系统（累计 66 个 IPC，Vitest 48 项 + Rust 24 项单测全绿）（2026-12-21）
 - [ ] **Phase 5+**：按实际写作体验反馈迭代细节，并按需推进插件化扩展（日更热力图、正文批注、DOCX/EPUB 导出等）
 
 ## 本机环境基线（已验证）
 
-- **Windows 桌面构建**：Node.js `v26.8.1`、npm `11.19.0`、Rust `1.100.1`（`stable-x86_64-pc-windows-msvc`）、Visual Studio Community 2026 (C++ 工具)、WebView2 `159.0`、Git `2.54.0`。
-- **Android 打包链路**：采用统一双端 GitHub Actions 流水线（`.github/workflows/release.yml`）云端自动构建（Windows NSIS/MSI + Android APK，自动汇总发布至 GitHub Releases），本机免装大体积 Android SDK/NDK；本机已备 Java 25 `keytool` 可随时 3 秒生成自用签名密钥。
+- **Windows 桌面开发校验**：Node.js `v26.8.1`、npm `11.19.0`、Rust `1.100.1`（`stable-x86_64-pc-windows-msvc`）、Visual Studio Community 2026 (C++ 工具)、WebView2 `159.0`、Git `2.54.0`、`gh` CLI（已登录）。本地仅用于开发调试与快速测试（`typecheck` / `test` / `build` / `cargo test`），**发版无需本地执行 `tauri build`**。
+- **双端云端自动构建与发布**：采用统一双端 GitHub Actions 流水线（`.github/workflows/release.yml`），**推送 `v*` 标签（如 `v1.0.1`）后自动并行构建 Windows 安装包与 Android APK 并汇总发布至 GitHub Releases**，本机免本地打包、免装大体积 Android SDK/NDK；本机已备 Java 25 `keytool` 可随时 3 秒生成自用签名密钥。
 
 ## 下一步待办（双端日常试用与 Phase 5+ 预留）
 
-1. 在 Windows 端安装体验 `v1.0.1` 安装包，并结合 Android 端实测新图标、WebDAV 增量同步、冲突 Diff 合并、应用内手动检查更新与长篇写作手感。
+1. 在 Windows 端与 Android 端实测 `v1.1.0` 安装包，验证应用内覆盖更新、运行日志、自定义悬停提示、章纲置顶与 WebDAV 增量同步手感。
 2. 收集实际使用过程中的功能与交互调整需求，优先迭代打磨体验。
 3. 体验稳定后，按需开启 Phase 5+ 插件化扩展（日更热力图、正文批注、DOCX/EPUB 导出等）。
 

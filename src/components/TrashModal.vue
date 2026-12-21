@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
-import { RotateCcw, Trash2, X } from "@lucide/vue";
+import { onMounted, ref } from "vue";
+import { Clock, RotateCcw, Trash2, X } from "@lucide/vue";
+import { isTauriRuntime } from "@/api/tauri";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { TrashItemKind } from "@/types/models";
+import { formatErrorMessage } from "@/utils/error";
 
 const emit = defineEmits<{
   (e: "close"): void;
@@ -11,6 +13,15 @@ const emit = defineEmits<{
 
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
+const updatingRetention = ref(false);
+
+const RETENTION_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 7, label: "7 天" },
+  { value: 15, label: "15 天" },
+  { value: 30, label: "30 天" },
+  { value: 90, label: "90 天" },
+  { value: 0, label: "永不自动清理" },
+];
 
 const KIND_LABEL: Record<TrashItemKind, string> = {
   book: "作品",
@@ -26,6 +37,62 @@ function formatTime(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function remainingRetentionLabel(deletedAt: string): string | null {
+  const days = ws.trashConfig.autoPurgeDays;
+  if (!days || days <= 0) return null;
+  const deletedMs = new Date(deletedAt).getTime();
+  if (Number.isNaN(deletedMs)) return null;
+  const expireAt = deletedMs + days * 86_400_000;
+  const remainMs = expireAt - Date.now();
+  if (remainMs <= 86_400_000) {
+    return "不足 1 天后清理";
+  }
+  return `剩余 ${Math.ceil(remainMs / 86_400_000)} 天自动清理`;
+}
+
+async function handleRetentionChange(event: Event) {
+  const selectEl = event.target as HTMLSelectElement;
+  const nextDays = Number(selectEl.value);
+  const prevDays = ws.trashConfig.autoPurgeDays;
+  if (Number.isNaN(nextDays) || nextDays === prevDays) return;
+
+  const isShortening = nextDays > 0 && (prevDays === 0 || nextDays < prevDays);
+  if (isShortening) {
+    const cutoffMs = Date.now() - nextDays * 86_400_000;
+    const expiredCount = ws.trashItems.filter((item) => {
+      const ts = new Date(item.deletedAt).getTime();
+      return !Number.isNaN(ts) && ts <= cutoffMs;
+    }).length;
+    if (expiredCount > 0) {
+      const ok = await dialog.confirm({
+        title: "缩短回收站保留时长",
+        message: `将保留时长调整为 ${nextDays} 天后，回收站中已有 ${expiredCount} 条超过 ${nextDays} 天的记录将被立即彻底删除，确定继续吗？`,
+        confirmText: "确认并清理",
+        danger: true,
+      });
+      if (!ok) {
+        selectEl.value = String(prevDays);
+        return;
+      }
+    }
+  }
+
+  if (!isTauriRuntime()) {
+    ws.trashConfig = { ...ws.trashConfig, autoPurgeDays: nextDays };
+    return;
+  }
+
+  updatingRetention.value = true;
+  try {
+    await ws.updateTrashConfig(nextDays);
+  } catch (err) {
+    selectEl.value = String(prevDays);
+    ws.errorMessage = formatErrorMessage(err);
+  } finally {
+    updatingRetention.value = false;
+  }
 }
 
 async function handleEmpty() {
@@ -52,7 +119,9 @@ async function handlePurge(id: string, title: string) {
 }
 
 onMounted(() => {
-  void ws.refreshTrash();
+  if (isTauriRuntime()) {
+    void ws.refreshTrash();
+  }
 });
 </script>
 
@@ -72,10 +141,35 @@ onMounted(() => {
           >
             清空回收站
           </button>
-          <button class="close-btn" @click="emit('close')">
+          <button class="close-btn" title="关闭" @click="emit('close')">
             <X :size="16" />
           </button>
         </div>
+      </div>
+
+      <div class="trash-retention-bar">
+        <div class="retention-left">
+          <Clock :size="13" class="retention-ico" />
+          <span>自动清理时长</span>
+          <span class="retention-hint">
+            {{
+              ws.trashConfig.autoPurgeDays === 0
+                ? "当前已关闭自动清理"
+                : "到期条目将在启动与打开回收站时自动删除"
+            }}
+          </span>
+        </div>
+        <select
+          class="retention-select"
+          :value="ws.trashConfig.autoPurgeDays"
+          :disabled="updatingRetention"
+          aria-label="回收站自动清理时长"
+          @change="handleRetentionChange"
+        >
+          <option v-for="opt in RETENTION_OPTIONS" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </option>
+        </select>
       </div>
 
       <div class="trash-body">
@@ -92,6 +186,9 @@ onMounted(() => {
             <div class="trash-meta">
               <span v-if="item.bookTitle">所属《{{ item.bookTitle }}》· </span>
               <span>删除于 {{ formatTime(item.deletedAt) }}</span>
+              <span v-if="remainingRetentionLabel(item.deletedAt)" class="trash-remain">
+                · {{ remainingRetentionLabel(item.deletedAt) }}
+              </span>
             </div>
           </div>
 
@@ -180,6 +277,50 @@ onMounted(() => {
 
 .close-btn:hover {
   background: var(--bg-hover);
+}
+
+.trash-retention-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 16px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.retention-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  flex-wrap: wrap;
+}
+
+.retention-ico {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.retention-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.retention-select {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.trash-remain {
+  color: var(--text-secondary);
 }
 
 .trash-body {
@@ -276,7 +417,7 @@ onMounted(() => {
 }
 
 @media (max-width: 767px) {
-  .modal-backdrop {
+  .modal-mask {
     padding: 0;
   }
 
@@ -286,6 +427,13 @@ onMounted(() => {
     max-height: 100%;
     border-radius: 0;
     border: none;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .modal-head {
+    height: auto;
+    min-height: calc(50px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) 14px 0;
   }
 
   .trash-row {

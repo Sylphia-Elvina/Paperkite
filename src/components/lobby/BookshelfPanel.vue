@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { formatErrorMessage } from "@/utils/error";
 import {
   ArrowLeft,
   ArrowRight,
   ArrowUpDown,
-  BookOpen,
   Download,
   ImagePlus,
   MoreHorizontal,
@@ -15,7 +15,7 @@ import {
   X,
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
-import { useContextMenuStore } from "@/stores/contextMenu";
+import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -29,7 +29,6 @@ const ctxMenu = useContextMenuStore();
 
 const coverInputRef = ref<HTMLInputElement | null>(null);
 const coverTargetBookId = ref<string | null>(null);
-const openMenuBookId = ref<string | null>(null);
 
 // Create book modal
 const showCreateModal = ref(false);
@@ -84,7 +83,6 @@ async function handleCreateBook() {
 }
 
 async function openEditBook(book: BookSummary) {
-  openMenuBookId.value = null;
   editingBook.value = book;
   editTitle.value = book.title;
   try {
@@ -108,7 +106,6 @@ async function handleSaveBookEdit() {
 }
 
 function triggerCoverPicker(bookId: string) {
-  openMenuBookId.value = null;
   coverTargetBookId.value = bookId;
   coverInputRef.value?.click();
 }
@@ -122,19 +119,17 @@ async function handleCoverFileChange(event: Event) {
     const dataUrl = await compressImageFileToDataUrl(file, 480, 640, 0.85);
     await ws.setBookCover(coverTargetBookId.value, dataUrl, false);
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   } finally {
     coverTargetBookId.value = null;
   }
 }
 
 async function handleClearCover(bookId: string) {
-  openMenuBookId.value = null;
   await ws.setBookCover(bookId, null, true);
 }
 
 async function moveBookManual(bookId: string, delta: -1 | 1) {
-  openMenuBookId.value = null;
   const list = [...(ws.workspace?.books ?? [])].sort((a, b) => a.order - b.order);
   const idx = list.findIndex((b) => b.id === bookId);
   const targetIdx = idx + delta;
@@ -145,7 +140,6 @@ async function moveBookManual(bookId: string, delta: -1 | 1) {
 }
 
 async function handleDeleteBook(book: BookSummary) {
-  openMenuBookId.value = null;
   const ok = await dialog.confirm({
     title: "移入回收站",
     message: `确定将《${book.title}》移入回收站吗？可随时在回收站还原。`,
@@ -156,15 +150,8 @@ async function handleDeleteBook(book: BookSummary) {
   await ws.deleteBook(book.id);
 }
 
-function handleBookContextMenu(event: MouseEvent, book: BookSummary) {
-  openMenuBookId.value = null;
-  ctxMenu.open(event, [
-    {
-      id: "book-open",
-      label: "打开书籍",
-      icon: BookOpen,
-      action: () => ws.openBookInTab(book.id),
-    },
+function buildBookMenuItems(book: BookSummary, idx: number): ContextMenuEntry[] {
+  const items: ContextMenuEntry[] = [
     {
       id: "book-edit",
       label: "编辑书名与简介",
@@ -177,6 +164,35 @@ function handleBookContextMenu(event: MouseEvent, book: BookSummary) {
       icon: ImagePlus,
       action: () => triggerCoverPicker(book.id),
     },
+  ];
+  if (book.coverPath) {
+    items.push({
+      id: "book-clear-cover",
+      label: "恢复默认封面",
+      icon: RotateCcw,
+      action: () => handleClearCover(book.id),
+    });
+  }
+  if (displayedBooks.value.length > 1) {
+    items.push(
+      { type: "divider" },
+      {
+        id: "book-move-prev",
+        label: "前移一位",
+        icon: ArrowLeft,
+        disabled: idx === 0,
+        action: () => moveBookManual(book.id, -1),
+      },
+      {
+        id: "book-move-next",
+        label: "后移一位",
+        icon: ArrowRight,
+        disabled: idx === displayedBooks.value.length - 1,
+        action: () => moveBookManual(book.id, 1),
+      },
+    );
+  }
+  items.push(
     { type: "divider" },
     {
       id: "book-delete",
@@ -185,7 +201,25 @@ function handleBookContextMenu(event: MouseEvent, book: BookSummary) {
       danger: true,
       action: () => handleDeleteBook(book),
     },
-  ]);
+  );
+  return items;
+}
+
+function handleBookContextMenu(event: MouseEvent, book: BookSummary, idx: number) {
+  if (ui.isMobileViewport) {
+    event.preventDefault();
+    return;
+  }
+  ctxMenu.open(event, buildBookMenuItems(book, idx));
+}
+
+function handleBookMoreClick(event: MouseEvent, book: BookSummary, idx: number) {
+  event.stopPropagation();
+  const btn = event.currentTarget as HTMLElement | null;
+  ctxMenu.toggleNearElement(btn, buildBookMenuItems(book, idx), {
+    align: "right",
+    menuWidth: 184,
+  });
 }
 
 function openImportModal() {
@@ -219,7 +253,7 @@ async function handlePreviewImport() {
       importPattern.value.trim() || null,
     );
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
@@ -242,7 +276,7 @@ async function handleExecuteImportBook() {
     await ws.openBookInTab(book.id);
     ws.showToast(`已导入《${book.title}》，共 ${imported.length} 章`);
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   } finally {
     importing.value = false;
   }
@@ -250,7 +284,7 @@ async function handleExecuteImportBook() {
 </script>
 
 <template>
-  <div class="bookshelf-panel" @click="openMenuBookId = null">
+  <div class="bookshelf-panel">
     <input
       ref="coverInputRef"
       type="file"
@@ -295,7 +329,7 @@ async function handleExecuteImportBook() {
           v-for="(book, idx) in displayedBooks"
           :key="book.id"
           class="book-card"
-          @contextmenu="handleBookContextMenu($event, book)"
+          @contextmenu="handleBookContextMenu($event, book, idx)"
         >
           <div class="cover-box" @click="ws.openBookInTab(book.id)">
             <img
@@ -316,53 +350,10 @@ async function handleExecuteImportBook() {
             <button
               class="cover-more-btn"
               title="书籍操作"
-              @click.stop="openMenuBookId = openMenuBookId === book.id ? null : book.id"
+              @click.stop="handleBookMoreClick($event, book, idx)"
             >
               <MoreHorizontal :size="15" />
             </button>
-
-            <div v-if="openMenuBookId === book.id" class="book-menu" @click.stop>
-              <button class="menu-item" @click="triggerCoverPicker(book.id)">
-                <ImagePlus :size="13" />
-                <span>更换封面</span>
-              </button>
-              <button
-                v-if="book.coverPath"
-                class="menu-item"
-                @click="handleClearCover(book.id)"
-              >
-                <RotateCcw :size="13" />
-                <span>恢复默认封面</span>
-              </button>
-              <button class="menu-item" @click="openEditBook(book)">
-                <Pencil :size="13" />
-                <span>编辑书名与简介</span>
-              </button>
-              <template v-if="displayedBooks.length > 1">
-                <div class="menu-divider" />
-                <button
-                  class="menu-item"
-                  :disabled="idx === 0"
-                  @click="moveBookManual(book.id, -1)"
-                >
-                  <ArrowLeft :size="13" />
-                  <span>前移一位</span>
-                </button>
-                <button
-                  class="menu-item"
-                  :disabled="idx === displayedBooks.length - 1"
-                  @click="moveBookManual(book.id, 1)"
-                >
-                  <ArrowRight :size="13" />
-                  <span>后移一位</span>
-                </button>
-              </template>
-              <div class="menu-divider" />
-              <button class="menu-item danger" @click="handleDeleteBook(book)">
-                <Trash2 :size="13" />
-                <span>移入回收站</span>
-              </button>
-            </div>
           </div>
 
           <div class="book-meta" @click="ws.openBookInTab(book.id)">
@@ -379,7 +370,7 @@ async function handleExecuteImportBook() {
         <div class="dialog-card">
           <div class="dialog-head">
             <h3>新建书籍</h3>
-            <button class="icon-close" @click="showCreateModal = false"><X :size="15" /></button>
+            <button class="icon-close" title="关闭" @click="showCreateModal = false"><X :size="15" /></button>
           </div>
           <div class="dialog-body">
             <label class="field">
@@ -417,7 +408,7 @@ async function handleExecuteImportBook() {
         <div class="dialog-card">
           <div class="dialog-head">
             <h3>编辑书籍信息</h3>
-            <button class="icon-close" @click="editingBook = null"><X :size="15" /></button>
+            <button class="icon-close" title="关闭" @click="editingBook = null"><X :size="15" /></button>
           </div>
           <div class="dialog-body">
             <label class="field">
@@ -445,7 +436,7 @@ async function handleExecuteImportBook() {
         <div class="dialog-card wide">
           <div class="dialog-head">
             <h3>导入书籍（TXT / Markdown 自动分章）</h3>
-            <button class="icon-close" @click="showImportModal = false"><X :size="15" /></button>
+            <button class="icon-close" title="关闭" @click="showImportModal = false"><X :size="15" /></button>
           </div>
           <div class="dialog-body">
             <input
@@ -722,52 +713,6 @@ async function handleExecuteImportBook() {
     flex-direction: column;
     align-items: stretch;
   }
-}
-
-.book-menu {
-  position: absolute;
-  top: 36px;
-  right: 6px;
-  z-index: 30;
-  width: 146px;
-  padding: 5px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-popover);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.menu-item {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
-  color: var(--text-primary);
-  text-align: left;
-}
-
-.menu-item:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.menu-item:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.menu-item.danger {
-  color: var(--status-danger);
-}
-
-.menu-divider {
-  height: 1px;
-  background: var(--border-subtle);
-  margin: 3px 4px;
 }
 
 .book-meta {

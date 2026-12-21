@@ -48,7 +48,7 @@ function handleSave() {
   <div class="numbering-popover" @click.stop>
     <div class="np-head">
       <span>本书自动编号</span>
-      <button class="np-close" @click="emit('close')"><X :size="13" /></button>
+      <button class="np-close" title="关闭" @click="emit('close')"><X :size="13" /></button>
     </div>
 
     <label class="np-toggle">

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { AlertTriangle, Check, GitMerge, X } from "@lucide/vue";
 import { useSyncStore } from "@/stores/sync";
+import { formatErrorMessage } from "@/utils/error";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { ConflictItem } from "@/types/models";
 import { computeSideBySideBlocks } from "@/utils/diff";
@@ -104,7 +105,7 @@ async function handleResolve() {
       emit("close");
     }
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   } finally {
     resolving.value = false;
   }
@@ -138,7 +139,7 @@ onMounted(async () => {
           <GitMerge :size="16" class="warn-icon" />
           <span>冲突副本对比与合并 ({{ sync.conflicts.length }})</span>
         </div>
-        <button class="close-btn" @click="emit('close')">
+        <button class="close-btn" title="关闭" @click="emit('close')">
           <X :size="16" />
         </button>
       </div>
@@ -657,7 +658,7 @@ onMounted(async () => {
 }
 
 @media (max-width: 780px) {
-  .modal-backdrop {
+  .modal-mask {
     padding: 0;
   }
 
@@ -667,6 +668,13 @@ onMounted(async () => {
     max-height: 100%;
     border-radius: 0;
     border: none;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .modal-head {
+    height: auto;
+    min-height: calc(50px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) 14px 0;
   }
 
   .modal-body {

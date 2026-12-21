@@ -8,6 +8,8 @@ import {
   ChevronUp,
   FileText,
   NotebookPen,
+  Pin,
+  PinOff,
   ScrollText,
   Search,
   Trash2,
@@ -295,8 +297,11 @@ onBeforeUnmount(() => {
       </div>
 
       <main class="stage-body">
-        <template v-if="ws.activeTab?.kind === 'chapter' && ws.currentChapter">
-          <div class="chapter-stage-header">
+        <div
+          v-if="ws.activeTab?.kind === 'chapter' && ws.currentChapter"
+          class="chapter-scroll-stage"
+        >
+          <div class="chapter-title-wrap">
             <input
               v-model="chapterTitleDraft"
               class="chapter-title-input"
@@ -305,14 +310,23 @@ onBeforeUnmount(() => {
               @blur="commitChapterTitle"
               @keyup.enter="commitChapterTitle"
             />
+          </div>
 
-            <div v-if="!ui.plotCardHidden" class="plot-card" :class="{ collapsed: ui.plotCardCollapsed }">
+          <div
+            v-if="!ui.plotCardHidden"
+            class="plot-card-slot"
+            :class="{ pinned: ui.plotCardPinned }"
+          >
+            <div
+              class="plot-card"
+              :class="{ collapsed: ui.plotCardCollapsed, pinned: ui.plotCardPinned }"
+            >
               <div class="plot-card-head">
                 <button
                   class="plot-toggle"
                   @click="ui.plotCardCollapsed = !ui.plotCardCollapsed"
                 >
-                  <span class="plot-title">本章剧情</span>
+                  <span class="plot-title">章纲</span>
                   <span v-if="ws.outlineSaveState !== 'saved'" class="plot-sync-hint">
                     {{ ws.outlineSaveState === "saving" ? "保存中…" : "编辑中" }}
                   </span>
@@ -320,14 +334,23 @@ onBeforeUnmount(() => {
                 <div class="plot-actions">
                   <button
                     class="plot-icon-btn"
-                    title="在独立标签页中打开本章细纲"
+                    :class="{ active: ui.plotCardPinned }"
+                    :title="ui.plotCardPinned ? '取消置顶' : '置顶章纲'"
+                    @click="ui.plotCardPinned = !ui.plotCardPinned"
+                  >
+                    <Pin v-if="ui.plotCardPinned" :size="13" />
+                    <PinOff v-else :size="13" />
+                  </button>
+                  <button
+                    class="plot-icon-btn"
+                    title="在独立标签页中打开章纲"
                     @click="openCurrentChapterOutlineTab"
                   >
                     <BookOpen :size="13" />
                   </button>
                   <button
                     class="plot-icon-btn"
-                    :title="ui.plotCardCollapsed ? '展开本章剧情' : '折叠本章剧情'"
+                    :title="ui.plotCardCollapsed ? '展开章纲' : '折叠章纲'"
                     @click="ui.plotCardCollapsed = !ui.plotCardCollapsed"
                   >
                     <ChevronDown v-if="ui.plotCardCollapsed" :size="14" />
@@ -341,7 +364,7 @@ onBeforeUnmount(() => {
                   <NovelEditor
                     :model-value="ws.chapterOutline"
                     variant="compact"
-                    placeholder="记录本章剧情要点……"
+                    placeholder="记录本章大纲要点……"
                     :pure-mode="ui.pureMode"
                     :entity-matcher="ws.entityMatcher"
                     @update:model-value="ws.updateChapterOutlineDraft"
@@ -365,7 +388,7 @@ onBeforeUnmount(() => {
             @entity-hover="(p) => emit('entity-hover', p)"
             @entity-cursor-hit="(p) => emit('entity-cursor-hit', p)"
           />
-        </template>
+        </div>
 
         <EntityTabEditor
           v-else-if="ws.activeTab?.kind === 'entity'"
@@ -607,14 +630,20 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.chapter-stage-header {
+.chapter-scroll-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.chapter-title-wrap {
   width: 100%;
   max-width: min(100%, calc(var(--editor-max-width) + 48px));
   margin: 0 auto;
   padding: 20px 24px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
   flex-shrink: 0;
 }
 
@@ -633,12 +662,33 @@ onBeforeUnmount(() => {
   outline: none;
 }
 
+.plot-card-slot {
+  width: 100%;
+  max-width: min(100%, calc(var(--editor-max-width) + 48px));
+  margin: 0 auto;
+  padding: 6px 24px 0;
+  flex-shrink: 0;
+}
+
+.plot-card-slot.pinned {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  padding-top: 8px;
+  padding-bottom: 6px;
+  background: linear-gradient(180deg, var(--bg-canvas) 84%, transparent 100%);
+}
+
 .plot-card {
   border-radius: var(--radius-md);
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
   padding: 8px 14px 10px;
-  transition: padding var(--transition-fast);
+  transition: padding var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.plot-card.pinned {
+  box-shadow: var(--shadow-card);
 }
 
 .plot-card.collapsed {
@@ -689,6 +739,11 @@ onBeforeUnmount(() => {
 .plot-icon-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.plot-icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .plot-card-body {

@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { ImagePlus, X } from "@lucide/vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { compressImageFileToDataUrl } from "@/utils/imageCompress";
+import { formatErrorMessage } from "@/utils/error";
 
 const emit = defineEmits<{
   (e: "close"): void;
@@ -43,7 +44,7 @@ async function handleAvatarPicked(event: Event) {
       clearAvatar: false,
     });
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 

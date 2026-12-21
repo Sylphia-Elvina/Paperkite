@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from "vue";
 import { ArrowLeft, ArrowUpRight, RefreshCw } from "@lucide/vue";
 import { api } from "@/api/tauri";
+import { formatErrorMessage } from "@/utils/error";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { EntityAppearance } from "@/types/models";
 
@@ -38,7 +39,7 @@ async function runQuery() {
     await ws.flushPendingSaves();
     appearances.value = await api.findEntityAppearances(ws.currentBook.id, props.entityId);
   } catch (err) {
-    errorText.value = String(err);
+    errorText.value = formatErrorMessage(err);
     appearances.value = [];
   } finally {
     loading.value = false;

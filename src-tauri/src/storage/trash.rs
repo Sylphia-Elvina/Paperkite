@@ -1,5 +1,5 @@
 use std::fs;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
@@ -12,6 +12,31 @@ use crate::storage::{
     atomic_write_bytes, atomic_write_json, new_prefixed_id, read_json_file, validate_id,
     WorkspaceStore,
 };
+
+pub const DEFAULT_TRASH_AUTO_PURGE_DAYS: u32 = 30;
+pub const ALLOWED_TRASH_AUTO_PURGE_DAYS: &[u32] = &[0, 7, 15, 30, 90];
+
+fn default_auto_purge_days() -> u32 {
+    DEFAULT_TRASH_AUTO_PURGE_DAYS
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashConfig {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default = "default_auto_purge_days")]
+    pub auto_purge_days: u32,
+}
+
+impl Default for TrashConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            auto_purge_days: DEFAULT_TRASH_AUTO_PURGE_DAYS,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -215,7 +240,61 @@ impl WorkspaceStore {
         Ok(item)
     }
 
+    pub fn get_trash_config(&self) -> PaperkiteResult<TrashConfig> {
+        let path = self.trash_config_path();
+        if !path.exists() {
+            return Ok(TrashConfig::default());
+        }
+        match read_json_file::<TrashConfig>(&path) {
+            Ok(cfg) => Ok(cfg),
+            Err(_) => Ok(TrashConfig::default()),
+        }
+    }
+
+    pub fn set_trash_config(&self, auto_purge_days: u32) -> PaperkiteResult<TrashConfig> {
+        if !ALLOWED_TRASH_AUTO_PURGE_DAYS.contains(&auto_purge_days) {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "不支持的回收站保留时长：{auto_purge_days} 天"
+            )));
+        }
+        let cfg = TrashConfig {
+            schema_version: SCHEMA_VERSION,
+            auto_purge_days,
+        };
+        atomic_write_json(&self.trash_config_path(), &cfg)?;
+        let _ = self.purge_expired_trash();
+        Ok(cfg)
+    }
+
+    pub fn purge_expired_trash(&self) -> PaperkiteResult<usize> {
+        let cfg = self.get_trash_config()?;
+        if cfg.auto_purge_days == 0 {
+            return Ok(0);
+        }
+        let dir = self.trash_dir();
+        if !dir.exists() {
+            return Ok(0);
+        }
+        let cutoff = Utc::now() - Duration::days(i64::from(cfg.auto_purge_days));
+        let mut purged = 0usize;
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta_path = path.join("meta.json");
+            if !meta_path.exists() {
+                continue;
+            }
+            if let Ok(item) = read_json_file::<TrashItem>(&meta_path) {
+                if item.deleted_at <= cutoff && fs::remove_dir_all(&path).is_ok() {
+                    purged += 1;
+                }
+            }
+        }
+        Ok(purged)
+    }
+
     pub fn list_trash(&self) -> PaperkiteResult<Vec<TrashItem>> {
+        let _ = self.purge_expired_trash();
         let dir = self.trash_dir();
         if !dir.exists() {
             return Ok(Vec::new());
@@ -358,5 +437,67 @@ impl WorkspaceStore {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ulid::Ulid;
+
+    fn write_dummy_trash_item(store: &WorkspaceStore, id: &str, deleted_at: DateTime<Utc>) {
+        let item_dir = store.trash_dir().join(id);
+        fs::create_dir_all(&item_dir).unwrap();
+        let item = TrashItem {
+            schema_version: SCHEMA_VERSION,
+            id: id.to_string(),
+            kind: TrashItemKind::Note,
+            title: format!("测试条目 {id}"),
+            book_id: None,
+            book_title: None,
+            deleted_at,
+            chapter_meta: None,
+            book_summary: None,
+        };
+        atomic_write_json(&item_dir.join("meta.json"), &item).unwrap();
+    }
+
+    #[test]
+    fn trash_config_defaults_and_auto_purge_respect_retention_days() {
+        let root = std::env::temp_dir().join(format!("paperkite_trash_cfg_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+
+        let default_cfg = store.get_trash_config().unwrap();
+        assert_eq!(default_cfg.auto_purge_days, DEFAULT_TRASH_AUTO_PURGE_DAYS);
+
+        let now = Utc::now();
+        write_dummy_trash_item(&store, "tr_old40", now - Duration::days(40));
+        write_dummy_trash_item(&store, "tr_mid10", now - Duration::days(10));
+        write_dummy_trash_item(&store, "tr_new02", now - Duration::days(2));
+
+        // Default 30 days: tr_old40 is purged on list_trash, others stay
+        let remaining = store.list_trash().unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().all(|i| i.id != "tr_old40"));
+
+        // Shorten to 7 days: tr_mid10 is immediately purged, tr_new02 remains
+        let cfg7 = store.set_trash_config(7).unwrap();
+        assert_eq!(cfg7.auto_purge_days, 7);
+        let remaining7 = store.list_trash().unwrap();
+        assert_eq!(remaining7.len(), 1);
+        assert_eq!(remaining7[0].id, "tr_new02");
+
+        // Disable auto-purge (0 days): even 200-day-old items are preserved
+        let cfg0 = store.set_trash_config(0).unwrap();
+        assert_eq!(cfg0.auto_purge_days, 0);
+        write_dummy_trash_item(&store, "tr_ancient", now - Duration::days(200));
+        assert_eq!(store.purge_expired_trash().unwrap(), 0);
+        assert_eq!(store.list_trash().unwrap().len(), 2);
+
+        // Reject unsupported retention option
+        assert!(store.set_trash_config(5).is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

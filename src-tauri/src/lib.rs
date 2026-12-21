@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod error;
+pub mod logging;
 pub mod models;
 pub mod search;
 pub mod storage;
@@ -25,10 +26,13 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .expect("failed to resolve Paperkite app data directory");
+            let logger = logging::init_global_logger(data_dir.join("logs"));
             let store = WorkspaceStore::new(data_dir.join("workspace"));
             store
                 .ensure_initialized()
                 .expect("failed to initialize Paperkite workspace");
+            let _ = store.purge_expired_trash();
+            app.manage(logger);
             app.manage(store);
             app.manage(SyncManager::new());
             Ok(())
@@ -70,6 +74,8 @@ pub fn run() {
             commands::restore_trash_item,
             commands::purge_trash_item,
             commands::empty_trash,
+            commands::get_trash_config,
+            commands::set_trash_config,
             commands::search_book,
             commands::replace_in_book,
             commands::preview_import_txt,
@@ -92,7 +98,12 @@ pub fn run() {
             commands::open_workspace_folder,
             commands::save_export_file,
             commands::check_app_update,
-            commands::open_external_url
+            commands::download_and_install_update,
+            commands::open_external_url,
+            commands::write_client_log,
+            commands::get_log_info,
+            commands::clear_logs,
+            commands::open_logs_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperkite application");
@@ -132,6 +143,7 @@ mod integration_tests {
             .unwrap();
         assert!(created_book.volumes.is_empty());
         assert!(created_book.chapters.is_empty());
+        assert!(created_book.book_outlines.is_empty());
         let book_id = created_book.id.clone();
 
         let vol1 = store.create_volume(&book_id, "第一卷".into()).unwrap();
@@ -196,7 +208,11 @@ mod integration_tests {
         assert_eq!(appearances[0].count, 2);
 
         // 4. Multi-book outlines & Book/Global Notes
-        let first_outline_id = book.book_outlines[0].id.clone();
+        assert!(book.book_outlines.is_empty());
+        let first_outline = store
+            .create_book_outline(&book_id, "总纲一".into())
+            .unwrap();
+        let first_outline_id = first_outline.id.clone();
         store
             .save_outline(
                 &book_id,

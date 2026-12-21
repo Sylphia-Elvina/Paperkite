@@ -11,6 +11,7 @@ import {
   AlertCircle,
 } from "@lucide/vue";
 import { useSyncStore } from "@/stores/sync";
+import { formatErrorMessage } from "@/utils/error";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 const emit = defineEmits<{
@@ -142,11 +143,7 @@ function formatTime(iso: string | null): string {
 }
 
 function extractErr(err: unknown): string {
-  if (typeof err === "string") return err;
-  if (err && typeof err === "object" && "message" in err) {
-    return String((err as { message: unknown }).message);
-  }
-  return String(err);
+  return formatErrorMessage(err);
 }
 
 onMounted(async () => {
@@ -165,7 +162,7 @@ onMounted(async () => {
           <Cloud :size="16" />
           <span>WebDAV 全自动增量同步</span>
         </div>
-        <button class="close-btn" @click="emit('close')">
+        <button class="close-btn" title="关闭" @click="emit('close')">
           <X :size="16" />
         </button>
       </div>

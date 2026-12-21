@@ -15,6 +15,7 @@ function handleGlobalPointerDown(event: PointerEvent) {
   if (!ctx.menu) return;
   const target = event.target as HTMLElement | null;
   if (target?.closest(".pk-global-ctx-menu")) return;
+  if (ctx.anchorEl && target && ctx.anchorEl.contains(target)) return;
   ctx.close();
 }
 
@@ -54,7 +55,7 @@ onBeforeUnmount(() => {
           :class="{ danger: entry.danger }"
           :disabled="entry.disabled"
           role="menuitem"
-          @click="handleSelect(entry)"
+          @click.stop="handleSelect(entry)"
         >
           <component :is="entry.icon" v-if="entry.icon" :size="14" class="pk-ctx-icon" />
           <span>{{ entry.label }}</span>

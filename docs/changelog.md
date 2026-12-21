@@ -4,6 +4,27 @@
 
 ---
 
+## 2026-12-21 — v1.1.0：双端体验修复、应用内自动更新、运行日志与全局悬停提示
+
+### 缺陷修复
+- **全局结构化错误渲染修复**（`src/utils/error.ts`, `src/utils/error.test.ts` 及全站 18 处调用点）：新增统一 `formatErrorMessage` 提取 Rust `{ code, message }`、`Error`、嵌套 `cause` 与普通对象，杜绝 WebDAV 同步等场景渲染为 `[object Object]`。
+- **移动端弹窗安全区修复与「导入与导出」拆分**（`TransferModal.vue`, `TrashModal.vue`, `SnapshotModal.vue`, `ConflictMergeModal.vue`）：修正四处 `.modal-backdrop` 笔误为 `.modal-mask` 并补齐顶部/底部 `safe-area-inset` 适配；彻底移除 `TransferModal` 中的「单章一键复制」页签，仅保留「导出 TXT / MD」与「导入稿件」两页签。
+- **移动端目录长按拖拽与右键菜单冲突修复**（`CatalogSidebar.vue`, `useCatalogDrag.ts`, `Entity/Note/OutlineListSidebar.vue`）：移动端禁用长按触发右键菜单（统一走右侧 `⋮` 按钮）、增加 `-webkit-touch-callout: none` 并在激活拖拽后以非被动 `touchmove` 拦截滚动穿透，同时增强嵌入式目录外层滚动容器自动滚屏。
+- **Android WebView 触控按压高亮修复**（`src/styles/base.css`）：全局关闭 `-webkit-tap-highlight-color`，将 `:focus-visible` 外框限定在精细指针设备（`@media (hover: hover) and (pointer: fine)`），在触控端统一提供柔和浅底色按压反馈。
+- **移动端左抽屉章纲标题一致化**（`MobileChapterEditorView.vue`）：修复点击章纲跳转后左抽屉标题显示「细纲」的问题，统一为「章纲 · 章节名」。
+- **桌面端图标悬停提示稳定化与关闭按钮 `title` 补齐**（`src/components/common/AppTooltip.vue`, `src/utils/tooltipPosition.ts`, `src/utils/tooltipPosition.test.ts`, `src/styles/tokens.css`, `src/App.vue` 及 10 个弹窗组件）：新增全局轻量自定义 Tooltip 浮层组件（绕开 Windows WebView2 无边框窗口下原生 `title` 偶发不弹出、点击切换状态后不刷新及禁用按钮无提示问题；支持三套主题配色、智能视口避让、连续浏览加速、动态 `:title` 实时同步与移动端自动屏蔽），并补齐 12 处弹窗/浮层关闭按钮的 `title="关闭"`；补充 5 项定位单元测试。
+
+### 新增与优化
+- **Windows 无缝覆盖更新与应用内一键下载安装**（`src-tauri/windows/installer.nsi`, `src-tauri/src/update.rs`, `commands/mod.rs`, `SettingsMePanel.vue`, `.github/workflows/release.yml`）：移除 NSIS `PageReinstall` 卸载提示页，自动复用注册表原安装路径覆盖更新；新增 `download_and_install_update` IPC 校验 GitHub 官方源流式下载 `.exe` 并推送 `update-download-progress` 进度，下载完成自动落盘并拉起 `/P /UPDATE /R` 无感覆盖重启；Android CI 阶段显式打印与校验递增 `versionCode`。
+- **书架菜单统一、安卓书籍页瘦身与移动端目录菜单化**（`contextMenu.ts`, `AppContextMenu.vue`, `BookshelfPanel.vue`, `MobileBookHubView.vue`, `CatalogSidebar.vue`）：扩展全局浮层菜单支持按按钮锚点定位与切换；统一书架右键与右上角 `⋯` 菜单项；移除安卓书籍信息页无用的「连载中」标签；移动端目录头部保留「新建章节」，其余操作收拢至图标+文字菜单。
+- **章纲更名、置顶切换、标题随正文滚动与右侧栏精简**（`ui.ts`, `novelLayout.ts`, `NovelEditor.vue`, `DesktopBookWorkspace.vue`, `MobileChapterEditorView.vue`, `RightAssistPanel.vue`, `MobileBottomSheet.vue`）：双端正文重构为统一纵向滚动流，标题始终随正文滚动；「本章剧情」更名为「章纲」，常用功能更名为「章纲」（激活状态显示章纲、关闭状态隐藏章纲），新增图钉按钮持久化切换 `plotCardPinned`（未置顶为无底色 `PinOff`、置顶为激活底色 `Pin` 并 `sticky` 吸附顶部）；移除桌面端右侧栏底部「收起右侧栏」按钮。
+- **双端防膨胀运行日志系统与根目录调试入口**（`src-tauri/src/logging.rs`, `error.rs`, `commands/mod.rs`, `lib.rs`, `src/utils/logger.ts`, `src/main.ts`, `workspace.ts`, `SettingsMePanel.vue`, `dev.bat`）：新增独立滚动日志模块（`<appDataDir>/logs/paperkite.log*`，单文件 `1 MiB` × 最多 4 份硬上限 `4 MiB`，单条字符截断 + 10 秒重复报错自动合并抑制，独立于工作区不参与 WebDAV 同步），自动记录 Rust Panic、全部 IPC 返回错误、Vue/Window/Promise 未捕获异常及前端错误提示；新增 `write_client_log`、`get_log_info`、`clear_logs`、`open_logs_folder` IPC（累计 66 个命令）并在「我的 → 设置 → 本地存储」提供日志占用展示、桌面打开目录与清空入口；根目录补充 `dev.bat` 一键调试启动脚本。
+- **自定义快捷标点长按拖拽排序**（`src/utils/chipReorder.ts`, `src/utils/chipReorder.test.ts`, `MobilePunctuationBar.vue`）：支持移动端长按与桌面指针拖动调整快捷标点顺序。
+- **新建书籍默认空总纲**（`src-tauri/src/storage/workspace.rs`, `src-tauri/src/lib.rs`）：`create_book` 不再自动生成「主线总纲」，初始化为空数组。
+- **回收站自动清理时长配置**（`src-tauri/src/storage/trash.rs`, `storage/mod.rs`, `commands/mod.rs`, `lib.rs`, `TrashModal.vue`, `workspace.ts`, `useBookContentActions.ts`）：新增 `.paperkite/trash-config.json` 与 `get_trash_config` / `set_trash_config` IPC（累计 62 个命令），支持 7/15/30/90 天或永不清理（默认 30 天），启动与打开回收站自动清理超期项，界面展示剩余天数并在缩短时长涉及立即删除时弹窗确认。
+
+---
+
 ## 2026-12-21 — v1.0.1：弹窗交互与导入缩进修复、隐藏本章剧情功能及双端图标统一
 
 ### 问题修复

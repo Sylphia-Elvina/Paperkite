@@ -6,6 +6,15 @@
 
 html,
 body,
+#app,
+button,
+a,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
 #app {
   margin: 0;
   padding: 0;
@@ -29,18 +38,31 @@ textarea {
   color: inherit;
 }
 
-button {
+:where(button) {
   background: transparent;
   border: none;
   padding: 0;
   cursor: pointer;
 }
 
-button:focus-visible,
-input:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+@media (hover: hover) and (pointer: fine) {
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+}
+
+@media (hover: none) {
+  button:focus,
+  button:focus-visible {
+    outline: none;
+  }
+
+  :where(button:active:not(:disabled)) {
+    background-color: var(--bg-hover);
+  }
 }
 
 /* Minimalist scrollbars */

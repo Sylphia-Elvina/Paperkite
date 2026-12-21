@@ -240,13 +240,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
-; 4. Custom page to ask user if he wants to reinstall/uninstall
-;    only if a previous installation was detected
-!include "pages\reinstall.nsh"
-Page custom PageReinstall PageLeaveReinstall
-
-; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+; 4. Choose install directory page (skipped automatically on upgrade or passive mode)
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfUpgradeOrPassive
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -364,29 +359,25 @@ Function .onInit
     !insertmacro MULTIUSER_INIT
   !endif
 
-  ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
+  ; Abort downgrades if they are disabled, in the modes that skip interactive choices:
   ; silent, passive and update
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
   ${OrIf} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
-    ; Compare with the same installation the reinstall page would: a WiX one first
-    Call FindWixInstall
-    ${If} $WixSearchResult != ""
-      ReadRegStr $ExistingVersion HKLM "$WixSearchResult" "DisplayVersion"
-    ${Else}
-      ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
-    ${EndIf}
-    nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion
-    Pop $VersionCompareResult
-    ; If downgrading
-    ${If} $VersionCompareResult = -1
-      ${If} ${Silent}
-        !insertmacro WriteErrorToConsole "$(silentDowngrades)"
-      ${Else}
-        MessageBox MB_ICONSTOP "$(silentDowngrades)"
+    ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
+    ${If} $ExistingVersion != ""
+      nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion
+      Pop $VersionCompareResult
+      ; If downgrading
+      ${If} $VersionCompareResult = -1
+        ${If} ${Silent}
+          !insertmacro WriteErrorToConsole "$(silentDowngrades)"
+        ${Else}
+          MessageBox MB_ICONSTOP "$(silentDowngrades)"
+        ${EndIf}
+        Abort
       ${EndIf}
-      Abort
     ${EndIf}
   ${EndIf}
   !endif
@@ -709,11 +700,18 @@ Function RestorePreviousInstallLocation
 FunctionEnd
 
 Function GetPreviousInstallLocation
-  ; The registered uninstaller path does not depend on the publisher, which may
-  ; have changed since the previous installation. Strip its surrounding quotes.
+  ; Prefer UninstallString (strip surrounding quotes if present), then fall back to MANUPRODUCTKEY.
   ReadRegStr $PreviousInstallDir SHCTX "${UNINSTKEY}" "UninstallString"
-  StrCpy $PreviousInstallDir $PreviousInstallDir -1 1
-  ${GetParent} $PreviousInstallDir $PreviousInstallDir
+  ${If} $PreviousInstallDir != ""
+    StrCpy $R0 $PreviousInstallDir 1
+    ${If} $R0 == "$\""
+      StrCpy $PreviousInstallDir $PreviousInstallDir -1 1
+    ${EndIf}
+    ${GetParent} $PreviousInstallDir $PreviousInstallDir
+  ${EndIf}
+  ${If} $PreviousInstallDir == ""
+    ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
+  ${EndIf}
 FunctionEnd
 
 Function Skip
@@ -722,6 +720,14 @@ FunctionEnd
 
 Function SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+
+Function SkipIfUpgradeOrPassive
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+  ${OrIf} $PreviousInstallDir != ""
+    Abort
+  ${EndIf}
 FunctionEnd
 Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}

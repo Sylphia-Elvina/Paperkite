@@ -75,6 +75,10 @@ async function handleDeleteEntity(card: EntityCard) {
 }
 
 function handleEntityContextMenu(event: MouseEvent, card: EntityCard) {
+  if (ui.isMobileViewport) {
+    event.preventDefault();
+    return;
+  }
   ctxMenu.open(event, [
     {
       id: "ent-open",

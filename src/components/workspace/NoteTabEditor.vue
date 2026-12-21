@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { formatErrorMessage } from "@/utils/error";
 import { Pin, Trash2 } from "@lucide/vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -85,7 +86,7 @@ async function saveNow() {
     emit("saved", saved.id);
   } catch (err) {
     saveState.value = "dirty";
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 

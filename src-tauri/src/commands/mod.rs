@@ -1,6 +1,8 @@
+use std::sync::Arc;
 use tauri::State;
 
 use crate::error::PaperkiteResult;
+use crate::logging::{AppLogger, LogInfo};
 use crate::models::book::{BookMeta, BookOutlineMeta, ChapterMeta, OutlineScope, VolumeMeta};
 use crate::models::entity::EntityCard;
 use crate::models::note::{NoteItem, NoteScope};
@@ -15,7 +17,7 @@ use crate::storage::entity::{EntityAppearance, SaveEntityInput};
 use crate::storage::note::SaveNoteInput;
 use crate::storage::outline::OutlineDocument;
 use crate::storage::snapshot::{SnapshotMeta, SnapshotRecord};
-use crate::storage::trash::TrashItem;
+use crate::storage::trash::{TrashConfig, TrashItem};
 use crate::storage::WorkspaceStore;
 use crate::sync::config::{SaveSyncConfigInput, SyncConfigView, TestSyncConnectionInput};
 use crate::sync::conflict::ConflictItem;
@@ -360,6 +362,19 @@ pub fn empty_trash(store: State<'_, WorkspaceStore>) -> PaperkiteResult<()> {
 }
 
 #[tauri::command]
+pub fn get_trash_config(store: State<'_, WorkspaceStore>) -> PaperkiteResult<TrashConfig> {
+    store.get_trash_config()
+}
+
+#[tauri::command]
+pub fn set_trash_config(
+    store: State<'_, WorkspaceStore>,
+    auto_purge_days: u32,
+) -> PaperkiteResult<TrashConfig> {
+    store.set_trash_config(auto_purge_days)
+}
+
+#[tauri::command]
 pub fn search_book(
     store: State<'_, WorkspaceStore>,
     book_id: String,
@@ -632,6 +647,43 @@ pub async fn check_app_update() -> PaperkiteResult<crate::update::UpdateCheckRes
 }
 
 #[tauri::command]
+pub async fn download_and_install_update(
+    app: tauri::AppHandle,
+    download_url: String,
+    asset_name: Option<String>,
+) -> PaperkiteResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let app_for_download = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::update::download_and_launch_windows_update(
+                &app_for_download,
+                &download_url,
+                asset_name.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| {
+            crate::error::PaperkiteError::Network(format!("下载更新任务异常中断：{e}"))
+        })??;
+
+        let app_for_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            app_for_exit.exit(0);
+        });
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, download_url, asset_name);
+        Err(crate::error::PaperkiteError::InvalidInput(
+            "当前平台暂不支持应用内自动覆盖安装，请使用浏览器下载对应安装包。".into(),
+        ))
+    }
+}
+
+#[tauri::command]
 pub fn open_external_url(url: String) -> PaperkiteResult<()> {
     let trimmed = url.trim();
     if !trimmed.starts_with("https://") {
@@ -662,6 +714,58 @@ pub fn open_external_url(url: String) -> PaperkiteResult<()> {
     {
         return Err(crate::error::PaperkiteError::InvalidInput(
             "MOBILE_USE_WEBVIEW_OPEN".into(),
+        ));
+    }
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
+#[tauri::command]
+pub fn write_client_log(
+    logger: State<'_, Arc<AppLogger>>,
+    level: String,
+    source: String,
+    message: String,
+    detail: Option<String>,
+) {
+    logger.log_entry(&level, &source, &message, detail.as_deref());
+}
+
+#[tauri::command]
+pub fn get_log_info(logger: State<'_, Arc<AppLogger>>) -> LogInfo {
+    logger.info()
+}
+
+#[tauri::command]
+pub fn clear_logs(logger: State<'_, Arc<AppLogger>>) -> PaperkiteResult<LogInfo> {
+    logger.clear()?;
+    Ok(logger.info())
+}
+
+#[tauri::command]
+pub fn open_logs_folder(logger: State<'_, Arc<AppLogger>>) -> PaperkiteResult<()> {
+    let dir = logger.dir();
+    std::fs::create_dir_all(dir)?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer").arg(dir).spawn()?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(dir).spawn()?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open").arg(dir).spawn()?;
+        return Ok(());
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = dir;
+        return Err(crate::error::PaperkiteError::InvalidInput(
+            "移动端暂不支持直接打开系统日志目录，可在此查看日志体积或一键清空。".into(),
         ));
     }
     #[allow(unreachable_code)]

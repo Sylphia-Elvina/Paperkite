@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, type Component } from "vue";
+import { formatErrorMessage } from "@/utils/error";
 import {
   AlignLeft,
   ArrowLeftRight,
@@ -117,7 +118,7 @@ async function handleQuickCopyChapter() {
     ws.showToast(`已复制本章全文（${out.wordCount.toLocaleString()} 字）`);
     emit("close");
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
@@ -176,11 +177,10 @@ const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | un
   },
   plot: {
     id: "plot",
-    label: "隐藏本章剧情",
-    displayLabel: ui.plotCardHidden ? "显示剧情" : "隐藏剧情",
-    icon: PanelTopClose,
-    displayIcon: ui.plotCardHidden ? PanelTopOpen : PanelTopClose,
-    active: ui.plotCardHidden,
+    label: "章纲",
+    icon: PanelTopOpen,
+    displayIcon: ui.plotCardHidden ? PanelTopClose : PanelTopOpen,
+    active: !ui.plotCardHidden,
     onClick: () => {
       ui.plotCardHidden = !ui.plotCardHidden;
     },

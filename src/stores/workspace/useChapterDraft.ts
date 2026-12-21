@@ -1,5 +1,6 @@
 import { computed, ref, type Ref } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import { formatErrorMessage } from "@/utils/error";
 import { countNovelWords } from "@/editor/createEditor";
 import type {
   BookMeta,
@@ -151,7 +152,7 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     } catch (err) {
       pendingActiveSeconds += secsToSend;
       saveState.value = "dirty";
-      deps.errorMessage.value = String(err);
+      deps.errorMessage.value = formatErrorMessage(err);
     }
   }
 
@@ -168,7 +169,7 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
       deps.notifyMutation("typing");
     } catch (err) {
       outlineSaveState.value = "dirty";
-      deps.errorMessage.value = String(err);
+      deps.errorMessage.value = formatErrorMessage(err);
     }
   }
 

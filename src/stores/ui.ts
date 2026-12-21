@@ -104,6 +104,7 @@ const STORAGE_TYPOGRAPHY_VERSION_KEY = "paperkite.ui.typographyVersion";
 const CURRENT_TYPOGRAPHY_VERSION = 2;
 const STORAGE_PLOT_COLLAPSED_KEY = "paperkite.ui.plotCardCollapsed";
 const STORAGE_PLOT_HIDDEN_KEY = "paperkite.ui.plotCardHidden";
+const STORAGE_PLOT_PINNED_KEY = "paperkite.ui.plotCardPinned";
 const STORAGE_BOOK_SORT_KEY = "paperkite.ui.bookSortMode";
 const STORAGE_NUMBERING_KEY = "paperkite.ui.numbering";
 const STORAGE_PUNCTUATIONS_KEY = "paperkite.ui.mobilePunctuations";
@@ -300,6 +301,7 @@ export const useUiStore = defineStore("ui", () => {
   const rightSidebarOpen = ref(true);
   const plotCardCollapsed = ref(loadBool(STORAGE_PLOT_COLLAPSED_KEY, false));
   const plotCardHidden = ref(loadBool(STORAGE_PLOT_HIDDEN_KEY, false));
+  const plotCardPinned = ref(loadBool(STORAGE_PLOT_PINNED_KEY, false));
   const bookSortMode = ref<BookSortMode>(loadBookSort());
 
   const focusMode = ref(false);
@@ -377,6 +379,14 @@ export const useUiStore = defineStore("ui", () => {
   watch(plotCardHidden, (next) => {
     try {
       localStorage.setItem(STORAGE_PLOT_HIDDEN_KEY, String(next));
+    } catch {
+      // Ignore
+    }
+  });
+
+  watch(plotCardPinned, (next) => {
+    try {
+      localStorage.setItem(STORAGE_PLOT_PINNED_KEY, String(next));
     } catch {
       // Ignore
     }
@@ -732,6 +742,7 @@ export const useUiStore = defineStore("ui", () => {
     rightSidebarOpen,
     plotCardCollapsed,
     plotCardHidden,
+    plotCardPinned,
     bookSortMode,
     focusMode,
     pureMode,

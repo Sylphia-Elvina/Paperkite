@@ -225,6 +225,11 @@ export interface TrashItem {
   deletedAt: string;
 }
 
+export interface TrashConfig {
+  schemaVersion: number;
+  autoPurgeDays: number;
+}
+
 export interface SearchOccurrence {
   line: number;
   fieldLabel: string | null;
@@ -387,4 +392,21 @@ export interface UpdateCheckResult {
   assetName: string | null;
   publishedAt: string | null;
   releaseNotes: string | null;
+}
+
+export interface UpdateDownloadProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  stage: "downloading" | "launching" | string;
+}
+
+export type LogLevel = "error" | "warn" | "info" | "debug";
+
+export interface LogInfo {
+  dirPath: string;
+  activeFilePath: string;
+  totalBytes: number;
+  maxTotalBytes: number;
+  fileCount: number;
 }

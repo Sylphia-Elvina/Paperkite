@@ -16,6 +16,15 @@
 5. **WebDAV 防限流设计**：增量同步基于云端 `sync-manifest.json` 单次请求比对差异，配合防抖节流与 429 指数退避，兼容坚果云免费版等服务。
 6. **文案直白无冗余举例与严格脱敏**：所有界面文案、输入框占位符与操作说明均应优先使用清晰直接的功能描述，能把功能说清楚就不举例；确需示例数据（如自动化测试、格式预览、文档示意图）时必须彻底脱敏，仅使用中性通用占位词（如「测试作品」「角色甲」「标签一」），严禁包含任何涉及真实个人或特定创作项目的专有名词。
 
+## 发布与双端自动构建约定
+
+- **严禁发版时在本地构建安装包**：Windows（NSIS/MSI）与 Android（APK）双端安装包均已配置 GitHub Actions 云端流水线（`.github/workflows/release.yml`）。日常发版与“构建 X.Y.Z 版本安装包”类需求一律走云端自动构建，**不要**在本地执行 `npm run tauri build` / `tauri:build:win`（除非用户明确要求本地排查打包问题）。
+- **标准发版流程**：
+  1. 同步更新版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`，以及前端回退默认版本），确保 `Cargo.toml` 与 `package.json` 版本号严格一致。
+  2. 本地仅运行快速校验：`npm run typecheck`、`CI= npm run test`、`npm run build`、`cargo test --lib --manifest-path src-tauri/Cargo.toml`。
+  3. 回写 `docs/changelog.md` 与 `docs/progress.md`，提交并推送 `main` 分支后，创建**附注标签（Annotated Tag）**并推送，自动触发 GitHub Actions 并行构建双端安装包并发布至 GitHub Releases。
+  4. **Release 中文说明自动注入**：`.github/workflows/release.yml` 会在发布时自动提取附注标签的注释正文作为 GitHub Release 说明（并同步展示于软件内「检查更新」弹窗）；若无正文才回退 GitHub 默认英文日志。因此发版打标签时务必使用 `git tag -a vX.Y.Z` 写入面向用户的简明中文更新日志（首行可写 `Paperkite vX.Y.Z`，流水线会自动去重首行标题；事后如需微调可通过本机已登录的 `gh release edit` 修正）。
+
 ## 文档地图
 
 | 文件 | 定位与职责 |

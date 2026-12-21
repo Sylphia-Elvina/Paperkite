@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, type Component } from "vue";
+import { formatErrorMessage } from "@/utils/error";
 import {
   AlignLeft,
   ArrowLeftRight,
@@ -10,7 +11,6 @@ import {
   LayoutGrid,
   Maximize2,
   Palette,
-  PanelRightClose,
   PanelTopClose,
   PanelTopOpen,
   RotateCcw,
@@ -83,7 +83,7 @@ async function handleQuickCopyChapter() {
     await navigator.clipboard.writeText(out.content);
     ws.showToast(`已复制本章全文（${out.wordCount.toLocaleString()} 字）`);
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
@@ -122,12 +122,11 @@ const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | 
   },
   plot: {
     id: "plot",
-    label: "隐藏本章剧情",
-    displayLabel: ui.plotCardHidden ? "显示剧情" : "隐藏剧情",
-    icon: PanelTopClose,
-    displayIcon: ui.plotCardHidden ? PanelTopOpen : PanelTopClose,
-    active: ui.plotCardHidden,
-    title: "隐藏本章剧情：隐藏或显示正文顶部的「本章剧情」栏",
+    label: "章纲",
+    icon: PanelTopOpen,
+    displayIcon: ui.plotCardHidden ? PanelTopClose : PanelTopOpen,
+    active: !ui.plotCardHidden,
+    title: "章纲：显示或隐藏正文顶部的「章纲」栏",
     onClick: () => {
       ui.plotCardHidden = !ui.plotCardHidden;
     },
@@ -260,11 +259,6 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
             <span>{{ tool.displayLabel ?? tool.label }}</span>
           </button>
         </div>
-
-        <button class="collapse-row-btn" @click="ui.rightSidebarOpen = false">
-          <PanelRightClose :size="14" />
-          <span>收起右侧栏</span>
-        </button>
       </div>
 
       <!-- Tab 2: Appearances (Current chapter mentioned settings) -->
@@ -566,23 +560,6 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
 .tool-tile:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-}
-
-.collapse-row-btn {
-  margin-top: auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 7px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.collapse-row-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .muted-note {

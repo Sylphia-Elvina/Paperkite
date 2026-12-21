@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import { formatErrorMessage } from "@/utils/error";
 import type {
   ConflictItem,
   SaveSyncConfigInput,
@@ -284,9 +285,5 @@ export const useSyncStore = defineStore("sync", () => {
 });
 
 function formatErr(err: unknown): string {
-  if (typeof err === "string") return err;
-  if (err && typeof err === "object" && "message" in err) {
-    return String((err as { message: unknown }).message);
-  }
-  return String(err);
+  return formatErrorMessage(err);
 }

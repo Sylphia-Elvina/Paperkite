@@ -3,7 +3,7 @@ use std::fs;
 use chrono::{Local, Utc};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
-use crate::models::book::{BookMeta, BookOutlineMeta};
+use crate::models::book::BookMeta;
 use crate::models::stats::{
     BookStatsSummary, DailyStatsLog, WorkspaceDailyStatsPoint, WorkspaceStatsOverview,
 };
@@ -86,7 +86,6 @@ impl WorkspaceStore {
 
         let now = Utc::now();
         let book_id = new_prefixed_id("bk");
-        let outline_id = new_prefixed_id("bo");
 
         fs::create_dir_all(self.chapters_dir(&book_id)?)?;
         fs::create_dir_all(self.outlines_dir(&book_id)?)?;
@@ -104,25 +103,13 @@ impl WorkspaceStore {
             updated_at: now,
             volumes: Vec::new(),
             chapters: Vec::new(),
-            book_outlines: vec![BookOutlineMeta {
-                id: outline_id.clone(),
-                title: "主线总纲".to_string(),
-                order: 0,
-                updated_at: now,
-            }],
+            book_outlines: Vec::new(),
             entity_tag_order: Vec::new(),
             note_tag_order: Vec::new(),
             extensions: Extensions::new(),
         };
 
         atomic_write_json(&self.book_meta_path(&book_id)?, &book)?;
-        atomic_write_bytes(
-            &self.outline_path(
-                &book_id,
-                &crate::models::book::OutlineScope::Book { outline_id },
-            )?,
-            b"",
-        )?;
 
         let empty_stats = DailyStatsLog {
             schema_version: SCHEMA_VERSION,

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { formatErrorMessage } from "@/utils/error";
 import {
   ArrowLeftRight,
   BookOpen,
@@ -174,7 +175,7 @@ async function runSearch() {
     collapsedKeys.value = new Set();
     selectedTargetIds.value = new Set(res.map((m) => m.targetId));
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   } finally {
     searching.value = false;
   }
@@ -231,7 +232,7 @@ async function runReplaceSelected() {
     ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
     await runSearch();
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   } finally {
     replacing.value = false;
   }

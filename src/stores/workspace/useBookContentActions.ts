@@ -9,6 +9,7 @@ import type {
   SaveEntityInput,
   SaveNoteInput,
   SnapshotMeta,
+  TrashConfig,
   TrashItem,
   WorkspaceIndex,
 } from "@/types/models";
@@ -22,6 +23,7 @@ export interface UseBookContentActionsDeps {
   bookNotes: Ref<NoteItem[]>;
   snapshots: Ref<SnapshotMeta[]>;
   trashItems: Ref<TrashItem[]>;
+  trashConfig: Ref<TrashConfig>;
   flushPendingSaves: () => Promise<void>;
   refreshCurrentBookTree: () => Promise<void>;
   refreshBookCovers: () => Promise<void>;
@@ -151,7 +153,20 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
   }
 
   async function refreshTrash() {
+    const [items, cfg] = await Promise.all([api.listTrash(), api.getTrashConfig()]);
+    deps.trashItems.value = items;
+    deps.trashConfig.value = cfg;
+  }
+
+  async function updateTrashConfig(autoPurgeDays: number) {
+    const cfg = await api.setTrashConfig(autoPurgeDays);
+    deps.trashConfig.value = cfg;
     deps.trashItems.value = await api.listTrash();
+    deps.showToast(
+      autoPurgeDays === 0
+        ? "已关闭回收站自动清理"
+        : `已设置回收站自动清理时长为 ${autoPurgeDays} 天`,
+    );
   }
 
   async function restoreTrashItem(trashId: string) {
@@ -190,6 +205,7 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     createManualSnapshot,
     restoreSnapshot,
     refreshTrash,
+    updateTrashConfig,
     restoreTrashItem,
     purgeTrashItem,
     emptyTrash,

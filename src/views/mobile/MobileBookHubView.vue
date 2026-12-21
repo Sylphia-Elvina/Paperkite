@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { formatErrorMessage } from "@/utils/error";
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -68,17 +69,6 @@ const bookHasCoverPath = computed(() => {
   return Boolean(ws.workspace.books.find((b) => b.id === ws.currentBook?.id)?.coverPath);
 });
 
-const statusLabel = computed(() => {
-  switch (ws.currentBook?.status) {
-    case "completed":
-      return "已完结";
-    case "paused":
-      return "暂缓";
-    default:
-      return "连载中";
-  }
-});
-
 const summaryText = computed(() => (ws.currentBook?.summary ?? "").trim());
 const canToggleSummary = computed(() => summaryText.value.length > 42 || summaryText.value.includes("\n"));
 
@@ -121,7 +111,7 @@ async function handleCoverChange(event: Event) {
     const dataUrl = await compressImageFileToDataUrl(file, 480, 640, 0.85);
     await ws.setBookCover(ws.currentBook.id, dataUrl, false);
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
@@ -263,7 +253,6 @@ defineExpose({
               </div>
 
               <div class="book-stats-row">
-                <span class="stat-pill">{{ statusLabel }}</span>
                 <span class="stat-text">{{ ws.totalBookWords.toLocaleString() }} 字</span>
                 <span class="stat-dot">·</span>
                 <span class="stat-text">{{ ws.currentBook.chapters.length }} 章</span>
@@ -331,7 +320,7 @@ defineExpose({
         <div class="dialog-card">
           <div class="dialog-head">
             <h3>编辑书籍信息</h3>
-            <button class="icon-close" @click="showEditDialog = false">
+            <button class="icon-close" title="关闭" @click="showEditDialog = false">
               <X :size="16" />
             </button>
           </div>
@@ -635,15 +624,6 @@ defineExpose({
   gap: 6px;
   font-size: 12px;
   color: var(--text-secondary);
-}
-
-.stat-pill {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .stat-dot {

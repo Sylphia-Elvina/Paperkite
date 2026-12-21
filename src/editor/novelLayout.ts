@@ -7,9 +7,10 @@ import type { Extension } from "@codemirror/state";
  */
 export const novelLayoutTheme: Extension = EditorView.theme({
   "&": {
-    flex: "1",
+    flex: "1 0 auto",
     minHeight: "0",
-    height: "100%",
+    height: "auto",
+    width: "100%",
     backgroundColor: "transparent",
     color: "var(--text-primary)",
     fontFamily: "var(--editor-font-family)",
@@ -19,16 +20,16 @@ export const novelLayoutTheme: Extension = EditorView.theme({
     outline: "none",
   },
   ".cm-scroller": {
-    overflow: "auto",
+    overflow: "visible",
     cursor: "text",
     fontFamily: "var(--editor-font-family)",
     lineHeight: "var(--editor-line-height)",
-    padding: "28px 24px 120px",
+    padding: "22px 24px 120px",
   },
   ".cm-content": {
     width: "100%",
     maxWidth: "min(100%, var(--editor-max-width))",
-    minHeight: "100%",
+    minHeight: "48vh",
     margin: "0 auto",
     padding: "0 0 80px",
     caretColor: "var(--accent)",

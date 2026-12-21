@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { formatErrorMessage } from "@/utils/error";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -27,7 +29,7 @@ import AuthorProfileModal from "@/components/lobby/AuthorProfileModal.vue";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore, type FontPreset } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { UpdateCheckResult } from "@/types/models";
+import type { LogInfo, UpdateCheckResult, UpdateDownloadProgress } from "@/types/models";
 import {
   CHAPTER_STYLE_OPTIONS,
   COUNT_MODE_OPTIONS,
@@ -53,6 +55,11 @@ const showProfileModal = ref(false);
 const checkingUpdate = ref(false);
 const updateResult = ref<UpdateCheckResult | null>(null);
 const updateError = ref<string | null>(null);
+const installingUpdate = ref(false);
+const downloadProgress = ref<UpdateDownloadProgress | null>(null);
+const logInfo = ref<LogInfo | null>(null);
+const clearingLogs = ref(false);
+let unlistenDownloadProgress: UnlistenFn | null = null;
 const FALLBACK_RELEASES_URL = "https://github.com/Sylphia-Elvina/Paperkite/releases";
 
 const displayName = computed(() => ws.authorProfile?.nickname?.trim() || "作者");
@@ -61,6 +68,67 @@ const avatarInitial = computed(() => displayName.value.slice(0, 1) || "作");
 
 const isMobilePlatform = computed(
   () => props.appInfo?.platform === "android" || props.appInfo?.platform === "ios",
+);
+
+const isWindowsPlatform = computed(() => props.appInfo?.platform === "windows");
+
+const canAutoUpdateWindows = computed(() => {
+  if (!isTauriRuntime() || !isWindowsPlatform.value || !updateResult.value?.downloadUrl) {
+    return false;
+  }
+  const target = (updateResult.value.assetName || updateResult.value.downloadUrl).toLowerCase();
+  return target.endsWith(".exe");
+});
+
+function formatBytesMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatLogSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function refreshLogInfo() {
+  if (!isTauriRuntime()) return;
+  try {
+    logInfo.value = await api.getLogInfo();
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  }
+}
+
+async function handleOpenLogsFolder() {
+  if (!isTauriRuntime()) return;
+  try {
+    await api.openLogsFolder();
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  }
+}
+
+async function handleClearLogs() {
+  if (!isTauriRuntime() || clearingLogs.value) return;
+  clearingLogs.value = true;
+  try {
+    logInfo.value = await api.clearLogs();
+    ws.showToast("运行日志已清空");
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  } finally {
+    clearingLogs.value = false;
+  }
+}
+
+watch(
+  () => ui.meSubpage,
+  (sub) => {
+    if (sub === "settings-storage") {
+      void refreshLogInfo();
+    }
+  },
+  { immediate: true },
 );
 
 const fontOptions: Array<{ value: FontPreset; label: string }> = [
@@ -121,7 +189,7 @@ async function handleManualSync() {
     const report = await sync.triggerSync(true);
     if (report) ws.showToast(report.message);
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
@@ -130,15 +198,8 @@ async function handleOpenFolder() {
   try {
     await api.openWorkspaceFolder();
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
-}
-
-function formatErrorMessage(err: unknown): string {
-  if (err && typeof err === "object" && "message" in err) {
-    return String((err as { message: unknown }).message);
-  }
-  return String(err);
 }
 
 function formatPublishedDate(iso: string | null): string {
@@ -159,7 +220,7 @@ async function handleCheckUpdate() {
   try {
     if (!isTauriRuntime()) {
       updateResult.value = {
-        currentVersion: props.appInfo?.version ?? "1.0.1",
+        currentVersion: props.appInfo?.version ?? "1.1.0",
         latestVersion: null,
         hasUpdate: false,
         status: "no_release",
@@ -203,6 +264,57 @@ async function handleCopyLink(url: string) {
     ws.showToast("复制失败，请手动前往 GitHub 发布页");
   }
 }
+
+async function handleWindowsAutoUpdate() {
+  if (installingUpdate.value || !updateResult.value?.downloadUrl) return;
+  installingUpdate.value = true;
+  updateError.value = null;
+  downloadProgress.value = {
+    downloadedBytes: 0,
+    totalBytes: null,
+    percent: 0,
+    stage: "downloading",
+  };
+
+  try {
+    if (unlistenDownloadProgress) {
+      unlistenDownloadProgress();
+      unlistenDownloadProgress = null;
+    }
+    unlistenDownloadProgress = await listen<UpdateDownloadProgress>(
+      "update-download-progress",
+      (event) => {
+        downloadProgress.value = event.payload;
+      },
+    );
+
+    await ws.flushPendingSaves();
+    if (sync.isConfigured) {
+      await sync.syncBeforeLeave().catch(() => {});
+    }
+
+    await api.downloadAndInstallUpdate(
+      updateResult.value.downloadUrl,
+      updateResult.value.assetName,
+    );
+    ws.showToast("安装包已就绪，正在自动覆盖更新并重启…");
+  } catch (err) {
+    updateError.value = formatErrorMessage(err);
+    installingUpdate.value = false;
+    downloadProgress.value = null;
+    if (unlistenDownloadProgress) {
+      unlistenDownloadProgress();
+      unlistenDownloadProgress = null;
+    }
+  }
+}
+
+onBeforeUnmount(() => {
+  if (unlistenDownloadProgress) {
+    unlistenDownloadProgress();
+    unlistenDownloadProgress = null;
+  }
+});
 </script>
 
 <template>
@@ -316,7 +428,7 @@ async function handleCopyLink(url: string) {
             </div>
             <div class="entry-main">
               <div class="entry-title">关于</div>
-              <div class="entry-sub">纸鸢 (Paperkite) v{{ props.appInfo?.version ?? "1.0.1" }}</div>
+              <div class="entry-sub">纸鸢 (Paperkite) v{{ props.appInfo?.version ?? "1.1.0" }}</div>
             </div>
             <ChevronRight :size="16" class="entry-arrow" />
           </button>
@@ -565,6 +677,39 @@ async function handleCopyLink(url: string) {
             </button>
           </div>
         </section>
+
+        <section class="card">
+          <div class="card-head-row">
+            <div>
+              <div class="card-title">运行日志</div>
+              <div class="card-sub">
+                自动记录运行报错与异常，单文件上限 1 MB、最多轮转保留 4 份（总上限 4 MB），高频重复报错会自动合并，防止占用过大空间。
+              </div>
+            </div>
+          </div>
+          <div class="path-row">
+            <code class="path-box">{{ logInfo?.dirPath || "本地日志目录" }}</code>
+            <button v-if="!isMobilePlatform" class="btn-outline" @click="handleOpenLogsFolder">
+              <FolderOpen :size="14" />
+              <span>打开日志目录</span>
+            </button>
+          </div>
+          <div class="log-meta-row">
+            <span class="log-size-text">
+              当前占用：{{ formatLogSize(logInfo?.totalBytes ?? 0) }} / 上限
+              {{ formatLogSize(logInfo?.maxTotalBytes ?? 4 * 1024 * 1024) }}
+              （{{ logInfo?.fileCount ?? 0 }} 个文件）
+            </span>
+            <button
+              class="btn-ghost small"
+              :disabled="clearingLogs || (logInfo?.totalBytes ?? 0) === 0"
+              @click="handleClearLogs"
+            >
+              <Trash2 :size="13" />
+              <span>{{ clearingLogs ? "清空中…" : "清空日志" }}</span>
+            </button>
+          </div>
+        </section>
       </template>
 
       <!-- Level 2B: About -->
@@ -573,7 +718,7 @@ async function handleCopyLink(url: string) {
           <img :src="appIconUrl" alt="纸鸢图标" class="about-icon" />
           <div class="about-name">纸鸢 · Paperkite</div>
           <div class="about-ver">
-            v{{ props.appInfo?.version ?? "1.0.1" }} · Schema v{{ props.appInfo?.schemaVersion ?? 1 }}
+            v{{ props.appInfo?.version ?? "1.1.0" }} · Schema v{{ props.appInfo?.schemaVersion ?? 1 }}
           </div>
           <p class="about-desc">
             面向长篇小说创作的离线优先跨端工作台。坚持正文纯文本无侵入、原子存盘防丢稿、以及自带存储（BYOS）WebDAV 增量同步。
@@ -618,23 +763,69 @@ async function handleCopyLink(url: string) {
             <pre v-if="updateResult.releaseNotes" class="release-notes">{{
               updateResult.releaseNotes
             }}</pre>
+            <div v-if="installingUpdate && downloadProgress" class="update-progress">
+              <div class="progress-head">
+                <span>
+                  {{
+                    downloadProgress.stage === "launching"
+                      ? "下载完成，正在拉起覆盖安装并重启…"
+                      : "正在下载更新包…"
+                  }}
+                </span>
+                <span class="progress-nums">
+                  {{ formatBytesMb(downloadProgress.downloadedBytes) }}
+                  <template v-if="downloadProgress.totalBytes">
+                    / {{ formatBytesMb(downloadProgress.totalBytes) }}
+                  </template>
+                  <template v-if="downloadProgress.percent !== null">
+                    （{{ downloadProgress.percent }}%）
+                  </template>
+                </span>
+              </div>
+              <div class="progress-track">
+                <div
+                  class="progress-fill"
+                  :style="{ width: `${downloadProgress.percent ?? 100}%` }"
+                />
+              </div>
+            </div>
             <div class="update-actions">
               <button
+                v-if="canAutoUpdateWindows"
+                class="btn-primary small"
+                :disabled="installingUpdate"
+                :title="updateResult.assetName || '自动下载并覆盖更新'"
+                @click="handleWindowsAutoUpdate"
+              >
+                <Download :size="13" />
+                <span>{{
+                  installingUpdate
+                    ? downloadProgress?.stage === "launching"
+                      ? "正在启动安装…"
+                      : `正在下载 ${downloadProgress?.percent ?? 0}%`
+                    : "立即更新（自动覆盖安装）"
+                }}</span>
+              </button>
+              <button
+                v-else
                 class="btn-primary small"
                 :title="updateResult.assetName || '打开下载链接'"
                 @click="openExternalLink(updateResult.downloadUrl || updateResult.releaseUrl)"
               >
                 <Download :size="13" />
-                <span>{{
-                  updateResult.assetName ? `下载安装包` : "前往下载新版本"
-                }}</span>
+                <span>{{ updateResult.assetName ? "下载安装包" : "前往下载新版本" }}</span>
               </button>
-              <button class="btn-outline small" @click="openExternalLink(updateResult.releaseUrl)">
+              <button
+                class="btn-outline small"
+                :disabled="installingUpdate"
+                @click="openExternalLink(updateResult.releaseUrl)"
+              >
                 <ExternalLink :size="13" />
                 <span>查看发布页</span>
               </button>
               <button
                 class="btn-ghost small"
+                :disabled="installingUpdate"
                 @click="handleCopyLink(updateResult.downloadUrl || updateResult.releaseUrl)"
               >
                 <Copy :size="13" />
@@ -1291,6 +1482,48 @@ async function handleCopyLink(url: string) {
   flex-wrap: wrap;
 }
 
+.update-progress {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.progress-nums {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+
+.btn-primary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .btn-primary {
   display: inline-flex;
   align-items: center;
@@ -1344,6 +1577,25 @@ async function handleCopyLink(url: string) {
 .small {
   padding: 4px 9px;
   font-size: 12px;
+}
+
+.log-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.log-size-text {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .spin {

@@ -16,6 +16,8 @@ import type {
   ExportOutput,
   ExportScope,
   ImportChapterPreview,
+  LogInfo,
+  LogLevel,
   NoteItem,
   NoteScope,
   OutlineDocument,
@@ -34,6 +36,7 @@ import type {
   SyncReport,
   SyncStatusSnapshot,
   TestSyncConnectionInput,
+  TrashConfig,
   TrashItem,
   UpdateCheckResult,
   VolumeMeta,
@@ -59,7 +62,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
       name: "Paperkite",
-      version: "1.0.1",
+      version: "1.1.0",
       platform: "web-preview",
       schemaVersion: 1,
       rustBackendReady: false,
@@ -165,6 +168,9 @@ export const api = {
   restoreTrashItem: (trashId: string) => invoke<TrashItem>("restore_trash_item", { trashId }),
   purgeTrashItem: (trashId: string) => invoke<void>("purge_trash_item", { trashId }),
   emptyTrash: () => invoke<void>("empty_trash"),
+  getTrashConfig: () => invoke<TrashConfig>("get_trash_config"),
+  setTrashConfig: (autoPurgeDays: number) =>
+    invoke<TrashConfig>("set_trash_config", { autoPurgeDays }),
 
   searchBook: (params: {
     bookId: string;
@@ -231,5 +237,19 @@ export const api = {
   saveExportFile: (filename: string, content: string) =>
     invoke<string>("save_export_file", { filename, content }),
   checkAppUpdate: () => invoke<UpdateCheckResult>("check_app_update"),
+  downloadAndInstallUpdate: (downloadUrl: string, assetName?: string | null) =>
+    invoke<void>("download_and_install_update", {
+      downloadUrl,
+      assetName: assetName ?? null,
+    }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+  writeClientLog: (
+    level: LogLevel,
+    source: string,
+    message: string,
+    detail?: string | null,
+  ) => invoke<void>("write_client_log", { level, source, message, detail: detail ?? null }),
+  getLogInfo: () => invoke<LogInfo>("get_log_info"),
+  clearLogs: () => invoke<LogInfo>("clear_logs"),
+  openLogsFolder: () => invoke<void>("open_logs_folder"),
 };

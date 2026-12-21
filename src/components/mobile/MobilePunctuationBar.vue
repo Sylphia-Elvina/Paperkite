@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowUpRight, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from "@lucide/vue";
 import { punctuationCursorOffset, useUiStore } from "@/stores/ui";
 import type { EntityCard } from "@/types/models";
+import { reorderChipList } from "@/utils/chipReorder";
 import { resolveEntityIcon } from "@/utils/entityIcons";
 
 const props = defineProps<{
@@ -22,6 +23,160 @@ const keyboardOffset = ref(0);
 const showCustomize = ref(false);
 const customInput = ref("");
 
+interface ChipDragSession {
+  index: number;
+  label: string;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  active: boolean;
+}
+
+const dragChip = ref<ChipDragSession | null>(null);
+const chipDrop = ref<{ index: number; position: "before" | "after" } | null>(null);
+let chipLongPressTimer: number | null = null;
+
+function clearChipLongPress() {
+  if (chipLongPressTimer !== null) {
+    window.clearTimeout(chipLongPressTimer);
+    chipLongPressTimer = null;
+  }
+}
+
+function onChipTouchMove(event: TouchEvent) {
+  if (dragChip.value?.active) {
+    event.preventDefault();
+  }
+}
+
+function updateChipDropTarget(clientX: number, clientY: number) {
+  const session = dragChip.value;
+  if (!session || !session.active) return;
+  const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+  const chipEl = el?.closest("[data-chip-index]") as HTMLElement | null;
+  if (!chipEl) {
+    chipDrop.value = null;
+    return;
+  }
+  const targetIdx = Number(chipEl.dataset.chipIndex);
+  if (!Number.isInteger(targetIdx) || targetIdx === session.index) {
+    chipDrop.value = null;
+    return;
+  }
+  const rect = chipEl.getBoundingClientRect();
+  const relX = (clientX - rect.left) / Math.max(1, rect.width);
+  chipDrop.value = {
+    index: targetIdx,
+    position: relX < 0.5 ? "before" : "after",
+  };
+}
+
+function activateChipDrag() {
+  if (!dragChip.value) return;
+  dragChip.value.active = true;
+  document.body.style.userSelect = "none";
+  try {
+    navigator.vibrate?.(10);
+  } catch {
+    // Ignore if unavailable
+  }
+  updateChipDropTarget(dragChip.value.x, dragChip.value.y);
+}
+
+function onChipPointerMove(event: PointerEvent) {
+  const session = dragChip.value;
+  if (!session || event.pointerId !== session.pointerId) return;
+  session.x = event.clientX;
+  session.y = event.clientY;
+
+  if (!session.active) {
+    const dist = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
+    if (event.pointerType === "touch") {
+      if (dist >= 8) {
+        cleanupChipDrag();
+      }
+      return;
+    }
+    if (dist >= 5) {
+      clearChipLongPress();
+      activateChipDrag();
+    }
+    return;
+  }
+
+  updateChipDropTarget(event.clientX, event.clientY);
+}
+
+function onChipPointerUp(event: PointerEvent) {
+  const session = dragChip.value;
+  if (!session || event.pointerId !== session.pointerId) return;
+  const wasActive = session.active;
+  const target = chipDrop.value;
+  cleanupChipDrag();
+
+  if (wasActive && target) {
+    const reordered = reorderChipList(
+      ui.mobilePunctuations,
+      session.index,
+      target.index,
+      target.position,
+    );
+    if (reordered) {
+      ui.mobilePunctuations = reordered;
+    }
+  }
+}
+
+function cleanupChipDrag() {
+  clearChipLongPress();
+  dragChip.value = null;
+  chipDrop.value = null;
+  document.body.style.userSelect = "";
+  window.removeEventListener("pointermove", onChipPointerMove);
+  window.removeEventListener("pointerup", onChipPointerUp);
+  window.removeEventListener("pointercancel", cleanupChipDrag);
+  window.removeEventListener("touchmove", onChipTouchMove);
+}
+
+function startChipPointerTrack(event: PointerEvent, index: number, label: string) {
+  if (event.button !== 0) return;
+  if (ui.mobilePunctuations.length <= 1) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest(".pm-chip-del")) return;
+
+  cleanupChipDrag();
+  dragChip.value = {
+    index,
+    label,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    x: event.clientX,
+    y: event.clientY,
+    active: false,
+  };
+
+  const delay = event.pointerType === "touch" ? 260 : 180;
+  chipLongPressTimer = window.setTimeout(() => {
+    if (dragChip.value && !dragChip.value.active) {
+      activateChipDrag();
+    }
+  }, delay);
+
+  window.addEventListener("pointermove", onChipPointerMove);
+  window.addEventListener("pointerup", onChipPointerUp);
+  window.addEventListener("pointercancel", cleanupChipDrag);
+  window.addEventListener("touchmove", onChipTouchMove, { passive: false });
+}
+
+watch(showCustomize, (open) => {
+  if (!open) {
+    cleanupChipDrag();
+  }
+});
+
 function updateViewportInset() {
   const vv = window.visualViewport;
   if (!vv) {
@@ -39,6 +194,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  cleanupChipDrag();
   window.visualViewport?.removeEventListener("resize", updateViewportInset);
   window.visualViewport?.removeEventListener("scroll", updateViewportInset);
 });
@@ -135,24 +291,37 @@ function removePunctuation(idx: number) {
         <div class="punct-modal-card">
           <div class="pm-head">
             <h4>自定义快捷标点</h4>
-            <button class="pm-close" @click="showCustomize = false">
+            <button class="pm-close" title="关闭" @click="showCustomize = false">
               <X :size="16" />
             </button>
           </div>
 
           <div class="pm-body">
             <div class="pm-hint">
-              输入成对符号时，插入后光标会自动停留在符号中间。
+              长按拖动可调整顺序；输入成对符号时，插入后光标会自动停留在中间。
             </div>
 
             <div class="pm-chips">
-              <span v-for="(sym, idx) in ui.mobilePunctuations" :key="`${sym}-${idx}`" class="pm-chip">
+              <span
+                v-for="(sym, idx) in ui.mobilePunctuations"
+                :key="`${sym}-${idx}`"
+                class="pm-chip"
+                :class="{
+                  dragging: dragChip?.active && dragChip.index === idx,
+                  'drop-before': chipDrop?.index === idx && chipDrop.position === 'before',
+                  'drop-after': chipDrop?.index === idx && chipDrop.position === 'after',
+                }"
+                :data-chip-index="idx"
+                @pointerdown="startChipPointerTrack($event, idx, sym)"
+                @contextmenu.prevent
+              >
                 <span>{{ sym }}</span>
                 <button
                   class="pm-chip-del"
                   :disabled="ui.mobilePunctuations.length <= 1"
                   title="移除"
-                  @click="removePunctuation(idx)"
+                  @pointerdown.stop
+                  @click.stop="removePunctuation(idx)"
                 >
                   <X :size="12" />
                 </button>
@@ -188,6 +357,16 @@ function removePunctuation(idx: number) {
         </div>
       </div>
     </Transition>
+
+    <Teleport to="body">
+      <div
+        v-if="dragChip?.active"
+        class="punct-drag-ghost"
+        :style="{ left: `${dragChip.x + 10}px`, top: `${dragChip.y - 18}px` }"
+      >
+        {{ dragChip.label }}
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -381,6 +560,7 @@ function removePunctuation(idx: number) {
 }
 
 .pm-chip {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -390,6 +570,35 @@ function removePunctuation(idx: number) {
   border: 1px solid var(--border-subtle);
   font-size: 14px;
   color: var(--text-primary);
+  cursor: grab;
+  user-select: none;
+  -webkit-touch-callout: none;
+  transition: opacity var(--transition-fast), border-color var(--transition-fast);
+}
+
+.pm-chip.dragging {
+  opacity: 0.35;
+  border-color: var(--accent);
+}
+
+.pm-chip.drop-before::before,
+.pm-chip.drop-after::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.pm-chip.drop-before::before {
+  left: -5px;
+}
+
+.pm-chip.drop-after::after {
+  right: -5px;
 }
 
 .pm-chip-del {
@@ -461,5 +670,22 @@ function removePunctuation(idx: number) {
   color: #ffffff;
   font-size: 13px;
   font-weight: 500;
+}
+</style>
+
+<style>
+.punct-drag-ghost {
+  position: fixed;
+  z-index: 240;
+  pointer-events: none;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: var(--shadow-popover);
+  opacity: 0.94;
 }
 </style>

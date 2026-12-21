@@ -92,7 +92,14 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
     window.addEventListener("pointermove", onWindowPointerMove);
     window.addEventListener("pointerup", onWindowPointerUp);
     window.addEventListener("pointercancel", cancelDrag);
+    window.addEventListener("touchmove", onWindowTouchMove, { passive: false });
     window.addEventListener("keydown", onDragKeydown);
+  }
+
+  function onWindowTouchMove(event: TouchEvent) {
+    if (dragSession.value?.active) {
+      event.preventDefault();
+    }
   }
 
   function activateDrag() {
@@ -102,6 +109,11 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
     options.onDragActivated();
     document.body.style.userSelect = "none";
     document.body.style.cursor = "grabbing";
+    try {
+      navigator.vibrate?.(12);
+    } catch {
+      // Ignore if vibration API is unavailable
+    }
     updateDropTarget(dragSession.value.x, dragSession.value.y);
     startAutoScrollLoop();
   }
@@ -195,11 +207,24 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
     }
   }
 
+  function resolveScrollContainer(startEl: HTMLElement | null): HTMLElement | null {
+    let el = startEl;
+    while (el) {
+      const style = window.getComputedStyle(el);
+      const overflowY = style.overflowY;
+      if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight + 2) {
+        return el;
+      }
+      el = el.parentElement;
+    }
+    return startEl;
+  }
+
   function startAutoScrollLoop() {
     if (autoScrollRaf !== null) return;
     const step = () => {
       const session = dragSession.value;
-      const scroller = options.listRef.value;
+      const scroller = resolveScrollContainer(options.listRef.value);
       if (!session || !session.active || !scroller) {
         autoScrollRaf = null;
         return;
@@ -267,6 +292,7 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
     window.removeEventListener("pointermove", onWindowPointerMove);
     window.removeEventListener("pointerup", onWindowPointerUp);
     window.removeEventListener("pointercancel", cancelDrag);
+    window.removeEventListener("touchmove", onWindowTouchMove);
     window.removeEventListener("keydown", onDragKeydown);
   }
 

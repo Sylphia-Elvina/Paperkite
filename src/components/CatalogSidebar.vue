@@ -11,6 +11,7 @@ import {
   FolderPlus,
   Hash,
   ListOrdered,
+  MoreHorizontal,
   MoreVertical,
   Sparkles,
 } from "@lucide/vue";
@@ -24,6 +25,7 @@ import CreateItemModal, {
   type CreateModalPayload,
 } from "@/components/workspace/CreateItemModal.vue";
 import { useCatalogDrag } from "@/composables/useCatalogDrag";
+import { useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -47,6 +49,7 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
+const ctxMenu = useContextMenuStore();
 
 const listRef = ref<HTMLElement | null>(null);
 const renameInputRef = ref<HTMLInputElement | null>(null);
@@ -109,6 +112,45 @@ function toggleReorganizeMenu() {
   closeContextMenu();
   showNumberingPopover.value = false;
   showReorganizeMenu.value = !showReorganizeMenu.value;
+}
+
+function openMobileCatalogMenu(event: MouseEvent) {
+  closeContextMenu();
+  showNumberingPopover.value = false;
+  showReorganizeMenu.value = false;
+  const btn = event.currentTarget as HTMLElement | null;
+  ctxMenu.toggleNearElement(
+    btn,
+    [
+      {
+        id: "cat-new-volume",
+        label: "新建分卷",
+        icon: FolderPlus,
+        action: () => openCreateVolumeModal(),
+      },
+      { type: "divider" },
+      {
+        id: "cat-sort-ordinal",
+        label: "按标题序号一键归位",
+        icon: ListOrdered,
+        action: () => handleSortByOrdinal(),
+      },
+      {
+        id: "cat-renumber",
+        label: "按当前顺序一键重编号",
+        icon: Sparkles,
+        action: () => handleOpenRenumberPreview(),
+      },
+      { type: "divider" },
+      {
+        id: "cat-numbering",
+        label: isBookOverrideActive.value ? "本书自动编号（已独立设置）" : "本书自动编号设置",
+        icon: Hash,
+        action: () => toggleNumberingPopover(),
+      },
+    ],
+    { align: "right", menuWidth: 214 },
+  );
 }
 
 async function handleSortByOrdinal() {
@@ -276,6 +318,14 @@ async function handleDeleteChapter(ch: ChapterMeta) {
   await ws.deleteChapter(ch.id);
 }
 
+function handleRowContextMenu(event: MouseEvent, kind: "volume" | "chapter", id: string) {
+  if (ui.isMobileViewport) {
+    event.preventDefault();
+    return;
+  }
+  openContextMenu(event, kind, id);
+}
+
 function openContextMenu(event: MouseEvent, kind: "volume" | "chapter", id: string) {
   event.preventDefault();
   event.stopPropagation();
@@ -397,28 +447,44 @@ onBeforeUnmount(() => {
         {{ props.embedded ? "章节目录" : (ws.currentBook?.title ?? "作品目录") }}
       </span>
       <div class="head-actions">
-        <button class="tiny-btn" title="新建章节" @click="openCreateChapterModal()">
-          <FilePlus :size="14" />
-        </button>
-        <button class="tiny-btn" title="新建分卷" @click="openCreateVolumeModal()">
-          <FolderPlus :size="14" />
-        </button>
-        <button
-          class="tiny-btn"
-          :class="{ active: showReorganizeMenu }"
-          title="目录一键重排与重编号"
-          @click.stop="toggleReorganizeMenu"
-        >
-          <ArrowUpDown :size="14" />
-        </button>
-        <button
-          class="tiny-btn"
-          :class="{ active: showNumberingPopover || isBookOverrideActive }"
-          title="本书自动编号设置（默认跟随全局）"
-          @click.stop="toggleNumberingPopover"
-        >
-          <Hash :size="14" />
-        </button>
+        <template v-if="ui.isMobileViewport">
+          <button class="mobile-new-btn" title="新建章节" @click="openCreateChapterModal()">
+            <FilePlus :size="14" />
+            <span>新建章节</span>
+          </button>
+          <button
+            class="tiny-btn mobile-more-btn"
+            :class="{ active: showNumberingPopover || isBookOverrideActive }"
+            title="目录更多操作"
+            @click.stop="openMobileCatalogMenu($event)"
+          >
+            <MoreHorizontal :size="16" />
+          </button>
+        </template>
+        <template v-else>
+          <button class="tiny-btn" title="新建章节" @click="openCreateChapterModal()">
+            <FilePlus :size="14" />
+          </button>
+          <button class="tiny-btn" title="新建分卷" @click="openCreateVolumeModal()">
+            <FolderPlus :size="14" />
+          </button>
+          <button
+            class="tiny-btn"
+            :class="{ active: showReorganizeMenu }"
+            title="目录一键重排与重编号"
+            @click.stop="toggleReorganizeMenu"
+          >
+            <ArrowUpDown :size="14" />
+          </button>
+          <button
+            class="tiny-btn"
+            :class="{ active: showNumberingPopover || isBookOverrideActive }"
+            title="本书自动编号设置（默认跟随全局）"
+            @click.stop="toggleNumberingPopover"
+          >
+            <Hash :size="14" />
+          </button>
+        </template>
       </div>
     </div>
 
@@ -465,7 +531,7 @@ onBeforeUnmount(() => {
           :data-drop-id="ch.id"
           @pointerdown="startPointerTrack($event, 'chapter', ch.id, ch.title, null)"
           @click="handleSelectChapter(ch)"
-          @contextmenu="openContextMenu($event, 'chapter', ch.id)"
+          @contextmenu="handleRowContextMenu($event, 'chapter', ch.id)"
         >
           <FileText :size="14" class="item-icon" />
           <input
@@ -516,7 +582,7 @@ onBeforeUnmount(() => {
           :data-drop-id="vol.id"
           @pointerdown="startPointerTrack($event, 'volume', vol.id, vol.title, null)"
           @click="handleToggleVolume(vol)"
-          @contextmenu="openContextMenu($event, 'volume', vol.id)"
+          @contextmenu="handleRowContextMenu($event, 'volume', vol.id)"
         >
           <ChevronRight v-if="vol.collapsed" :size="13" class="item-icon" />
           <ChevronDown v-else :size="13" class="item-icon" />
@@ -559,7 +625,7 @@ onBeforeUnmount(() => {
               :data-drop-id="ch.id"
               @pointerdown="startPointerTrack($event, 'chapter', ch.id, ch.title, vol.id)"
               @click="handleSelectChapter(ch)"
-              @contextmenu="openContextMenu($event, 'chapter', ch.id)"
+              @contextmenu="handleRowContextMenu($event, 'chapter', ch.id)"
             >
               <FileText :size="13" class="item-icon" />
               <input
@@ -740,6 +806,24 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 
+.mobile-new-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mobile-more-btn {
+  width: 28px;
+  height: 28px;
+}
+
 /* Inline Create / Rename */
 .inline-create {
   padding: 6px 10px;
@@ -866,6 +950,7 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
   cursor: pointer;
   user-select: none;
+  -webkit-touch-callout: none;
   transition: background-color 120ms ease;
 }
 

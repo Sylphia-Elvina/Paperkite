@@ -135,6 +135,10 @@ async function handleDeleteOutline(item: BookOutlineMeta) {
 }
 
 function handleBookOutlineContextMenu(event: MouseEvent, item: BookOutlineMeta) {
+  if (ui.isMobileViewport) {
+    event.preventDefault();
+    return;
+  }
   ctxMenu.open(event, [
     {
       id: "bo-open",

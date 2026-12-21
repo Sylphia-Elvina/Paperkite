@@ -19,7 +19,7 @@ const emit = defineEmits<{
       <div class="renumber-dialog" @click.stop>
         <div class="renumber-head">
           <h3>确认按当前顺序一键重编号</h3>
-          <button class="renumber-close" @click="emit('close')">
+          <button class="renumber-close" title="关闭" @click="emit('close')">
             <X :size="15" />
           </button>
         </div>

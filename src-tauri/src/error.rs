@@ -53,11 +53,9 @@ impl Serialize for PaperkiteError {
             PaperkiteError::Network(_) => "NETWORK_ERROR",
             PaperkiteError::RateLimited { .. } => "RATE_LIMITED",
         };
-        SerializedError {
-            code,
-            message: self.to_string(),
-        }
-        .serialize(serializer)
+        let message = self.to_string();
+        crate::logging::log_backend_error(code, &message);
+        SerializedError { code, message }.serialize(serializer)
     }
 }
 

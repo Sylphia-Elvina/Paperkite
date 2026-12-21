@@ -146,6 +146,10 @@ impl WorkspaceStore {
         self.root.join("trash")
     }
 
+    pub fn trash_config_path(&self) -> PathBuf {
+        self.root.join(".paperkite").join("trash-config.json")
+    }
+
     pub fn snapshots_dir(&self, book_id: &str, chapter_id: &str) -> PaperkiteResult<PathBuf> {
         validate_id(book_id)?;
         validate_id(chapter_id)?;

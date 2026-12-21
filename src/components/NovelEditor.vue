@@ -115,7 +115,11 @@ function redo() {
 function handleHostMouseDown(event: MouseEvent) {
   if (!handle) return;
   const target = event.target as HTMLElement | null;
-  if (target === containerRef.value || target?.classList.contains("cm-scroller")) {
+  if (
+    target === containerRef.value ||
+    target?.classList.contains("cm-scroller") ||
+    target?.classList.contains("cm-editor")
+  ) {
     event.preventDefault();
     const docLen = handle.view.state.doc.length;
     if (docLen === 0 && props.variant === "novel" && props.firstLineIndent) {
@@ -155,7 +159,13 @@ defineExpose({
 </template>
 
 <style scoped>
-.novel-editor-host.variant-novel,
+.novel-editor-host.variant-novel {
+  flex: 1 0 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .novel-editor-host.variant-outline {
   flex: 1;
   min-height: 0;

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { formatErrorMessage } from "@/utils/error";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minimize2, X } from "@lucide/vue";
 import AppConfirmDialog from "@/components/common/AppConfirmDialog.vue";
 import AppContextMenu from "@/components/common/AppContextMenu.vue";
+import AppTooltip from "@/components/common/AppTooltip.vue";
 import ConflictMergeModal from "@/components/ConflictMergeModal.vue";
 import EntityPopover from "@/components/EntityPopover.vue";
 import GlobalSearchModal from "@/components/GlobalSearchModal.vue";
@@ -115,7 +117,7 @@ async function handleStatusSyncClick() {
     const report = await sync.triggerSync(true);
     if (report) ws.showToast(report.message);
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
@@ -477,9 +479,10 @@ onBeforeUnmount(() => {
       />
     </Transition>
 
-    <!-- Global Confirm Dialog & Context Menu -->
+    <!-- Global Confirm Dialog, Context Menu & Custom Tooltip -->
     <AppConfirmDialog />
     <AppContextMenu />
+    <AppTooltip />
 
     <!-- Error & Toast Notifications -->
     <Transition name="pk-pop-up">

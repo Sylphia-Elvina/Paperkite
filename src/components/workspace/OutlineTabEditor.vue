@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "@/api/tauri";
+import { formatErrorMessage } from "@/utils/error";
 import NovelEditor from "@/components/NovelEditor.vue";
 import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
 import { useUiStore } from "@/stores/ui";
@@ -32,7 +33,7 @@ const scopeSubtitle = computed(() => {
   if ("volume" in props.scope) {
     return "分卷卷纲，用于梳理本卷核心事件、阶段目标与卷末高潮";
   }
-  return "单章章纲，与正文顶部的「本章剧情」实时双向同步";
+  return "单章章纲，与正文顶部的「章纲」实时双向同步";
 });
 
 const scopePlaceholder = computed(() => {
@@ -52,7 +53,7 @@ async function loadDoc() {
     content.value = doc.content;
     saveState.value = "saved";
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
@@ -72,7 +73,7 @@ async function saveNow() {
     ws.notifyMutation("typing");
   } catch (err) {
     saveState.value = "dirty";
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 

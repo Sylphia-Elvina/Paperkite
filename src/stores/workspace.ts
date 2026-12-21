@@ -1,6 +1,8 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import { formatErrorMessage } from "@/utils/error";
+import { logError } from "@/utils/logger";
 import { useUiStore, type LobbyTab } from "@/stores/ui";
 import { useBookContentActions } from "@/stores/workspace/useBookContentActions";
 import { useCatalogActions } from "@/stores/workspace/useCatalogActions";
@@ -17,6 +19,7 @@ import type {
   EntityCard,
   NoteItem,
   SnapshotMeta,
+  TrashConfig,
   TrashItem,
   WorkspaceIndex,
   WorkspaceStatsOverview,
@@ -33,6 +36,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const toastMessage = ref<string | null>(null);
   const toastAction = ref<{ label: string; onClick: () => void | Promise<void> } | null>(null);
 
+  watch(errorMessage, (msg) => {
+    if (msg && msg.trim()) {
+      logError("ui", msg);
+    }
+  });
+
   const workspace = ref<WorkspaceIndex | null>(null);
   const authorProfile = ref<AuthorProfileView | null>(null);
   const bookCoverUrls = ref<Record<string, string>>({});
@@ -47,6 +56,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const bookNotes = ref<NoteItem[]>([]);
   const snapshots = ref<SnapshotMeta[]>([]);
   const trashItems = ref<TrashItem[]>([]);
+  const trashConfig = ref<TrashConfig>({ schemaVersion: 1, autoPurgeDays: 30 });
 
   let toastTimer: number | null = null;
   const mutationListeners = new Set<(kind: "typing" | "leave" | "other") => void>();
@@ -157,6 +167,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     bookNotes,
     snapshots,
     trashItems,
+    trashConfig,
     flushPendingSaves: draft.flushPendingSaves,
     refreshCurrentBookTree,
     refreshBookCovers,
@@ -230,22 +241,24 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     loading.value = true;
     errorMessage.value = null;
     try {
-      const [ws, profile, trash, stats] = await Promise.all([
+      const [ws, profile, trash, tCfg, stats] = await Promise.all([
         api.getWorkspace(),
         api.getAuthorProfile(),
         api.listTrash(),
+        api.getTrashConfig(),
         api.getWorkspaceStats(),
       ]);
       workspace.value = ws;
       authorProfile.value = profile;
       trashItems.value = trash;
+      trashConfig.value = tCfg;
       workspaceStats.value = stats;
       await refreshBookCovers();
       ui.surface = "lobby";
       ui.lobbyTab = "books";
       ready.value = true;
     } catch (err) {
-      errorMessage.value = String(err);
+      errorMessage.value = formatErrorMessage(err);
     } finally {
       loading.value = false;
     }
@@ -254,15 +267,17 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   async function reloadAfterSync() {
     if (!isTauriRuntime()) return;
     try {
-      const [ws, profile, trash, stats] = await Promise.all([
+      const [ws, profile, trash, tCfg, stats] = await Promise.all([
         api.getWorkspace(),
         api.getAuthorProfile(),
         api.listTrash(),
+        api.getTrashConfig(),
         api.getWorkspaceStats(),
       ]);
       workspace.value = ws;
       authorProfile.value = profile;
       trashItems.value = trash;
+      trashConfig.value = tCfg;
       workspaceStats.value = stats;
       await refreshBookCovers();
 
@@ -306,7 +321,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         ui.surface = "lobby";
       }
     } catch (err) {
-      errorMessage.value = String(err);
+      errorMessage.value = formatErrorMessage(err);
     }
   }
 
@@ -609,6 +624,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     bookNotes,
     snapshots,
     trashItems,
+    trashConfig,
     rootChapters: catalog.rootChapters,
     orderedVolumes: catalog.orderedVolumes,
     orderedBookOutlines,
@@ -685,6 +701,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     createManualSnapshot: contentActions.createManualSnapshot,
     restoreSnapshot: contentActions.restoreSnapshot,
     refreshTrash: contentActions.refreshTrash,
+    updateTrashConfig: contentActions.updateTrashConfig,
     restoreTrashItem: contentActions.restoreTrashItem,
     purgeTrashItem: contentActions.purgeTrashItem,
     emptyTrash: contentActions.emptyTrash,

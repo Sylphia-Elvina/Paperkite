@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { ref } from "vue";
 import { Copy, Download, Upload, X } from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import { formatErrorMessage } from "@/utils/error";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { ExportFormat, ExportScope, ImportChapterPreview } from "@/types/models";
@@ -12,12 +13,12 @@ const emit = defineEmits<{
 
 const ui = useUiStore();
 const ws = useWorkspaceStore();
-const activeTab = ref<"copy" | "export" | "import">("copy");
+const activeTab = ref<"export" | "import">("export");
 
-// Copy / Export options
+// Export options
 const indentParagraphs = ref(true);
 const blankLine = ref(true);
-const includeTitles = ref(false);
+const includeTitles = ref(true);
 const exportFormat = ref<ExportFormat>("txt");
 const exportTarget = ref<string>("book");
 
@@ -28,25 +29,6 @@ const importTargetVolumeId = ref<string>("__root__");
 const importFallbackTitle = ref("导入章节");
 const importPreview = ref<ImportChapterPreview[]>([]);
 const importError = ref<string | null>(null);
-
-const formattedCopyPreview = computed(() => {
-  const lines = ws.chapterContent
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => (indentParagraphs.value ? `　　${l}` : l));
-  const body = lines.join(blankLine.value ? "\n\n" : "\n");
-  if (includeTitles.value && ws.currentChapter) {
-    return `${ws.currentChapter.title}\n\n${body}`;
-  }
-  return body;
-});
-
-async function handleCopyChapter() {
-  await navigator.clipboard.writeText(formattedCopyPreview.value);
-  ws.showToast("已按设定格式复制本章正文至剪贴板");
-}
 
 function resolveExportScope(): ExportScope {
   if (exportTarget.value === "book") return "book";
@@ -132,7 +114,7 @@ async function runImportPreview() {
       importPattern.value.trim() || null,
     );
   } catch (err) {
-    importError.value = String(err);
+    importError.value = formatErrorMessage(err);
     importPreview.value = [];
   }
 }
@@ -160,10 +142,6 @@ async function runImportExecute() {
     <div class="modal-card">
       <div class="modal-head">
         <div class="tabs">
-          <button class="tab" :class="{ active: activeTab === 'copy' }" @click="activeTab = 'copy'">
-            <Copy :size="14" />
-            <span>单章一键复制</span>
-          </button>
           <button
             class="tab"
             :class="{ active: activeTab === 'export' }"
@@ -178,44 +156,16 @@ async function runImportExecute() {
             @click="activeTab = 'import'"
           >
             <Download :size="14" />
-            <span>导入稿件（自动分章）</span>
+            <span>导入稿件</span>
           </button>
         </div>
-        <button class="close-btn" @click="emit('close')">
+        <button class="close-btn" title="关闭" @click="emit('close')">
           <X :size="16" />
         </button>
       </div>
 
-      <!-- Tab 1: One-click formatted chapter copy -->
-      <div v-if="activeTab === 'copy'" class="tab-body">
-        <div class="option-row">
-          <label class="chk">
-            <input v-model="indentParagraphs" type="checkbox" />
-            <span>段首添加两格全角缩进（　　）</span>
-          </label>
-          <label class="chk">
-            <input v-model="blankLine" type="checkbox" />
-            <span>段落间保留空行</span>
-          </label>
-          <label class="chk">
-            <input v-model="includeTitles" type="checkbox" />
-            <span>包含章节标题</span>
-          </label>
-        </div>
-
-        <pre class="preview-box">{{ formattedCopyPreview || "当前章节暂无内容" }}</pre>
-
-        <div class="footer-row">
-          <span class="hint-text">适合一键粘贴至网文平台后台，不会改动原文。</span>
-          <button class="primary-btn" :disabled="!formattedCopyPreview" @click="handleCopyChapter">
-            <Copy :size="14" />
-            <span>复制到剪贴板</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Tab 2: Export TXT / Markdown -->
-      <div v-else-if="activeTab === 'export'" class="tab-body">
+      <!-- Tab 1: Export TXT / Markdown -->
+      <div v-if="activeTab === 'export'" class="tab-body">
         <div class="form-grid">
           <label class="field">
             <span>导出范围</span>
@@ -361,7 +311,10 @@ async function runImportExecute() {
 
 .tabs {
   display: flex;
+  align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .tab {
@@ -372,6 +325,8 @@ async function runImportExecute() {
   border-radius: var(--radius-sm);
   font-size: 13px;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tab.active {
@@ -418,21 +373,6 @@ async function runImportExecute() {
 
 .chk input {
   accent-color: var(--accent);
-}
-
-.preview-box {
-  margin: 0;
-  max-height: 280px;
-  overflow-y: auto;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
-  font-family: var(--editor-font-family);
-  font-size: 13.5px;
-  line-height: 1.8;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .form-grid {
@@ -595,7 +535,7 @@ async function runImportExecute() {
 }
 
 @media (max-width: 767px) {
-  .modal-backdrop {
+  .modal-mask {
     padding: 0;
   }
 
@@ -605,6 +545,13 @@ async function runImportExecute() {
     max-height: 100%;
     border-radius: 0;
     border: none;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .modal-head {
+    height: auto;
+    min-height: calc(50px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) 12px 0;
   }
 
   .form-grid {

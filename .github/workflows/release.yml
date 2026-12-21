@@ -271,6 +271,16 @@ jobs:
 
           manifest.write_text(text, encoding="utf-8")
           print("Updated AndroidManifest.xml successfully.")
+
+          tauri_props = Path("src-tauri/gen/android/app/tauri.properties")
+          if tauri_props.exists():
+              props_text = tauri_props.read_text(encoding="utf-8")
+              print("Generated tauri.properties:")
+              print(props_text.strip())
+              vc_match = re.search(r"tauri\.android\.versionCode=(\d+)", props_text)
+              vn_match = re.search(r"tauri\.android\.versionName=(.+)", props_text)
+              assert vc_match and int(vc_match.group(1)) > 0, "Invalid Android versionCode"
+              assert vn_match and vn_match.group(1).strip(), "Missing Android versionName"
           PY
 
       - name: Configure APK signing (Release Keystore or fallback debug signing)
@@ -392,6 +402,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Checkout repository (for annotated tag notes)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          fetch-tags: true
+
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -406,7 +422,62 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Publish GitHub Release
+      - name: Extract release notes from annotated tag
+        id: notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_NAME="${GITHUB_REF_NAME}"
+          python3 - "$TAG_NAME" <<'PY'
+          import os, re, subprocess, sys
+          from pathlib import Path
+
+          tag = sys.argv[1]
+          ref_type = subprocess.check_output(
+              ["git", "cat-file", "-t", f"refs/tags/{tag}"], text=True
+          ).strip()
+
+          body = ""
+          if ref_type == "tag":
+              raw = subprocess.check_output(
+                  ["git", "for-each-ref", "--format=%(contents)", f"refs/tags/{tag}"],
+                  text=True,
+              ).strip()
+              lines = raw.splitlines()
+              if lines and re.match(
+                  r"^(?:Paperkite\s+)?" + re.escape(tag) + r"$",
+                  lines[0].strip(),
+                  re.IGNORECASE,
+              ):
+                  body = "\n".join(lines[1:]).strip()
+              else:
+                  body = raw
+
+          gh_out = Path(os.environ["GITHUB_OUTPUT"])
+          if body:
+              Path("release_notes.md").write_text(body + "\n", encoding="utf-8")
+              with gh_out.open("a", encoding="utf-8") as f:
+                  f.write("has_notes=true\n")
+              print("Extracted release notes from annotated tag:")
+              print(body)
+          else:
+              with gh_out.open("a", encoding="utf-8") as f:
+                  f.write("has_notes=false\n")
+              print("No annotated tag body found; will fall back to GitHub generated notes.")
+          PY
+
+      - name: Publish GitHub Release (with tag notes)
+        if: steps.notes.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Paperkite ${{ github.ref_name }}"
+          files: release-bundle/*
+          body_path: release_notes.md
+          generate_release_notes: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+      - name: Publish GitHub Release (auto-generated fallback)
+        if: steps.notes.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@v2
         with:
           name: "Paperkite ${{ github.ref_name }}"

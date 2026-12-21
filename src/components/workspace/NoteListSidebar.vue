@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { formatErrorMessage } from "@/utils/error";
 import { BookOpen, Pin, Plus, Search, SlidersHorizontal, Trash2 } from "@lucide/vue";
 import CreateItemModal, { type CreateModalPayload } from "@/components/workspace/CreateItemModal.vue";
 import TagManagerModal from "@/components/workspace/TagManagerModal.vue";
@@ -84,7 +85,7 @@ async function handleCreateSubmit(payload: CreateModalPayload) {
     });
     openNote(saved.id);
   } catch (err) {
-    ws.errorMessage = String(err);
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
@@ -113,6 +114,10 @@ async function handleDeleteNote(note: NoteItem) {
 }
 
 function handleNoteContextMenu(event: MouseEvent, note: NoteItem) {
+  if (ui.isMobileViewport) {
+    event.preventDefault();
+    return;
+  }
   ctxMenu.open(event, [
     {
       id: "note-open",

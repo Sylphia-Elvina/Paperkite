@@ -86,7 +86,7 @@ onMounted(async () => {
             <Camera :size="13" />
             <span>立即留档</span>
           </button>
-          <button class="close-btn" @click="emit('close')">
+          <button class="close-btn" title="关闭" @click="emit('close')">
             <X :size="16" />
           </button>
         </div>
@@ -395,7 +395,7 @@ onMounted(async () => {
 }
 
 @media (max-width: 767px) {
-  .modal-backdrop {
+  .modal-mask {
     padding: 0;
   }
 
@@ -405,9 +405,16 @@ onMounted(async () => {
     max-height: 100%;
     border-radius: 0;
     border: none;
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
-  .modal-body {
+  .modal-head {
+    height: auto;
+    min-height: calc(50px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) 14px 0;
+  }
+
+  .modal-body.split {
     grid-template-columns: 1fr;
   }
 

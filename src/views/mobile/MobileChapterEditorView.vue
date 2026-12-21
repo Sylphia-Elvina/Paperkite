@@ -7,6 +7,8 @@ import {
   ChevronUp,
   FileText,
   NotebookPen,
+  Pin,
+  PinOff,
   Redo2,
   RefreshCw,
   ScrollText,
@@ -115,7 +117,7 @@ function openCurrentChapterOutlineInDrawer() {
     kind: "outline",
     scope: { chapter: { chapterId: ws.currentChapter.id } },
     scopeKey: `chap:${ws.currentChapter.id}`,
-    title: `细纲 · ${ws.currentChapter.title}`,
+    title: `章纲 · ${ws.currentChapter.title}`,
   });
 }
 
@@ -296,8 +298,8 @@ function handleMobileConflictFromCatalog(chapterId: string) {
       @touchmove="onStageTouchMove"
       @touchend="onStageTouchEnd"
     >
-      <template v-if="ws.currentChapter">
-        <div class="chapter-stage-header">
+      <div v-if="ws.currentChapter" class="chapter-scroll-stage">
+        <div class="chapter-title-wrap">
           <input
             v-model="chapterTitleDraft"
             class="chapter-title-input"
@@ -306,14 +308,23 @@ function handleMobileConflictFromCatalog(chapterId: string) {
             @blur="commitChapterTitle"
             @keyup.enter="commitChapterTitle"
           />
+        </div>
 
-          <div v-if="!ui.plotCardHidden" class="plot-card" :class="{ collapsed: ui.plotCardCollapsed }">
+        <div
+          v-if="!ui.plotCardHidden"
+          class="plot-card-slot"
+          :class="{ pinned: ui.plotCardPinned }"
+        >
+          <div
+            class="plot-card"
+            :class="{ collapsed: ui.plotCardCollapsed, pinned: ui.plotCardPinned }"
+          >
             <div class="plot-card-head">
               <button
                 class="plot-toggle"
                 @click="ui.plotCardCollapsed = !ui.plotCardCollapsed"
               >
-                <span class="plot-title">本章剧情</span>
+                <span class="plot-title">章纲</span>
                 <span v-if="ws.outlineSaveState !== 'saved'" class="plot-sync-hint">
                   {{ ws.outlineSaveState === "saving" ? "保存中…" : "编辑中" }}
                 </span>
@@ -321,14 +332,23 @@ function handleMobileConflictFromCatalog(chapterId: string) {
               <div class="plot-actions">
                 <button
                   class="plot-icon-btn"
-                  title="在左抽屉打开本章细纲"
+                  :class="{ active: ui.plotCardPinned }"
+                  :title="ui.plotCardPinned ? '取消置顶' : '置顶章纲'"
+                  @click="ui.plotCardPinned = !ui.plotCardPinned"
+                >
+                  <Pin v-if="ui.plotCardPinned" :size="13" />
+                  <PinOff v-else :size="13" />
+                </button>
+                <button
+                  class="plot-icon-btn"
+                  title="在左抽屉打开章纲"
                   @click="openCurrentChapterOutlineInDrawer"
                 >
                   <BookOpen :size="13" />
                 </button>
                 <button
                   class="plot-icon-btn"
-                  :title="ui.plotCardCollapsed ? '展开本章剧情' : '折叠本章剧情'"
+                  :title="ui.plotCardCollapsed ? '展开章纲' : '折叠章纲'"
                   @click="ui.plotCardCollapsed = !ui.plotCardCollapsed"
                 >
                   <ChevronDown v-if="ui.plotCardCollapsed" :size="14" />
@@ -342,7 +362,7 @@ function handleMobileConflictFromCatalog(chapterId: string) {
                 <NovelEditor
                   :model-value="ws.chapterOutline"
                   variant="compact"
-                  placeholder="记录本章剧情要点……"
+                  placeholder="记录本章大纲要点……"
                   :pure-mode="ui.pureMode"
                   :entity-matcher="ws.entityMatcher"
                   @update:model-value="ws.updateChapterOutlineDraft"
@@ -365,7 +385,7 @@ function handleMobileConflictFromCatalog(chapterId: string) {
           @history-change="handleHistoryChange"
           @entity-cursor-hit="handleCursorEntityHit"
         />
-      </template>
+      </div>
 
       <div v-else class="empty-stage">
         <p>返回书籍信息页选择章节，或立即新建章节开始写作。</p>
@@ -619,14 +639,22 @@ function handleMobileConflictFromCatalog(chapterId: string) {
   overflow: hidden;
 }
 
-.chapter-stage-header {
+.chapter-scroll-stage {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.chapter-title-wrap {
   width: 100%;
   max-width: 100%;
   min-width: 0;
   padding: 12px 14px 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -646,6 +674,23 @@ function handleMobileConflictFromCatalog(chapterId: string) {
   outline: none;
 }
 
+.plot-card-slot {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 4px 14px 0;
+  flex-shrink: 0;
+}
+
+.plot-card-slot.pinned {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  padding-top: 8px;
+  padding-bottom: 6px;
+  background: linear-gradient(180deg, var(--bg-canvas) 84%, transparent 100%);
+}
+
 .plot-card {
   width: 100%;
   min-width: 0;
@@ -653,7 +698,11 @@ function handleMobileConflictFromCatalog(chapterId: string) {
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
   padding: 8px 12px 10px;
-  transition: padding var(--transition-fast);
+  transition: padding var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.plot-card.pinned {
+  box-shadow: var(--shadow-card);
 }
 
 .plot-card.collapsed {
@@ -710,6 +759,11 @@ function handleMobileConflictFromCatalog(chapterId: string) {
 .plot-icon-btn:active {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.plot-icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .plot-card-body {
