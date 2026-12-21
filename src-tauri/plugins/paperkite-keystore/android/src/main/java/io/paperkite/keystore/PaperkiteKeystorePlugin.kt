@@ -11,6 +11,8 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONObject
+import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -36,13 +38,42 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
     companion object {
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEY_ALIAS = "io.paperkite.webdav.master_key"
-        private const val PREFS_NAME = "io.paperkite.keystore.vault"
+        private const val LEGACY_PREFS_NAME = "io.paperkite.keystore.vault"
+        private const val VAULT_FILE_NAME = "paperkite_keystore_vault.json"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
     }
 
-    private fun prefs() =
-        activity.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun legacyPrefs() =
+        activity.applicationContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+
+    // Store encrypted credentials in Android's noBackupFilesDir so cloud/ADB backups
+    // never copy device-bound keystore ciphertexts without modifying host AndroidManifest.xml.
+    private fun vaultFile(): File =
+        File(activity.applicationContext.noBackupFilesDir, VAULT_FILE_NAME)
+
+    @Synchronized
+    private fun readVault(): JSONObject {
+        val file = vaultFile()
+        if (!file.exists()) return JSONObject()
+        return try {
+            JSONObject(file.readText(StandardCharsets.UTF_8))
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    @Synchronized
+    private fun writeVault(vault: JSONObject) {
+        val target = vaultFile()
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "$VAULT_FILE_NAME.tmp")
+        tmp.writeText(vault.toString(), StandardCharsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            target.writeText(vault.toString(), StandardCharsets.UTF_8)
+            tmp.delete()
+        }
+    }
 
     private fun accountStorageKey(account: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -110,7 +141,10 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
             }
             val key = accountStorageKey(args.account)
             val cipherText = encrypt(args.password)
-            prefs().edit().putString(key, cipherText).apply()
+            val vault = readVault()
+            vault.put(key, cipherText)
+            writeVault(vault)
+            legacyPrefs().edit().remove(key).apply()
             val ret = JSObject()
             ret.put("ok", true)
             invoke.resolve(ret)
@@ -129,9 +163,28 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
                 return
             }
             val key = accountStorageKey(args.account)
-            val encoded = prefs().getString(key, null)
+            val vault = readVault()
+            var encoded = vault.optString(key, "").takeIf { it.isNotEmpty() }
+            var fromLegacy = false
+            if (encoded == null) {
+                encoded = legacyPrefs().getString(key, null)
+                fromLegacy = encoded != null
+            }
             if (encoded != null) {
-                ret.put("password", decrypt(encoded))
+                try {
+                    val plain = decrypt(encoded)
+                    ret.put("password", plain)
+                    if (fromLegacy) {
+                        vault.put(key, encoded)
+                        writeVault(vault)
+                        legacyPrefs().edit().remove(key).apply()
+                    }
+                } catch (_: Exception) {
+                    // Clean up undecryptable ciphertext (e.g. after device/keystore reset)
+                    vault.remove(key)
+                    writeVault(vault)
+                    legacyPrefs().edit().remove(key).apply()
+                }
             }
             invoke.resolve(ret)
         } catch (err: Exception) {
@@ -145,7 +198,10 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
             val args = invoke.parseArgs(AccountArgs::class.java)
             if (args.account.isNotBlank()) {
                 val key = accountStorageKey(args.account)
-                prefs().edit().remove(key).apply()
+                val vault = readVault()
+                vault.remove(key)
+                writeVault(vault)
+                legacyPrefs().edit().remove(key).apply()
             }
             val ret = JSObject()
             ret.put("ok", true)
