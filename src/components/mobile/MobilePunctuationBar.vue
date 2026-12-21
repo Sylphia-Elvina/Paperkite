@@ -131,7 +131,7 @@ function removePunctuation(idx: number) {
 
     <!-- Custom Punctuation Editor Dialog -->
     <Transition name="pk-modal">
-      <div v-if="showCustomize" class="punct-modal-mask" @click.self="showCustomize = false">
+      <div v-if="showCustomize" class="punct-modal-mask" v-backdrop-close="() => (showCustomize = false)">
         <div class="punct-modal-card">
           <div class="pm-head">
             <h4>自定义快捷标点</h4>

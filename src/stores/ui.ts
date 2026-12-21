@@ -26,6 +26,7 @@ export type QuickToolId =
   | "copy"
   | "snapshots"
   | "pure"
+  | "plot"
   | "transfer"
   | "focus"
   | "search"
@@ -85,6 +86,7 @@ export const DEFAULT_QUICK_TOOL_ORDER: QuickToolId[] = [
   "copy",
   "snapshots",
   "pure",
+  "plot",
   "transfer",
   "focus",
   "search",
@@ -101,6 +103,7 @@ const STORAGE_TYPOGRAPHY_KEY = "paperkite.ui.typography";
 const STORAGE_TYPOGRAPHY_VERSION_KEY = "paperkite.ui.typographyVersion";
 const CURRENT_TYPOGRAPHY_VERSION = 2;
 const STORAGE_PLOT_COLLAPSED_KEY = "paperkite.ui.plotCardCollapsed";
+const STORAGE_PLOT_HIDDEN_KEY = "paperkite.ui.plotCardHidden";
 const STORAGE_BOOK_SORT_KEY = "paperkite.ui.bookSortMode";
 const STORAGE_NUMBERING_KEY = "paperkite.ui.numbering";
 const STORAGE_PUNCTUATIONS_KEY = "paperkite.ui.mobilePunctuations";
@@ -296,6 +299,7 @@ export const useUiStore = defineStore("ui", () => {
   const bookRightTab = ref<BookRightTab>("general");
   const rightSidebarOpen = ref(true);
   const plotCardCollapsed = ref(loadBool(STORAGE_PLOT_COLLAPSED_KEY, false));
+  const plotCardHidden = ref(loadBool(STORAGE_PLOT_HIDDEN_KEY, false));
   const bookSortMode = ref<BookSortMode>(loadBookSort());
 
   const focusMode = ref(false);
@@ -365,6 +369,14 @@ export const useUiStore = defineStore("ui", () => {
   watch(plotCardCollapsed, (next) => {
     try {
       localStorage.setItem(STORAGE_PLOT_COLLAPSED_KEY, String(next));
+    } catch {
+      // Ignore
+    }
+  });
+
+  watch(plotCardHidden, (next) => {
+    try {
+      localStorage.setItem(STORAGE_PLOT_HIDDEN_KEY, String(next));
     } catch {
       // Ignore
     }
@@ -719,6 +731,7 @@ export const useUiStore = defineStore("ui", () => {
     bookRightTab,
     rightSidebarOpen,
     plotCardCollapsed,
+    plotCardHidden,
     bookSortMode,
     focusMode,
     pureMode,

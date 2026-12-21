@@ -306,7 +306,7 @@ onBeforeUnmount(() => {
               @keyup.enter="commitChapterTitle"
             />
 
-            <div class="plot-card" :class="{ collapsed: ui.plotCardCollapsed }">
+            <div v-if="!ui.plotCardHidden" class="plot-card" :class="{ collapsed: ui.plotCardCollapsed }">
               <div class="plot-card-head">
                 <button
                   class="plot-toggle"

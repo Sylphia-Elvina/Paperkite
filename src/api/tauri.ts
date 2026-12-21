@@ -59,7 +59,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
       name: "Paperkite",
-      version: "1.0.0",
+      version: "1.0.1",
       platform: "web-preview",
       schemaVersion: 1,
       rustBackendReady: false,

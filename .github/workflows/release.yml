@@ -233,6 +233,15 @@ jobs:
         run: |
           set -euo pipefail
           npx tauri android init --ci
+          npx tauri icon src-tauri/icons/icon-manifest.json
+          RES_DIR="src-tauri/gen/android/app/src/main/res"
+          if [ -f "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" ]; then
+            cp "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
+          fi
+          if [ -f "src-tauri/icons/android/values/ic_launcher_background.xml" ]; then
+            mkdir -p "$RES_DIR/values"
+            cp "src-tauri/icons/android/values/ic_launcher_background.xml" "$RES_DIR/values/ic_launcher_background.xml"
+          fi
           python3 - <<'PY'
           from pathlib import Path
           import re

@@ -327,7 +327,7 @@ defineExpose({
 
     <!-- Edit Book Info Modal -->
     <Transition name="pk-modal">
-      <div v-if="showEditDialog" class="dialog-mask" @click.self="showEditDialog = false">
+      <div v-if="showEditDialog" class="dialog-mask" v-backdrop-close="() => (showEditDialog = false)">
         <div class="dialog-card">
           <div class="dialog-head">
             <h3>编辑书籍信息</h3>

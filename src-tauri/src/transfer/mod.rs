@@ -313,7 +313,7 @@ impl Importer for TextImporter {
             .into_iter()
             .map(|(title, content)| {
                 let word_count = count_novel_words(&content);
-                let excerpt: String = content.chars().take(60).collect::<String>().replace('\n', " ");
+                let excerpt: String = content.trim().chars().take(60).collect::<String>().replace('\n', " ");
                 ImportChapterPreview {
                     title,
                     word_count,
@@ -346,12 +346,30 @@ pub fn execute_import_txt(
     Ok(created)
 }
 
+fn trim_chapter_edge_blank_lines(raw: &str) -> String {
+    let lines: Vec<&str> = raw.split('\n').collect();
+    let start = lines
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .unwrap_or(lines.len());
+    if start == lines.len() {
+        return String::new();
+    }
+    let end = lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map(|idx| idx + 1)
+        .unwrap_or(start);
+    lines[start..end].join("\n")
+}
+
 fn split_chapters(
     raw_text: &str,
     pattern: Option<&str>,
     fallback_title: &str,
 ) -> PaperkiteResult<Vec<(String, String)>> {
-    let normalized = normalize_line_endings(raw_text);
+    let normalized_raw = normalize_line_endings(raw_text);
+    let normalized = normalized_raw.trim_start_matches('\u{feff}');
     if normalized.trim().is_empty() {
         return Err(PaperkiteError::InvalidInput("导入文本不能为空".into()));
     }
@@ -365,21 +383,21 @@ fn split_chapters(
         .map_err(|e| PaperkiteError::InvalidInput(format!("分章正则表达式无效: {e}")))?;
 
     let matches: Vec<(usize, usize, String)> = re
-        .find_iter(&normalized)
+        .find_iter(normalized)
         .map(|m| (m.start(), m.end(), m.as_str().trim().to_string()))
         .collect();
 
     if matches.is_empty() {
         return Ok(vec![(
             fallback_title.to_string(),
-            normalized.trim().to_string(),
+            trim_chapter_edge_blank_lines(normalized),
         )]);
     }
 
     let mut result = Vec::new();
-    let preface = normalized[..matches[0].0].trim();
+    let preface = trim_chapter_edge_blank_lines(&normalized[..matches[0].0]);
     if !preface.is_empty() {
-        result.push(("前言".to_string(), preface.to_string()));
+        result.push(("前言".to_string(), preface));
     }
 
     for (idx, (_, end, title)) in matches.iter().enumerate() {
@@ -387,7 +405,7 @@ fn split_chapters(
             .get(idx + 1)
             .map(|(s, _, _)| *s)
             .unwrap_or(normalized.len());
-        let body = normalized[*end..next_start].trim().to_string();
+        let body = trim_chapter_edge_blank_lines(&normalized[*end..next_start]);
         result.push((title.clone(), body));
     }
 
@@ -424,5 +442,37 @@ fn sanitize_filename(name: &str) -> String {
         "paperkite_export".to_string()
     } else {
         trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_chapters_preserves_first_line_fullwidth_indent() {
+        let raw = "\u{feff}第一章 初遇\r\n\r\n　　第一段内容。\r\n\r\n　　第二段内容。\r\n\r\n第二章 重逢\r\n　　下一章首段。\r\n";
+        let chapters = split_chapters(raw, None, "测试章节").expect("split should succeed");
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].0, "第一章 初遇");
+        assert_eq!(chapters[0].1, "　　第一段内容。\n\n　　第二段内容。");
+        assert_eq!(chapters[1].0, "第二章 重逢");
+        assert_eq!(chapters[1].1, "　　下一章首段。");
+    }
+
+    #[test]
+    fn split_chapters_preserves_indent_in_preface_and_single_chapter() {
+        let with_preface = "\n  \n　　前言首段。\n\n第一章 起始\n　　正文首段。\n";
+        let chapters = split_chapters(with_preface, None, "默认章").expect("split should succeed");
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0], ("前言".to_string(), "　　前言首段。".to_string()));
+        assert_eq!(chapters[1], ("第一章 起始".to_string(), "　　正文首段。".to_string()));
+
+        let single = "\n\n　　单章首段。\n　　单章次段。\n\n";
+        let single_res = split_chapters(single, None, "导入单章").expect("split should succeed");
+        assert_eq!(
+            single_res,
+            vec![("导入单章".to_string(), "　　单章首段。\n　　单章次段。".to_string())]
+        );
     }
 }

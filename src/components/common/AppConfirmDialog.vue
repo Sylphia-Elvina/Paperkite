@@ -13,7 +13,7 @@ const dialog = useDialogStore();
         class="pk-confirm-mask"
         role="dialog"
         aria-modal="true"
-        @click.self="dialog.cancel()"
+        v-backdrop-close="() => dialog.cancel()"
       >
         <div class="pk-confirm-card">
           <div class="pk-confirm-head">

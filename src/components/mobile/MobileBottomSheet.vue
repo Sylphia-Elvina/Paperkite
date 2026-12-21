@@ -10,6 +10,8 @@ import {
   LayoutGrid,
   Moon,
   Palette,
+  PanelTopClose,
+  PanelTopOpen,
   Pencil,
   RotateCcw,
   SlidersHorizontal,
@@ -172,6 +174,17 @@ const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | un
       ui.pureMode = !ui.pureMode;
     },
   },
+  plot: {
+    id: "plot",
+    label: "隐藏本章剧情",
+    displayLabel: ui.plotCardHidden ? "显示剧情" : "隐藏剧情",
+    icon: PanelTopClose,
+    displayIcon: ui.plotCardHidden ? PanelTopOpen : PanelTopClose,
+    active: ui.plotCardHidden,
+    onClick: () => {
+      ui.plotCardHidden = !ui.plotCardHidden;
+    },
+  },
   transfer: {
     id: "transfer",
     label: "导入导出",
@@ -222,7 +235,7 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
 </script>
 
 <template>
-  <div class="sheet-mask" @click.self="emit('close')">
+  <div class="sheet-mask" v-backdrop-close="() => emit('close')">
     <div
       class="sheet-panel"
       :style="dragOffsetY > 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined"

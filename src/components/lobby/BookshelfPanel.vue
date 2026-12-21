@@ -375,7 +375,7 @@ async function handleExecuteImportBook() {
 
     <!-- Create Book Modal -->
     <Transition name="pk-modal">
-      <div v-if="showCreateModal" class="dialog-mask" @click.self="showCreateModal = false">
+      <div v-if="showCreateModal" class="dialog-mask" v-backdrop-close="() => (showCreateModal = false)">
         <div class="dialog-card">
           <div class="dialog-head">
             <h3>新建书籍</h3>
@@ -413,7 +413,7 @@ async function handleExecuteImportBook() {
 
     <!-- Edit Book Modal -->
     <Transition name="pk-modal">
-      <div v-if="editingBook" class="dialog-mask" @click.self="editingBook = null">
+      <div v-if="editingBook" class="dialog-mask" v-backdrop-close="() => (editingBook = null)">
         <div class="dialog-card">
           <div class="dialog-head">
             <h3>编辑书籍信息</h3>
@@ -441,7 +441,7 @@ async function handleExecuteImportBook() {
 
     <!-- Import New Book Modal -->
     <Transition name="pk-modal">
-      <div v-if="showImportModal" class="dialog-mask" @click.self="showImportModal = false">
+      <div v-if="showImportModal" class="dialog-mask" v-backdrop-close="() => (showImportModal = false)">
         <div class="dialog-card wide">
           <div class="dialog-head">
             <h3>导入书籍（TXT / Markdown 自动分章）</h3>

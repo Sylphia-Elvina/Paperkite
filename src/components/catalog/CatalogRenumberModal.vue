@@ -15,7 +15,7 @@ const emit = defineEmits<{
 
 <template>
   <Teleport to="body">
-    <div class="renumber-mask" @click.self="emit('close')">
+    <div class="renumber-mask" v-backdrop-close="() => emit('close')">
       <div class="renumber-dialog" @click.stop>
         <div class="renumber-head">
           <h3>确认按当前顺序一键重编号</h3>

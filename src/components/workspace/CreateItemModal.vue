@@ -159,7 +159,7 @@ onMounted(async () => {
 
 <template>
   <Teleport to="body">
-    <div class="dialog-mask" @click.self="emit('close')">
+    <div class="dialog-mask" v-backdrop-close="() => emit('close')">
       <div class="dialog-card">
         <div class="dialog-head">
           <h3>{{ modalTitle }}</h3>

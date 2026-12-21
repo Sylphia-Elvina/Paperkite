@@ -67,7 +67,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="modal-mask" @click.self="emit('close')">
+  <div class="modal-mask" v-backdrop-close="() => emit('close')">
     <div class="modal-card">
       <header class="modal-head">
         <div class="search-input-wrap">

@@ -47,7 +47,7 @@ function onHeadTouchEnd() {
 </script>
 
 <template>
-  <div class="sheet-mask" @click.self="emit('close')">
+  <div class="sheet-mask" v-backdrop-close="() => emit('close')">
     <div
       class="sheet-panel"
       :style="dragOffsetY > 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined"

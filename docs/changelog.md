@@ -4,6 +4,22 @@
 
 ---
 
+## 2026-12-21 — v1.0.1：弹窗交互与导入缩进修复、隐藏本章剧情功能及双端图标统一
+
+### 问题修复
+- **弹窗误关闭修复**（`src/directives/backdropClose.ts`, `src/main.ts` 及全站 18 处弹窗/抽屉遮罩）：
+  - 新增全局指令 `v-backdrop-close`，校验指针按下与松开均落在遮罩自身才关闭弹窗，避免在弹窗内划选复制文本拖出弹窗边界时误触发关闭；补充 5 项单元测试。
+- **导入书籍首章/各章首行缩进丢失修复**（`src-tauri/src/transfer/mod.rs`）：
+  - 将分章裁剪由 `str::trim()` 改为仅剥离章首/章尾空行（`trim_chapter_edge_blank_lines`）并剔除文件头 UTF-8 BOM，保留每章首段原有的全角空格缩进；补充 2 项 Rust 单元测试。
+
+### 新增与优化
+- **常用功能新增「隐藏本章剧情」**（`src/stores/ui.ts`, `RightAssistPanel.vue`, `MobileBottomSheet.vue`, `DesktopBookWorkspace.vue`, `MobileChapterEditorView.vue`）：
+  - 新增持久化状态 `plotCardHidden` 与双端常用功能项 `plot`（支持在「自定义常用功能」中自由排序与显隐），可一键隐藏或恢复正文顶部的「本章剧情」栏。
+- **Android 端图标与桌面端统一**（`src-tauri/icons/app-icon-android-{bg,fg}.svg`, `src-tauri/icons/icon-manifest.json`, `.github/workflows/release.yml`）：
+  - 按 Android Adaptive Icon 规范拆分渐变背景层与折纸纸鸢前景层并重新生成全平台图标，在 Android CI 构建 `tauri android init` 后自动执行 `npx tauri icon src-tauri/icons/icon-manifest.json` 并同步圆形自适应图标配置，确保手机端图标与电脑端完全一致。
+
+---
+
 ## 2026-12-21 — 版本定为 1.0.0、精简版本号配置与双端手动检查更新
 
 ### 变更摘要

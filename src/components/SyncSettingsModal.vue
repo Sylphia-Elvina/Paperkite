@@ -158,7 +158,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="modal-mask" @click.self="emit('close')">
+  <div class="modal-mask" v-backdrop-close="() => emit('close')">
     <div class="modal-card">
       <div class="modal-head">
         <div class="head-title">

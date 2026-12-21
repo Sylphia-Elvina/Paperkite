@@ -53,7 +53,7 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
 
 <template>
   <Teleport to="body">
-    <div class="dialog-mask" @click.self="emit('close')">
+    <div class="dialog-mask" v-backdrop-close="() => emit('close')">
       <div class="dialog-card">
         <div class="dialog-head">
           <div class="head-left">

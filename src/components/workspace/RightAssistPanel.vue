@@ -11,6 +11,8 @@ import {
   Maximize2,
   Palette,
   PanelRightClose,
+  PanelTopClose,
+  PanelTopOpen,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -116,6 +118,18 @@ const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | 
     title: "纯净模式：一键隐藏或恢复正文设定词高亮",
     onClick: () => {
       ui.pureMode = !ui.pureMode;
+    },
+  },
+  plot: {
+    id: "plot",
+    label: "隐藏本章剧情",
+    displayLabel: ui.plotCardHidden ? "显示剧情" : "隐藏剧情",
+    icon: PanelTopClose,
+    displayIcon: ui.plotCardHidden ? PanelTopOpen : PanelTopClose,
+    active: ui.plotCardHidden,
+    title: "隐藏本章剧情：隐藏或显示正文顶部的「本章剧情」栏",
+    onClick: () => {
+      ui.plotCardHidden = !ui.plotCardHidden;
     },
   },
   transfer: {

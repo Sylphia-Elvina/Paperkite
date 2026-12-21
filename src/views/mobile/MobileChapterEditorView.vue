@@ -307,7 +307,7 @@ function handleMobileConflictFromCatalog(chapterId: string) {
             @keyup.enter="commitChapterTitle"
           />
 
-          <div class="plot-card" :class="{ collapsed: ui.plotCardCollapsed }">
+          <div v-if="!ui.plotCardHidden" class="plot-card" :class="{ collapsed: ui.plotCardCollapsed }">
             <div class="plot-card-head">
               <button
                 class="plot-toggle"
@@ -389,7 +389,7 @@ function handleMobileConflictFromCatalog(chapterId: string) {
       <div
         v-if="ui.mobileLeftDrawerOpen"
         class="mobile-drawer-mask"
-        @click.self="ui.closeMobileLeftDrawer()"
+        v-backdrop-close="() => ui.closeMobileLeftDrawer()"
       >
         <aside
           class="mobile-left-drawer"
