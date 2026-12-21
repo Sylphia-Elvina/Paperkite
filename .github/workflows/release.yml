@@ -402,12 +402,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Checkout repository (for annotated tag notes)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          fetch-tags: true
-
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -425,24 +419,32 @@ jobs:
       - name: Extract release notes from annotated tag
         id: notes
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG_NAME="${GITHUB_REF_NAME}"
-          python3 - "$TAG_NAME" <<'PY'
-          import os, re, subprocess, sys
+          REPO_NAME="${GITHUB_REPOSITORY}"
+          python3 - "$REPO_NAME" "$TAG_NAME" <<'PY'
+          import json, os, re, subprocess, sys
           from pathlib import Path
+          from urllib.parse import quote
 
-          tag = sys.argv[1]
-          ref_type = subprocess.check_output(
-              ["git", "cat-file", "-t", f"refs/tags/{tag}"], text=True
-          ).strip()
+          repo, tag = sys.argv[1], sys.argv[2]
+          ref_raw = subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/git/ref/tags/{quote(tag, safe='')}"],
+              text=True,
+          )
+          ref_obj = json.loads(ref_raw).get("object") or {}
 
           body = ""
-          if ref_type == "tag":
-              raw = subprocess.check_output(
-                  ["git", "for-each-ref", "--format=%(contents)", f"refs/tags/{tag}"],
+          if ref_obj.get("type") == "tag" and ref_obj.get("sha"):
+              tag_raw = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/git/tags/{ref_obj['sha']}"],
                   text=True,
-              ).strip()
+              )
+              raw = (json.loads(tag_raw).get("message") or "").strip()
+              raw = raw.split("-----BEGIN PGP SIGNATURE-----", 1)[0].strip()
               lines = raw.splitlines()
               if lines and re.match(
                   r"^(?:Paperkite\s+)?" + re.escape(tag) + r"$",
