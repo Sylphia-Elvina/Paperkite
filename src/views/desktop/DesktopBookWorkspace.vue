@@ -1,0 +1,726 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  FileText,
+  NotebookPen,
+  ScrollText,
+  Search,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from "@lucide/vue";
+import CatalogSidebar from "@/components/CatalogSidebar.vue";
+import NovelEditor from "@/components/NovelEditor.vue";
+import BookSearchSidebar from "@/components/workspace/BookSearchSidebar.vue";
+import EntityListSidebar from "@/components/workspace/EntityListSidebar.vue";
+import EntityTabEditor from "@/components/workspace/EntityTabEditor.vue";
+import NoteListSidebar from "@/components/workspace/NoteListSidebar.vue";
+import NoteTabEditor from "@/components/workspace/NoteTabEditor.vue";
+import OutlineListSidebar from "@/components/workspace/OutlineListSidebar.vue";
+import OutlineTabEditor from "@/components/workspace/OutlineTabEditor.vue";
+import RightAssistPanel from "@/components/workspace/RightAssistPanel.vue";
+import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
+import { useContextMenuStore } from "@/stores/contextMenu";
+import { useUiStore, type BookLeftTool } from "@/stores/ui";
+import { useWorkspaceStore, type EditorTab } from "@/stores/workspace";
+
+const emit = defineEmits<{
+  (e: "open-snapshots"): void;
+  (e: "open-transfer"): void;
+  (e: "open-trash"): void;
+  (e: "open-conflict", chapterId: string): void;
+  (e: "entity-hover", payload: EntityHoverPayload | null): void;
+  (e: "entity-cursor-hit", payload: EntityCursorPayload | null): void;
+}>();
+
+const ui = useUiStore();
+const ws = useWorkspaceStore();
+const ctxMenu = useContextMenuStore();
+
+const chapterTitleDraft = ref("");
+const chapterEditorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
+const docTabsRef = ref<HTMLElement | null>(null);
+const canScrollTabsLeft = ref(false);
+const canScrollTabsRight = ref(false);
+let tabsResizeObserver: ResizeObserver | null = null;
+
+const leftTools: Array<{ id: BookLeftTool; label: string; icon: typeof FileText }> = [
+  { id: "catalog", label: "章节", icon: FileText },
+  { id: "entities", label: "设定", icon: Users },
+  { id: "outlines", label: "大纲", icon: ScrollText },
+  { id: "notes", label: "笔记", icon: NotebookPen },
+  { id: "search", label: "查找", icon: Search },
+];
+
+watch(
+  () => ws.currentChapter,
+  (ch) => {
+    chapterTitleDraft.value = ch?.title ?? "";
+  },
+  { immediate: true },
+);
+
+async function commitChapterTitle() {
+  if (!ws.currentChapter) return;
+  const trimmed = chapterTitleDraft.value.trim();
+  if (!trimmed || trimmed === ws.currentChapter.title) {
+    chapterTitleDraft.value = ws.currentChapter.title;
+    return;
+  }
+  await ws.renameChapter(ws.currentChapter.id, trimmed);
+}
+
+function tabIcon(kind: EditorTab["kind"]) {
+  switch (kind) {
+    case "chapter":
+      return FileText;
+    case "entity":
+      return Users;
+    case "outline":
+      return ScrollText;
+    case "note":
+      return NotebookPen;
+  }
+}
+
+function updateDocTabScrollState() {
+  const el = docTabsRef.value;
+  if (!el) {
+    canScrollTabsLeft.value = false;
+    canScrollTabsRight.value = false;
+    return;
+  }
+  canScrollTabsLeft.value = el.scrollLeft > 2;
+  canScrollTabsRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+}
+
+function scrollDocTabsBy(delta: number) {
+  docTabsRef.value?.scrollBy({ left: delta, behavior: "smooth" });
+}
+
+function handleDocTabsWheel(event: WheelEvent) {
+  const el = docTabsRef.value;
+  if (!el) return;
+  if (el.scrollWidth <= el.clientWidth) return;
+  const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+  if (delta !== 0) {
+    event.preventDefault();
+    el.scrollLeft += delta;
+    updateDocTabScrollState();
+  }
+}
+
+function handleTabMiddleDown(event: MouseEvent) {
+  if (event.button === 1) {
+    event.preventDefault();
+  }
+}
+
+function handleTabAuxClick(event: MouseEvent, key: string) {
+  if (event.button === 1) {
+    event.preventDefault();
+    event.stopPropagation();
+    void ws.closeTab(key);
+  }
+}
+
+function handleDocTabContextMenu(event: MouseEvent, key: string) {
+  ctxMenu.open(event, [
+    {
+      id: "dt-close-current",
+      label: "关闭当前标签",
+      icon: X,
+      action: () => ws.closeTab(key),
+    },
+    {
+      id: "dt-close-others",
+      label: "关闭其他标签",
+      disabled: ws.currentBookTabs.length <= 1,
+      action: () => ws.closeOtherTabs(key),
+    },
+    {
+      id: "dt-close-all",
+      label: "关闭所有标签",
+      action: () => ws.closeAllTabs(),
+    },
+  ]);
+}
+
+function handleFormatChapter() {
+  if (!chapterEditorRef.value) {
+    ws.showToast("请先打开一个章节再排版");
+    return;
+  }
+  const changed = chapterEditorRef.value.formatContent({
+    firstLineIndent: ui.typography.firstLineIndent,
+    paragraphBlankLine: ui.typography.paragraphBlankLine,
+  });
+  ws.showToast(changed ? "已完成一键排版（可 Ctrl+Z 撤销）" : "当前排版已规范，无需调整");
+}
+
+function openCurrentChapterOutlineTab() {
+  if (!ws.currentChapter) return;
+  const scope = { chapter: { chapterId: ws.currentChapter.id } };
+  const title = `章纲 · ${ws.currentChapter.title}`;
+  void ws.openOutlineTab(scope, title);
+}
+
+watch(
+  () => [ws.currentBookTabs.length, ws.activeTabKey] as const,
+  async () => {
+    await nextTick();
+    const el = docTabsRef.value;
+    if (el) {
+      const activeEl = el.querySelector(".doc-tab.active") as HTMLElement | null;
+      activeEl?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
+    updateDocTabScrollState();
+  },
+);
+
+onMounted(() => {
+  updateDocTabScrollState();
+  if (docTabsRef.value && typeof ResizeObserver !== "undefined") {
+    tabsResizeObserver = new ResizeObserver(() => updateDocTabScrollState());
+    tabsResizeObserver.observe(docTabsRef.value);
+  }
+});
+
+onBeforeUnmount(() => {
+  tabsResizeObserver?.disconnect();
+});
+</script>
+
+<template>
+  <div class="desktop-book-workspace">
+    <!-- 1. Far-Left Activity Rail -->
+    <nav v-if="!ui.focusMode" class="left-rail" aria-label="书籍功能栏">
+      <div class="rail-top">
+        <button
+          v-for="tool in leftTools"
+          :key="tool.id"
+          class="rail-btn"
+          :class="{ active: ui.leftSidebarOpen && ui.bookLeftTool === tool.id }"
+          :title="tool.label"
+          @click="ui.selectLeftTool(tool.id)"
+        >
+          <component :is="tool.icon" :size="17" />
+          <span>{{ tool.label }}</span>
+        </button>
+      </div>
+
+      <div class="rail-bottom">
+        <button class="rail-btn" title="导入导出" @click="emit('open-transfer')">
+          <Upload :size="16" />
+          <span>导出</span>
+        </button>
+        <button class="rail-btn" title="回收站" @click="emit('open-trash')">
+          <Trash2 :size="16" />
+          <span>回收</span>
+        </button>
+      </div>
+    </nav>
+
+    <!-- 2. Secondary Left Panel -->
+    <aside v-if="!ui.focusMode && ui.leftSidebarOpen" class="secondary-sidebar">
+      <CatalogSidebar
+        v-if="ui.bookLeftTool === 'catalog'"
+        @open-conflict="(chId) => emit('open-conflict', chId)"
+      />
+      <EntityListSidebar v-else-if="ui.bookLeftTool === 'entities'" />
+      <OutlineListSidebar v-else-if="ui.bookLeftTool === 'outlines'" />
+      <NoteListSidebar v-else-if="ui.bookLeftTool === 'notes'" />
+      <BookSearchSidebar v-else />
+    </aside>
+
+    <!-- 3. Center Column: Multi-Document Tab Bar + Pure Writing Stage -->
+    <section class="center-column">
+      <div v-if="!ui.focusMode" class="doc-tabs-shell">
+        <button
+          v-if="canScrollTabsLeft"
+          class="doc-tab-scroll-btn"
+          title="向左滚动标签页"
+          @click="scrollDocTabsBy(-200)"
+        >
+          <ChevronLeft :size="14" />
+        </button>
+
+        <div
+          ref="docTabsRef"
+          class="doc-tabs-bar"
+          role="tablist"
+          aria-label="已打开文档标签"
+          @scroll="updateDocTabScrollState"
+          @wheel="handleDocTabsWheel"
+        >
+          <div
+            v-for="tab in ws.currentBookTabs"
+            :key="tab.key"
+            class="doc-tab"
+            :class="{ active: ws.activeTabKey === tab.key }"
+            role="tab"
+            :aria-selected="ws.activeTabKey === tab.key"
+            @click="ws.activateTab(tab.key)"
+            @mousedown="handleTabMiddleDown"
+            @auxclick="handleTabAuxClick($event, tab.key)"
+            @contextmenu="handleDocTabContextMenu($event, tab.key)"
+          >
+            <component :is="tabIcon(tab.kind)" :size="13" class="tab-icon" />
+            <span class="tab-title">{{ tab.title }}</span>
+            <span
+              v-if="tab.kind === 'chapter' && ws.currentChapterId === tab.id && ws.saveState === 'dirty'"
+              class="dirty-dot"
+              title="有未保存更改"
+            />
+            <button class="tab-close" title="关闭标签" @click.stop="ws.closeTab(tab.key)">
+              <X :size="12" />
+            </button>
+          </div>
+        </div>
+
+        <button
+          v-if="canScrollTabsRight"
+          class="doc-tab-scroll-btn"
+          title="向右滚动标签页"
+          @click="scrollDocTabsBy(200)"
+        >
+          <ChevronRight :size="14" />
+        </button>
+      </div>
+
+      <main class="stage-body">
+        <template v-if="ws.activeTab?.kind === 'chapter' && ws.currentChapter">
+          <div class="chapter-stage-header">
+            <input
+              v-model="chapterTitleDraft"
+              class="chapter-title-input"
+              type="text"
+              placeholder="输入章节标题"
+              @blur="commitChapterTitle"
+              @keyup.enter="commitChapterTitle"
+            />
+
+            <div class="plot-card" :class="{ collapsed: ui.plotCardCollapsed }">
+              <div class="plot-card-head">
+                <button
+                  class="plot-toggle"
+                  @click="ui.plotCardCollapsed = !ui.plotCardCollapsed"
+                >
+                  <span class="plot-title">本章剧情</span>
+                  <span v-if="ws.outlineSaveState !== 'saved'" class="plot-sync-hint">
+                    {{ ws.outlineSaveState === "saving" ? "保存中…" : "编辑中" }}
+                  </span>
+                </button>
+                <div class="plot-actions">
+                  <button
+                    class="plot-icon-btn"
+                    title="在独立标签页中打开本章细纲"
+                    @click="openCurrentChapterOutlineTab"
+                  >
+                    <BookOpen :size="13" />
+                  </button>
+                  <button
+                    class="plot-icon-btn"
+                    :title="ui.plotCardCollapsed ? '展开本章剧情' : '折叠本章剧情'"
+                    @click="ui.plotCardCollapsed = !ui.plotCardCollapsed"
+                  >
+                    <ChevronDown v-if="ui.plotCardCollapsed" :size="14" />
+                    <ChevronUp v-else :size="14" />
+                  </button>
+                </div>
+              </div>
+
+              <Transition name="pk-collapse">
+                <div v-show="!ui.plotCardCollapsed" class="plot-card-body">
+                  <NovelEditor
+                    :model-value="ws.chapterOutline"
+                    variant="compact"
+                    placeholder="记录本章剧情要点……"
+                    :pure-mode="ui.pureMode"
+                    :entity-matcher="ws.entityMatcher"
+                    @update:model-value="ws.updateChapterOutlineDraft"
+                    @entity-hover="(p) => emit('entity-hover', p)"
+                    @entity-cursor-hit="(p) => emit('entity-cursor-hit', p)"
+                  />
+                </div>
+              </Transition>
+            </div>
+          </div>
+
+          <NovelEditor
+            ref="chapterEditorRef"
+            :model-value="ws.chapterContent"
+            variant="novel"
+            :pure-mode="ui.pureMode"
+            :first-line-indent="ui.typography.firstLineIndent"
+            :paragraph-blank-line="ui.typography.paragraphBlankLine"
+            :entity-matcher="ws.entityMatcher"
+            @update:model-value="ws.updateChapterDraft"
+            @entity-hover="(p) => emit('entity-hover', p)"
+            @entity-cursor-hit="(p) => emit('entity-cursor-hit', p)"
+          />
+        </template>
+
+        <EntityTabEditor
+          v-else-if="ws.activeTab?.kind === 'entity'"
+          :entity-id="ws.activeTab.id"
+        />
+
+        <OutlineTabEditor
+          v-else-if="ws.activeTab?.kind === 'outline'"
+          :scope-key="ws.activeTab.scopeKey"
+          :scope="ws.activeTab.scope"
+          :title="ws.activeTab.title"
+          @entity-hover="(p) => emit('entity-hover', p)"
+          @entity-cursor-hit="(p) => emit('entity-cursor-hit', p)"
+        />
+
+        <NoteTabEditor
+          v-else-if="ws.activeTab?.kind === 'note'"
+          :note-id="ws.activeTab.id"
+        />
+
+        <div v-else class="empty-stage">
+          <p>在左侧选择章节、设定、大纲或笔记打开标签页，或新建一章开始创作。</p>
+          <button
+            v-if="ws.currentBook"
+            class="primary-ghost-btn"
+            @click="ws.createChapter(ws.orderedVolumes[0]?.id ?? null, ws.getNextChapterTitlePrefix(ws.orderedVolumes[0]?.id ?? null) || '新章节')"
+          >
+            新建章节
+          </button>
+        </div>
+      </main>
+    </section>
+
+    <!-- 4. Right Collapsible Panel -->
+    <RightAssistPanel
+      v-if="!ui.focusMode"
+      @open-snapshots="emit('open-snapshots')"
+      @open-transfer="emit('open-transfer')"
+      @format-chapter="handleFormatChapter"
+    />
+  </div>
+</template>
+
+<style scoped>
+.desktop-book-workspace {
+  display: flex;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-canvas);
+}
+
+.left-rail {
+  width: var(--activity-rail-width);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 4px;
+  background: var(--bg-chrome);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.rail-top,
+.rail-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.rail-btn {
+  width: 38px;
+  padding: 7px 2px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.rail-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.rail-btn.active {
+  background: var(--bg-active);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.secondary-sidebar {
+  width: var(--left-sidebar-width);
+  flex-shrink: 0;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+}
+
+.center-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+}
+
+.doc-tabs-shell {
+  height: var(--doctabs-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.doc-tab-scroll-btn {
+  width: 24px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  margin-bottom: 2px;
+}
+
+.doc-tab-scroll-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.doc-tabs-bar {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 4px 8px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.doc-tabs-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.doc-tab {
+  height: 30px;
+  max-width: 196px;
+  min-width: 88px;
+  padding: 0 8px 0 10px;
+  border-radius: 7px 7px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  background: transparent;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-bottom: none;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.doc-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.doc-tab.active {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-weight: 500;
+  border-color: var(--border-subtle);
+  position: relative;
+  top: 1px;
+  padding-bottom: 1px;
+}
+
+.tab-icon {
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.tab-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.tab-close {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+
+.tab-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+.stage-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.chapter-stage-header {
+  width: 100%;
+  max-width: min(100%, calc(var(--editor-max-width) + 48px));
+  margin: 0 auto;
+  padding: 20px 24px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.chapter-title-input {
+  width: 100%;
+  text-align: center;
+  border: none;
+  background: transparent;
+  font-size: 21px;
+  font-weight: 700;
+  color: var(--text-primary);
+  padding: 4px 0;
+}
+
+.chapter-title-input:focus {
+  outline: none;
+}
+
+.plot-card {
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  padding: 8px 14px 10px;
+  transition: padding var(--transition-fast);
+}
+
+.plot-card.collapsed {
+  padding-bottom: 8px;
+}
+
+.plot-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plot-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.plot-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.plot-sync-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.plot-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plot-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.plot-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.plot-card-body {
+  margin-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 4px;
+}
+
+.empty-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--text-muted);
+  padding: 24px;
+  text-align: center;
+}
+
+.primary-ghost-btn {
+  padding: 8px 18px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.primary-ghost-btn:hover {
+  background: var(--accent);
+  color: #fff;
+}
+</style>

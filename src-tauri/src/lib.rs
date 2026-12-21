@@ -1,0 +1,436 @@
+pub mod commands;
+pub mod error;
+pub mod models;
+pub mod search;
+pub mod storage;
+pub mod sync;
+pub mod transfer;
+pub mod update;
+
+use tauri::Manager;
+use storage::WorkspaceStore;
+use sync::SyncManager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder
+        .plugin(tauri_plugin_paperkite_keystore::init())
+        .plugin(tauri_plugin_paperkite_android_nav::init());
+
+    builder
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("failed to resolve Paperkite app data directory");
+            let store = WorkspaceStore::new(data_dir.join("workspace"));
+            store
+                .ensure_initialized()
+                .expect("failed to initialize Paperkite workspace");
+            app.manage(store);
+            app.manage(SyncManager::new());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_app_info,
+            commands::get_workspace,
+            commands::create_book,
+            commands::update_book,
+            commands::delete_book,
+            commands::get_book_tree,
+            commands::create_volume,
+            commands::update_volume,
+            commands::delete_volume,
+            commands::create_chapter,
+            commands::update_chapter_meta,
+            commands::reorder_catalog,
+            commands::delete_chapter,
+            commands::read_chapter,
+            commands::save_chapter,
+            commands::get_daily_stats,
+            commands::read_outline,
+            commands::save_outline,
+            commands::create_book_outline,
+            commands::update_book_outline,
+            commands::delete_book_outline,
+            commands::list_entities,
+            commands::save_entity,
+            commands::delete_entity,
+            commands::find_entity_appearances,
+            commands::list_notes,
+            commands::save_note,
+            commands::delete_note,
+            commands::list_snapshots,
+            commands::read_snapshot,
+            commands::create_manual_snapshot,
+            commands::restore_snapshot,
+            commands::list_trash,
+            commands::restore_trash_item,
+            commands::purge_trash_item,
+            commands::empty_trash,
+            commands::search_book,
+            commands::replace_in_book,
+            commands::preview_import_txt,
+            commands::execute_import_txt,
+            commands::export_book,
+            commands::get_sync_config,
+            commands::save_sync_config,
+            commands::test_sync_connection,
+            commands::trigger_sync,
+            commands::get_sync_status,
+            commands::list_conflicts,
+            commands::resolve_conflict,
+            commands::get_author_profile,
+            commands::save_author_profile,
+            commands::set_book_cover,
+            commands::read_asset_data_url,
+            commands::reorder_books,
+            commands::search_workspace,
+            commands::get_workspace_stats,
+            commands::open_workspace_folder,
+            commands::save_export_file,
+            commands::check_app_update,
+            commands::open_external_url
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Paperkite application");
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use std::fs;
+    use ulid::Ulid;
+
+    use crate::models::book::OutlineScope;
+    use crate::models::entity::SummaryField;
+    use crate::models::note::NoteScope;
+    use crate::models::Extensions;
+    use crate::search::{replace_in_book, search_book, SearchScope};
+    use crate::storage::entity::SaveEntityInput;
+    use crate::storage::note::SaveNoteInput;
+    use crate::storage::WorkspaceStore;
+    use crate::transfer::{
+        execute_import_txt, export_with_format, ExportFormat, ExportOptions, ExportScope, Importer,
+        TextImporter,
+    };
+
+    #[test]
+    fn phase1_full_local_writing_workflow() {
+        let root = std::env::temp_dir().join(format!("paperkite_phase1_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+
+        // 1. Workspace init (empty bookshelf) & book/volume/chapter CRUD
+        let ws = store.ensure_initialized().unwrap();
+        assert_eq!(ws.books.len(), 0);
+        let default_profile = store.get_author_profile().unwrap();
+        assert_eq!(default_profile.nickname, "作者");
+
+        let created_book = store
+            .create_book("测试作品".into(), "".into(), "测试简介".into())
+            .unwrap();
+        assert!(created_book.volumes.is_empty());
+        assert!(created_book.chapters.is_empty());
+        let book_id = created_book.id.clone();
+
+        let vol1 = store.create_volume(&book_id, "第一卷".into()).unwrap();
+        let ch1 = store
+            .create_chapter(&book_id, Some(vol1.id.clone()), "第一章".into(), None)
+            .unwrap();
+        let ch1_id = ch1.id.clone();
+        let book = store.get_book_tree(&book_id).unwrap();
+
+        let root_ch = store
+            .create_chapter(&book_id, None, "序章".into(), Some("序章测试正文。".into()))
+            .unwrap();
+        assert!(root_ch.volume_id.is_none());
+
+        // 2. Save chapter, daily stats, snapshots & restore
+        let save_res = store
+            .save_chapter(
+                &book_id,
+                &ch1_id,
+                "角色甲推开木门，组织乙的旧信仍在案头。甲别名沉默片刻。".into(),
+            )
+            .unwrap();
+        assert!(save_res.snapshot_created);
+        assert!(save_res.today_net_words > 0);
+
+        let snaps = store.list_snapshots(&book_id, &ch1_id).unwrap();
+        assert_eq!(snaps.len(), 1);
+
+        store
+            .save_chapter(&book_id, &ch1_id, "改动后的第二版内容".into())
+            .unwrap();
+        let restored = store
+            .restore_snapshot(&book_id, &ch1_id, &snaps[0].id)
+            .unwrap();
+        assert!(restored.contains("角色甲"));
+        assert!(store.list_snapshots(&book_id, &ch1_id).unwrap().len() >= 2);
+
+        // 3. Entity CRUD & Aho-Corasick appearance reverse lookup
+        let entity = store
+            .save_entity(
+                &book_id,
+                SaveEntityInput {
+                    id: None,
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec!["甲别名".into()],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![SummaryField {
+                        label: "身份".into(),
+                        value: "组织乙成员".into(),
+                    }],
+                    detail_markdown: "性格沉静".into(),
+                    tags: vec!["标签一".into()],
+                    extensions: Extensions::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(entity.icon, "user");
+        let appearances = store.find_entity_appearances(&book_id, &entity.id).unwrap();
+        assert_eq!(appearances.len(), 1);
+        assert_eq!(appearances[0].count, 2);
+
+        // 4. Multi-book outlines & Book/Global Notes
+        let first_outline_id = book.book_outlines[0].id.clone();
+        store
+            .save_outline(
+                &book_id,
+                OutlineScope::Book {
+                    outline_id: first_outline_id.clone(),
+                },
+                "全书总纲：角色甲展开调查".into(),
+            )
+            .unwrap();
+        let second_outline = store
+            .create_book_outline(&book_id, "支线总纲甲".into())
+            .unwrap();
+        store
+            .save_outline(
+                &book_id,
+                OutlineScope::Book {
+                    outline_id: second_outline.id.clone(),
+                },
+                "角色甲与组织乙的关联".into(),
+            )
+            .unwrap();
+        assert_eq!(store.get_book_tree(&book_id).unwrap().book_outlines.len(), 2);
+        store
+            .update_book_outline(&book_id, &second_outline.id, "支线总纲".into())
+            .unwrap();
+        let book_note = store
+            .save_note(SaveNoteInput {
+                id: None,
+                scope: NoteScope::Book,
+                book_id: Some(book_id.clone()),
+                title: "对话记录".into(),
+                tags: vec!["标签一".into()],
+                pinned: true,
+                content: "笔记测试正文".into(),
+                extensions: Extensions::new(),
+            })
+            .unwrap();
+        let global_note = store
+            .save_note(SaveNoteInput {
+                id: None,
+                scope: NoteScope::Global,
+                book_id: None,
+                title: "跨书笔记".into(),
+                tags: vec![],
+                pinned: false,
+                content: "通用笔记正文".into(),
+                extensions: Extensions::new(),
+            })
+            .unwrap();
+        assert_eq!(store.list_notes(NoteScope::Book, Some(&book_id)).unwrap().len(), 1);
+        assert_eq!(store.list_notes(NoteScope::Global, None).unwrap().len(), 1);
+
+        // 5. Global Search (detailed occurrences) & Selective Replace (with safety snapshot)
+        let matches = search_book(&store, &book_id, "角色甲", SearchScope::All, true).unwrap();
+        assert!(matches.len() >= 4);
+        assert!(matches.iter().all(|m| !m.occurrences.is_empty()));
+        let rep = replace_in_book(
+            &store,
+            &book_id,
+            "角色甲",
+            "角色乙",
+            SearchScope::Chapters,
+            true,
+            Some(vec![ch1_id.clone()]),
+        )
+        .unwrap();
+        assert_eq!(rep.files_updated, 1);
+        assert_eq!(rep.total_replacements, 1);
+        assert!(store.read_chapter(&book_id, &ch1_id).unwrap().content.contains("角色乙"));
+
+        store.delete_book_outline(&book_id, &second_outline.id).unwrap();
+        assert_eq!(store.get_book_tree(&book_id).unwrap().book_outlines.len(), 1);
+
+        // 6. Soft-delete Trash & Restore
+        let trashed_ch = store.move_chapter_to_trash(&book_id, &root_ch.id).unwrap();
+        let trashed_note = store
+            .move_note_to_trash(&NoteScope::Book, Some(&book_id), &book_note.id)
+            .unwrap();
+        let _ = store
+            .move_note_to_trash(&NoteScope::Global, None, &global_note.id)
+            .unwrap();
+        assert_eq!(store.list_trash().unwrap().len(), 3);
+        store.restore_trash_item(&trashed_ch.id).unwrap();
+        store.restore_trash_item(&trashed_note.id).unwrap();
+        assert!(store
+            .get_book_tree(&book_id)
+            .unwrap()
+            .chapters
+            .iter()
+            .any(|c| c.id == root_ch.id));
+
+        // 7. Regex chapter split import & TXT/Markdown export
+        let sample_txt = "第一章 初见\n　　第一段内容。\n\n第二章 离别\n第二段内容。";
+        let preview = TextImporter.preview_split(sample_txt, None).unwrap();
+        assert_eq!(preview.len(), 2);
+        let imported = execute_import_txt(&store, &book_id, None, sample_txt, None, None).unwrap();
+        assert_eq!(imported.len(), 2);
+
+        let exported_txt = export_with_format(
+            &store,
+            &book_id,
+            &ExportScope::Book,
+            ExportFormat::Txt,
+            &ExportOptions {
+                indent_paragraphs: true,
+                blank_line_between_paragraphs: true,
+                include_titles: true,
+            },
+        )
+        .unwrap();
+        assert!(exported_txt.content.contains("　　第一段内容。"));
+        assert!(!exported_txt.content.contains("　　　　第一段内容。"));
+        assert!(exported_txt.chapter_count >= 4);
+
+        let exported_md = export_with_format(
+            &store,
+            &book_id,
+            &ExportScope::Book,
+            ExportFormat::Markdown,
+            &ExportOptions::default(),
+        )
+        .unwrap();
+        assert!(exported_md.content.starts_with("# 测试作品"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scope_enums_accept_camel_case_ipc_payloads() {
+        let outline_book: OutlineScope =
+            serde_json::from_str(r#"{"book":{"outlineId":"bo_01"}}"#).unwrap();
+        assert_eq!(
+            outline_book,
+            OutlineScope::Book {
+                outline_id: "bo_01".into()
+            }
+        );
+        let outline_ch: OutlineScope =
+            serde_json::from_str(r#"{"chapter":{"chapterId":"ch_01"}}"#).unwrap();
+        assert_eq!(
+            outline_ch,
+            OutlineScope::Chapter {
+                chapter_id: "ch_01".into()
+            }
+        );
+        let outline_vol: OutlineScope =
+            serde_json::from_str(r#"{"volume":{"volumeId":"vol_01"}}"#).unwrap();
+        assert_eq!(
+            outline_vol,
+            OutlineScope::Volume {
+                volume_id: "vol_01".into()
+            }
+        );
+
+        let export_ch: ExportScope =
+            serde_json::from_str(r#"{"chapter":{"chapterId":"ch_01"}}"#).unwrap();
+        assert_eq!(
+            export_ch,
+            ExportScope::Chapter {
+                chapter_id: "ch_01".into()
+            }
+        );
+        let export_vol: ExportScope =
+            serde_json::from_str(r#"{"volume":{"volumeId":"vol_01"}}"#).unwrap();
+        assert_eq!(
+            export_vol,
+            ExportScope::Volume {
+                volume_id: "vol_01".into()
+            }
+        );
+    }
+
+    #[test]
+    fn phase3_profile_cover_reorder_stats_and_workspace_search() {
+        let root = std::env::temp_dir().join(format!("paperkite_phase3_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        let ws = store.ensure_initialized().unwrap();
+        assert_eq!(ws.books.len(), 0);
+        let b1 = store
+            .create_book("第一部作品".into(), "".into(), "测试简介".into())
+            .unwrap()
+            .id;
+        let b2 = store
+            .create_book("第二部作品".into(), "".into(), "测试简介".into())
+            .unwrap()
+            .id;
+
+        // Tiny valid 1x1 PNG data URL
+        let tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+        let profile = store
+            .save_author_profile("测试作者".into(), "专注长篇".into(), Some(tiny_png.into()), false)
+            .unwrap();
+        assert_eq!(profile.nickname, "测试作者");
+        assert_eq!(profile.avatar_path.as_deref(), Some("assets/avatar.png"));
+        assert!(profile
+            .avatar_data_url
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("data:image/png;base64,"));
+
+        let covered = store
+            .set_book_cover(&b1, Some(tiny_png.into()), false)
+            .unwrap();
+        assert_eq!(
+            covered.cover_path.as_deref(),
+            Some(format!("books/{b1}/cover.png").as_str())
+        );
+        assert!(store
+            .read_asset_data_url(&format!("books/{b1}/cover.png"))
+            .unwrap()
+            .is_some());
+
+        // Manual reorder books
+        let reordered = store.reorder_books(vec![b2.clone(), b1.clone()]).unwrap();
+        assert_eq!(reordered.books[0].id, b2);
+        assert_eq!(reordered.books[1].id, b1);
+
+        // Save chapter with active seconds & check cross-book search + workspace stats
+        let b2_ch = store
+            .create_chapter(&b2, None, "第一章".into(), None)
+            .unwrap()
+            .id;
+        store
+            .save_chapter_with_duration(&b2, &b2_ch, "测试关键词出现在正文段落中。".into(), 120)
+            .unwrap();
+
+        let ws_matches = crate::search::search_workspace(&store, "关键词", SearchScope::All, false).unwrap();
+        assert_eq!(ws_matches.len(), 1);
+        assert_eq!(ws_matches[0].book_id, b2);
+
+        let overview = store.get_workspace_stats().unwrap();
+        assert!(overview.today_active_seconds >= 120);
+        assert!(overview.total_words >= 10);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

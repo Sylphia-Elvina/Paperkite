@@ -1,0 +1,281 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Minimalist scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+@media (max-width: 767px) {
+  .novel-editor-host.variant-novel .cm-scroller {
+    padding: 14px 16px 96px !important;
+  }
+
+  .novel-editor-host.variant-novel .cm-content {
+    max-width: 100% !important;
+  }
+}
+
+/* ==================== Shared Smooth Motion System ==================== */
+/* 1. Native-feel Navigation Page Push / Pop (260ms smooth ease-out with subtle parallax) */
+.pk-page-forward-enter-active,
+.pk-page-forward-leave-active,
+.pk-page-back-enter-active,
+.pk-page-back-leave-active {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.pk-page-forward-enter-active {
+  z-index: 30;
+  box-shadow: -10px 0 28px rgba(0, 0, 0, 0.14);
+  transition: transform 270ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-page-forward-leave-active {
+  z-index: 10;
+  transition:
+    transform 270ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 270ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-page-forward-enter-from {
+  transform: translate3d(100%, 0, 0);
+}
+
+.pk-page-forward-leave-to {
+  transform: translate3d(-22%, 0, 0);
+  opacity: 0.86;
+}
+
+.pk-page-back-enter-active {
+  z-index: 10;
+  transition:
+    transform 250ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-page-back-leave-active {
+  z-index: 30;
+  box-shadow: -10px 0 28px rgba(0, 0, 0, 0.14);
+  transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-page-back-enter-from {
+  transform: translate3d(-22%, 0, 0);
+  opacity: 0.86;
+}
+
+.pk-page-back-leave-to {
+  transform: translate3d(100%, 0, 0);
+}
+
+/* 2. Left Drawer Slide Transition */
+.pk-drawer-left-enter-active,
+.pk-drawer-left-leave-active {
+  transition: background-color 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-drawer-left-enter-active .mobile-left-drawer,
+.pk-drawer-left-leave-active .mobile-left-drawer {
+  will-change: transform;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-drawer-left-enter-from,
+.pk-drawer-left-leave-to {
+  background-color: rgba(15, 23, 42, 0) !important;
+}
+
+.pk-drawer-left-enter-from .mobile-left-drawer,
+.pk-drawer-left-leave-to .mobile-left-drawer {
+  transform: translate3d(-100%, 0, 0);
+}
+
+/* 3. Bottom Half-Screen Sheet Rise Transition */
+.pk-sheet-up-enter-active,
+.pk-sheet-up-leave-active {
+  transition: background-color 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-sheet-up-enter-active .sheet-panel,
+.pk-sheet-up-leave-active .sheet-panel {
+  will-change: transform;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.pk-sheet-up-enter-from,
+.pk-sheet-up-leave-to {
+  background-color: rgba(15, 23, 42, 0) !important;
+}
+
+.pk-sheet-up-enter-from .sheet-panel,
+.pk-sheet-up-leave-to .sheet-panel {
+  transform: translate3d(0, 100%, 0) !important;
+}
+
+/* 4. Modal / Dialog Fade & Subtle Scale */
+.pk-modal-enter-active,
+.pk-modal-leave-active {
+  transition: opacity 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-modal-enter-active > *,
+.pk-modal-leave-active > * {
+  will-change: transform, opacity;
+  transition:
+    transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-modal-enter-from,
+.pk-modal-leave-to {
+  opacity: 0;
+}
+
+.pk-modal-enter-from > *,
+.pk-modal-leave-to > * {
+  opacity: 0;
+  transform: scale(0.95) translateY(8px);
+}
+
+/* 5. Bottom Tab & Inline Switch Fade (150ms crisp) */
+.pk-tab-fade-enter-active,
+.pk-tab-fade-leave-active {
+  transition:
+    opacity 150ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-tab-fade-enter-from {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.pk-tab-fade-leave-to {
+  opacity: 0;
+}
+
+/* 6. Toast & Floating Pill Pop-Up */
+.pk-pop-up-enter-active,
+.pk-pop-up-leave-active {
+  transition:
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-pop-up-enter-from,
+.pk-pop-up-leave-to {
+  opacity: 0;
+  transform: translateY(8px) scale(0.96);
+}
+
+/* 7. Drawer Inner Slide (List <-> Detail) */
+.pk-subslide-enter-active,
+.pk-subslide-leave-active {
+  transition:
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-subslide-enter-from {
+  opacity: 0;
+  transform: translateX(18px);
+}
+
+.pk-subslide-leave-to {
+  opacity: 0;
+  transform: translateX(-12px);
+}
+
+/* 8. Collapsible Smooth Expand */
+.pk-collapse-enter-active,
+.pk-collapse-leave-active {
+  transition:
+    opacity 180ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top center;
+}
+
+.pk-collapse-enter-from,
+.pk-collapse-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scaleY(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pk-page-forward-enter-active,
+  .pk-page-forward-leave-active,
+  .pk-page-back-enter-active,
+  .pk-page-back-leave-active,
+  .pk-drawer-left-enter-active,
+  .pk-drawer-left-leave-active,
+  .pk-sheet-up-enter-active,
+  .pk-sheet-up-leave-active,
+  .pk-modal-enter-active,
+  .pk-modal-leave-active,
+  .pk-tab-fade-enter-active,
+  .pk-tab-fade-leave-active {
+    transition-duration: 1ms !important;
+  }
+}

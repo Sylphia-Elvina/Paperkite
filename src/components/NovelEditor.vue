@@ -1,0 +1,170 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  createNovelEditor,
+  type NovelEditorHandle,
+  type NovelEditorVariant,
+} from "@/editor/createEditor";
+import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
+import { EntityMatcher } from "@/editor/entityMatcher";
+import type { NovelFormatOptions } from "@/editor/novelFormatting";
+
+const props = withDefaults(
+  defineProps<{
+    modelValue: string;
+    placeholder?: string;
+    pureMode?: boolean;
+    firstLineIndent?: boolean;
+    paragraphBlankLine?: boolean;
+    variant?: NovelEditorVariant;
+    entityMatcher?: EntityMatcher;
+  }>(),
+  {
+    placeholder: "在这里开始书写你的故事……",
+    pureMode: false,
+    firstLineIndent: false,
+    paragraphBlankLine: false,
+    variant: "novel",
+  },
+);
+
+const emit = defineEmits<{
+  (e: "update:modelValue", value: string): void;
+  (e: "historyChange", state: { canUndo: boolean; canRedo: boolean }): void;
+  (e: "entityHover", payload: EntityHoverPayload | null): void;
+  (e: "entityCursorHit", payload: EntityCursorPayload | null): void;
+}>();
+
+const containerRef = ref<HTMLElement | null>(null);
+let handle: NovelEditorHandle | null = null;
+
+onMounted(() => {
+  if (!containerRef.value) return;
+  handle = createNovelEditor({
+    parent: containerRef.value,
+    initialDoc: props.modelValue,
+    placeholderText: props.placeholder,
+    pureMode: props.pureMode,
+    firstLineIndent: props.firstLineIndent,
+    paragraphBlankLine: props.paragraphBlankLine,
+    variant: props.variant,
+    entityMatcher: props.entityMatcher,
+    onChange: (next) => emit("update:modelValue", next),
+    onHistoryChange: (st) => emit("historyChange", st),
+    onEntityHover: (payload) => emit("entityHover", payload),
+    onEntityCursorHit: (payload) => emit("entityCursorHit", payload),
+  });
+});
+
+watch(
+  () => props.modelValue,
+  (next) => {
+    if (handle && handle.getContent() !== next) {
+      handle.setContent(next);
+    }
+  },
+);
+
+watch(
+  () => props.pureMode,
+  (pure) => {
+    handle?.setPureMode(pure);
+  },
+);
+
+watch(
+  () => props.firstLineIndent,
+  (enabled) => {
+    handle?.setFirstLineIndent(enabled);
+  },
+);
+
+watch(
+  () => props.paragraphBlankLine,
+  (enabled) => {
+    handle?.setParagraphBlankLine(enabled);
+  },
+);
+
+watch(
+  () => props.entityMatcher,
+  (matcher) => {
+    if (matcher) {
+      handle?.setEntityMatcher(matcher);
+    }
+  },
+);
+
+onBeforeUnmount(() => {
+  handle?.destroy();
+  handle = null;
+});
+
+function insertSnippet(snippet: string, cursorOffsetFromEnd = 0) {
+  handle?.insertText(snippet, cursorOffsetFromEnd);
+}
+
+function undo() {
+  return handle?.undo() ?? false;
+}
+
+function redo() {
+  return handle?.redo() ?? false;
+}
+
+function handleHostMouseDown(event: MouseEvent) {
+  if (!handle) return;
+  const target = event.target as HTMLElement | null;
+  if (target === containerRef.value || target?.classList.contains("cm-scroller")) {
+    event.preventDefault();
+    const docLen = handle.view.state.doc.length;
+    if (docLen === 0 && props.variant === "novel" && props.firstLineIndent) {
+      // Let the smart-indent focus handler seed leading full-width spaces and place caret at offset 2.
+      handle.focus();
+      return;
+    }
+    handle.view.dispatch({ selection: { anchor: docLen } });
+    handle.focus();
+  }
+}
+
+function formatContent(options: NovelFormatOptions) {
+  return handle?.formatContent(options) ?? false;
+}
+
+function focus() {
+  handle?.focus();
+}
+
+defineExpose({
+  insertSnippet,
+  formatContent,
+  undo,
+  redo,
+  focus,
+});
+</script>
+
+<template>
+  <div
+    ref="containerRef"
+    class="novel-editor-host"
+    :class="`variant-${variant}`"
+    @mousedown="handleHostMouseDown"
+  />
+</template>
+
+<style scoped>
+.novel-editor-host.variant-novel,
+.novel-editor-host.variant-outline {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.novel-editor-host.variant-compact {
+  width: 100%;
+  display: block;
+}
+</style>

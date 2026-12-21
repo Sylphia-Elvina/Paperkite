@@ -1,0 +1,177 @@
+<script setup lang="ts">
+import { X } from "@lucide/vue";
+import { useDialogStore } from "@/stores/dialog";
+
+const dialog = useDialogStore();
+</script>
+
+<template>
+  <Teleport to="body">
+    <Transition name="pk-modal">
+      <div
+        v-if="dialog.active"
+        class="pk-confirm-mask"
+        role="dialog"
+        aria-modal="true"
+        @click.self="dialog.cancel()"
+      >
+        <div class="pk-confirm-card">
+          <div class="pk-confirm-head">
+            <h3>{{ dialog.active.title }}</h3>
+            <button class="pk-confirm-close" title="关闭" @click="dialog.cancel()">
+              <X :size="15" />
+            </button>
+          </div>
+
+          <div class="pk-confirm-body">
+            <p class="pk-confirm-msg">{{ dialog.active.message }}</p>
+          </div>
+
+          <div
+            class="pk-confirm-foot"
+            :class="{ stacked: dialog.active.actions.length >= 3 }"
+          >
+            <button
+              v-for="act in dialog.active.actions"
+              :key="act.id"
+              class="pk-btn"
+              :class="`variant-${act.variant ?? 'outline'}`"
+              @click="dialog.resolveCurrent(act.id)"
+            >
+              {{ act.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+</template>
+
+<style scoped>
+.pk-confirm-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(2px);
+}
+
+.pk-confirm-card {
+  width: min(410px, 100%);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.pk-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pk-confirm-head h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pk-confirm-close {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.pk-confirm-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.pk-confirm-body {
+  padding: 16px;
+}
+
+.pk-confirm-msg {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.pk-confirm-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
+.pk-confirm-foot.stacked {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.pk-btn {
+  padding: 7px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+  transition: background var(--transition-fast), opacity var(--transition-fast);
+}
+
+.pk-btn.variant-primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.pk-btn.variant-primary:hover {
+  background: var(--accent-hover);
+}
+
+.pk-btn.variant-danger {
+  background: var(--status-danger);
+  color: #ffffff;
+}
+
+.pk-btn.variant-danger:hover {
+  opacity: 0.92;
+}
+
+.pk-btn.variant-outline {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.pk-btn.variant-outline:hover {
+  background: var(--bg-hover);
+}
+
+.pk-btn.variant-ghost {
+  color: var(--text-secondary);
+}
+
+.pk-btn.variant-ghost:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+</style>

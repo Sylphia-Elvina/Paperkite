@@ -1,0 +1,438 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use chrono::{Local, Utc};
+
+use crate::error::{PaperkiteError, PaperkiteResult};
+use crate::models::book::{BookMeta, BookOutlineMeta};
+use crate::models::stats::{
+    BookStatsSummary, DailyStatsLog, WorkspaceDailyStatsPoint, WorkspaceStatsOverview,
+};
+use crate::models::workspace::{
+    AuthorProfile, AuthorProfileView, BookStatus, BookSummary, WorkspaceIndex,
+};
+use crate::models::{Extensions, SCHEMA_VERSION};
+use crate::storage::{
+    atomic_write_bytes, atomic_write_json, new_prefixed_id, parse_image_data_url, read_json_file,
+    WorkspaceStore,
+};
+
+impl WorkspaceStore {
+    /// Initializes the workspace root directory and creates a starter book on first launch.
+    pub fn ensure_initialized(&self) -> PaperkiteResult<WorkspaceIndex> {
+        fs::create_dir_all(self.books_dir())?;
+        fs::create_dir_all(self.global_notes_dir())?;
+        fs::create_dir_all(self.trash_dir())?;
+
+        let index_path = self.workspace_index_path();
+        if index_path.exists() {
+            return read_json_file(&index_path);
+        }
+
+        let empty = WorkspaceIndex {
+            schema_version: SCHEMA_VERSION,
+            books: Vec::new(),
+            extensions: Extensions::new(),
+        };
+        atomic_write_json(&index_path, &empty)?;
+        Ok(empty)
+    }
+
+    pub fn get_workspace(&self) -> PaperkiteResult<WorkspaceIndex> {
+        let mut ws = self.ensure_initialized()?;
+        let mut mutated = false;
+        let all_zero_orders = ws.books.len() > 1 && ws.books.iter().all(|b| b.order == 0);
+        for (idx, summary) in ws.books.iter_mut().enumerate() {
+            if all_zero_orders {
+                summary.order = idx as i32;
+                mutated = true;
+            }
+            if let Ok(book) = self.get_book_tree(&summary.id) {
+                let words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+                if summary.total_words != words {
+                    summary.total_words = words;
+                    mutated = true;
+                }
+            }
+            if let Some(ref cover) = summary.cover_path {
+                let abs = self.root().join(cover);
+                if !abs.exists() {
+                    summary.cover_path = None;
+                    mutated = true;
+                }
+            }
+        }
+        ws.books
+            .sort_by(|a, b| a.order.cmp(&b.order).then_with(|| b.updated_at.cmp(&a.updated_at)));
+        if mutated {
+            let _ = self.save_workspace(&ws);
+        }
+        Ok(ws)
+    }
+
+    pub fn save_workspace(&self, index: &WorkspaceIndex) -> PaperkiteResult<()> {
+        atomic_write_json(&self.workspace_index_path(), index)
+    }
+
+    pub fn create_book(
+        &self,
+        title: String,
+        author: String,
+        summary: String,
+    ) -> PaperkiteResult<BookMeta> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(PaperkiteError::InvalidInput("书名不能为空".into()));
+        }
+
+        let now = Utc::now();
+        let book_id = new_prefixed_id("bk");
+        let outline_id = new_prefixed_id("bo");
+
+        fs::create_dir_all(self.chapters_dir(&book_id)?)?;
+        fs::create_dir_all(self.outlines_dir(&book_id)?)?;
+        fs::create_dir_all(self.entities_dir(&book_id)?)?;
+        fs::create_dir_all(self.book_notes_dir(&book_id)?)?;
+
+        let book = BookMeta {
+            schema_version: SCHEMA_VERSION,
+            id: book_id.clone(),
+            title: trimmed.to_string(),
+            author: author.trim().to_string(),
+            summary,
+            status: BookStatus::Ongoing,
+            created_at: now,
+            updated_at: now,
+            volumes: Vec::new(),
+            chapters: Vec::new(),
+            book_outlines: vec![BookOutlineMeta {
+                id: outline_id.clone(),
+                title: "主线总纲".to_string(),
+                order: 0,
+                updated_at: now,
+            }],
+            entity_tag_order: Vec::new(),
+            note_tag_order: Vec::new(),
+            extensions: Extensions::new(),
+        };
+
+        atomic_write_json(&self.book_meta_path(&book_id)?, &book)?;
+        atomic_write_bytes(
+            &self.outline_path(
+                &book_id,
+                &crate::models::book::OutlineScope::Book { outline_id },
+            )?,
+            b"",
+        )?;
+
+        let empty_stats = DailyStatsLog {
+            schema_version: SCHEMA_VERSION,
+            entries: Vec::new(),
+            extensions: Extensions::new(),
+        };
+        atomic_write_json(&self.stats_path(&book_id)?, &empty_stats)?;
+
+        let mut ws = if self.workspace_index_path().exists() {
+            read_json_file::<WorkspaceIndex>(&self.workspace_index_path())?
+        } else {
+            WorkspaceIndex {
+                schema_version: SCHEMA_VERSION,
+                books: Vec::new(),
+                extensions: Extensions::new(),
+            }
+        };
+
+        let next_order = ws.books.iter().map(|b| b.order).max().unwrap_or(-1) + 1;
+        ws.books.push(BookSummary {
+            id: book.id.clone(),
+            title: book.title.clone(),
+            status: book.status.clone(),
+            updated_at: now,
+            order: next_order,
+            total_words: 0,
+            cover_path: None,
+        });
+        self.save_workspace(&ws)?;
+
+        Ok(book)
+    }
+
+    pub fn update_book(
+        &self,
+        book_id: &str,
+        title: Option<String>,
+        author: Option<String>,
+        summary: Option<String>,
+        status: Option<BookStatus>,
+        entity_tag_order: Option<Vec<String>>,
+        note_tag_order: Option<Vec<String>>,
+        extensions: Option<Extensions>,
+    ) -> PaperkiteResult<BookMeta> {
+        let mut book = self.get_book_tree(book_id)?;
+        if let Some(t) = title {
+            let trimmed = t.trim();
+            if trimmed.is_empty() {
+                return Err(PaperkiteError::InvalidInput("书名不能为空".into()));
+            }
+            book.title = trimmed.to_string();
+        }
+        if let Some(a) = author {
+            book.author = a.trim().to_string();
+        }
+        if let Some(s) = summary {
+            book.summary = s;
+        }
+        if let Some(st) = status {
+            book.status = st;
+        }
+        if let Some(order) = entity_tag_order {
+            book.entity_tag_order = order;
+        }
+        if let Some(order) = note_tag_order {
+            book.note_tag_order = order;
+        }
+        if let Some(ext) = extensions {
+            for (k, v) in ext {
+                book.extensions.insert(k, v);
+            }
+        }
+        book.updated_at = Utc::now();
+        self.save_book_tree(&book)?;
+
+        let mut ws = self.get_workspace()?;
+        if let Some(item) = ws.books.iter_mut().find(|b| b.id == book_id) {
+            item.title = book.title.clone();
+            item.status = book.status.clone();
+            item.updated_at = book.updated_at;
+            self.save_workspace(&ws)?;
+        }
+        Ok(book)
+    }
+
+    pub fn sync_book_summary_words(&self, book_id: &str, total_words: usize) -> PaperkiteResult<()> {
+        if !self.workspace_index_path().exists() {
+            return Ok(());
+        }
+        let mut ws: WorkspaceIndex = read_json_file(&self.workspace_index_path())?;
+        if let Some(item) = ws.books.iter_mut().find(|b| b.id == book_id) {
+            item.total_words = total_words;
+            item.updated_at = Utc::now();
+            self.save_workspace(&ws)?;
+        }
+        Ok(())
+    }
+
+    pub fn reorder_books(&self, book_ids: Vec<String>) -> PaperkiteResult<WorkspaceIndex> {
+        let mut ws = self.get_workspace()?;
+        let order_map: HashMap<String, i32> = book_ids
+            .into_iter()
+            .enumerate()
+            .map(|(idx, id)| (id, idx as i32))
+            .collect();
+        let fallback_start = order_map.len() as i32;
+        for (idx, item) in ws.books.iter_mut().enumerate() {
+            item.order = order_map
+                .get(&item.id)
+                .copied()
+                .unwrap_or(fallback_start + idx as i32);
+        }
+        ws.books.sort_by_key(|b| b.order);
+        for (idx, item) in ws.books.iter_mut().enumerate() {
+            item.order = idx as i32;
+        }
+        self.save_workspace(&ws)?;
+        Ok(ws)
+    }
+
+    pub fn set_book_cover(
+        &self,
+        book_id: &str,
+        cover_data_url: Option<String>,
+        clear_cover: bool,
+    ) -> PaperkiteResult<BookSummary> {
+        let book_dir = self.book_dir(book_id)?;
+        if !book_dir.exists() {
+            return Err(PaperkiteError::NotFound(format!("book {book_id}")));
+        }
+
+        // Clean up any existing cover files before writing a new one or clearing.
+        for ext in ["png", "jpg", "jpeg", "webp"] {
+            let p = book_dir.join(format!("cover.{ext}"));
+            if p.exists() {
+                let _ = fs::remove_file(p);
+            }
+        }
+
+        let new_rel_path = if clear_cover {
+            None
+        } else if let Some(ref data) = cover_data_url {
+            let (ext, bytes) = parse_image_data_url(data)?;
+            let target = book_dir.join(format!("cover.{ext}"));
+            atomic_write_bytes(&target, &bytes)?;
+            Some(format!("books/{book_id}/cover.{ext}"))
+        } else {
+            return Err(PaperkiteError::InvalidInput("未提供封面图片数据".into()));
+        };
+
+        let mut ws = self.get_workspace()?;
+        let summary = ws
+            .books
+            .iter_mut()
+            .find(|b| b.id == book_id)
+            .ok_or_else(|| PaperkiteError::NotFound(format!("book {book_id}")))?;
+        summary.cover_path = new_rel_path;
+        summary.updated_at = Utc::now();
+        let updated = summary.clone();
+        self.save_workspace(&ws)?;
+        Ok(updated)
+    }
+
+    pub fn get_author_profile(&self) -> PaperkiteResult<AuthorProfileView> {
+        let path = self.profile_path();
+        let profile = if path.exists() {
+            read_json_file::<AuthorProfile>(&path)?
+        } else {
+            AuthorProfile {
+                schema_version: SCHEMA_VERSION,
+                nickname: "作者".to_string(),
+                bio: String::new(),
+                avatar_path: None,
+                updated_at: Utc::now(),
+                extensions: Extensions::new(),
+            }
+        };
+        let avatar_data_url = match profile.avatar_path.as_deref() {
+            Some(rel) => self.read_asset_data_url(rel).unwrap_or(None),
+            None => None,
+        };
+        Ok(AuthorProfileView {
+            nickname: if profile.nickname.trim().is_empty() {
+                "作者".to_string()
+            } else {
+                profile.nickname
+            },
+            bio: profile.bio,
+            avatar_path: profile.avatar_path,
+            avatar_data_url,
+            updated_at: profile.updated_at,
+        })
+    }
+
+    pub fn save_author_profile(
+        &self,
+        nickname: String,
+        bio: String,
+        avatar_data_url: Option<String>,
+        clear_avatar: bool,
+    ) -> PaperkiteResult<AuthorProfileView> {
+        let trimmed = nickname.trim();
+        let final_name = if trimmed.is_empty() {
+            "作者".to_string()
+        } else {
+            trimmed.to_string()
+        };
+
+        let path = self.profile_path();
+        let mut profile = if path.exists() {
+            read_json_file::<AuthorProfile>(&path)?
+        } else {
+            AuthorProfile {
+                schema_version: SCHEMA_VERSION,
+                nickname: final_name.clone(),
+                bio: String::new(),
+                avatar_path: None,
+                updated_at: Utc::now(),
+                extensions: Extensions::new(),
+            }
+        };
+
+        if clear_avatar {
+            let assets = self.assets_dir();
+            for ext in ["png", "jpg", "jpeg", "webp"] {
+                let p = assets.join(format!("avatar.{ext}"));
+                if p.exists() {
+                    let _ = fs::remove_file(p);
+                }
+            }
+            profile.avatar_path = None;
+        } else if let Some(ref data) = avatar_data_url {
+            let (ext, bytes) = parse_image_data_url(data)?;
+            let assets = self.assets_dir();
+            fs::create_dir_all(&assets)?;
+            for old_ext in ["png", "jpg", "jpeg", "webp"] {
+                let p = assets.join(format!("avatar.{old_ext}"));
+                if p.exists() {
+                    let _ = fs::remove_file(p);
+                }
+            }
+            let target = assets.join(format!("avatar.{ext}"));
+            atomic_write_bytes(&target, &bytes)?;
+            profile.avatar_path = Some(format!("assets/avatar.{ext}"));
+        }
+
+        profile.nickname = final_name;
+        profile.bio = bio.trim().to_string();
+        profile.updated_at = Utc::now();
+        atomic_write_json(&path, &profile)?;
+        self.get_author_profile()
+    }
+
+    pub fn get_workspace_stats(&self) -> PaperkiteResult<WorkspaceStatsOverview> {
+        let ws = self.get_workspace()?;
+        let today = Local::now().format("%Y-%m-%d").to_string();
+
+        let mut total_words = 0usize;
+        let mut today_net_words = 0i64;
+        let mut today_active_seconds = 0u64;
+        let mut books = Vec::with_capacity(ws.books.len());
+        let mut daily_map: BTreeMap<String, (i64, u64, usize)> = BTreeMap::new();
+
+        for b in &ws.books {
+            let log = self.get_daily_stats(&b.id).unwrap_or(DailyStatsLog {
+                schema_version: SCHEMA_VERSION,
+                entries: Vec::new(),
+                extensions: Extensions::new(),
+            });
+            let mut b_today_net = 0i64;
+            let mut b_today_secs = 0u64;
+            for entry in &log.entries {
+                if entry.date == today {
+                    b_today_net += entry.net_words;
+                    b_today_secs += entry.active_seconds;
+                }
+                let agg = daily_map.entry(entry.date.clone()).or_insert((0, 0, 0));
+                agg.0 += entry.net_words;
+                agg.1 += entry.active_seconds;
+                agg.2 += entry.total_words;
+            }
+            total_words += b.total_words;
+            today_net_words += b_today_net;
+            today_active_seconds += b_today_secs;
+            books.push(BookStatsSummary {
+                book_id: b.id.clone(),
+                title: b.title.clone(),
+                total_words: b.total_words,
+                today_net_words: b_today_net,
+                today_active_seconds: b_today_secs,
+            });
+        }
+
+        let mut daily_entries: Vec<WorkspaceDailyStatsPoint> = daily_map
+            .into_iter()
+            .map(|(date, (net_words, active_seconds, total_words))| WorkspaceDailyStatsPoint {
+                date,
+                net_words,
+                active_seconds,
+                total_words,
+            })
+            .collect();
+        daily_entries.reverse();
+
+        Ok(WorkspaceStatsOverview {
+            today_net_words,
+            today_active_seconds,
+            total_words,
+            books,
+            daily_entries,
+        })
+    }
+}

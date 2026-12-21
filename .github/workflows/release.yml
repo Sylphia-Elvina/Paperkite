@@ -1,0 +1,406 @@
+name: Release (Windows & Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Build platform"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - android
+      windows_bundles:
+        description: "Windows installer format"
+        required: true
+        default: "nsis"
+        type: choice
+        options:
+          - nsis
+          - all
+      android_target:
+        description: "Android ABI target"
+        required: true
+        default: "aarch64"
+        type: choice
+        options:
+          - aarch64
+          - universal
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Frontend & Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version & validate tag match
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_VER=$(python3 -c '
+          import re, pathlib
+          text = pathlib.Path("src-tauri/Cargo.toml").read_text(encoding="utf-8")
+          m = re.search(r"^version\s*=\s*\"([^\"]+)\"", text, re.MULTILINE)
+          assert m, "version not found in src-tauri/Cargo.toml"
+          print(m.group(1))
+          ')
+          PKG_VER=$(node -p "require('./package.json').version")
+          echo "Cargo.toml version: $CARGO_VER"
+          echo "package.json version: $PKG_VER"
+          if [ "$CARGO_VER" != "$PKG_VER" ]; then
+            echo "::error::Version mismatch: src-tauri/Cargo.toml ($CARGO_VER) != package.json ($PKG_VER)"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF#refs/tags/v}"
+            if [ "$TAG_VER" != "$CARGO_VER" ]; then
+              echo "::error::Git tag (v$TAG_VER) does not match Cargo.toml version ($CARGO_VER)"
+              exit 1
+            fi
+          fi
+          echo "version=$CARGO_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Frontend typecheck, unit tests, and build
+        run: |
+          npm run typecheck
+          CI= npm run test
+          npm run build
+
+  build-windows:
+    name: Build Windows Installer
+    needs: verify
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      inputs.platform == 'all' ||
+      inputs.platform == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: windows-release
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust backend tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $bundles = "${{ inputs.windows_bundles || 'nsis' }}"
+          if ($bundles -eq "all") {
+            npm run tauri:build
+          } else {
+            npm run tauri:build:win
+          }
+
+      - name: Collect Windows artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ needs.verify.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path "release-windows" | Out-Null
+
+          $nsis = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue
+          foreach ($file in $nsis) {
+            Copy-Item $file.FullName "release-windows/Paperkite_${ver}_x64-setup.exe"
+          }
+
+          $msi = Get-ChildItem -Path "src-tauri/target/release/bundle/msi" -Filter "*.msi" -ErrorAction SilentlyContinue
+          foreach ($file in $msi) {
+            Copy-Item $file.FullName "release-windows/Paperkite_${ver}_x64_zh-CN.msi"
+          }
+
+          $collected = Get-ChildItem -Path "release-windows" -File
+          if ($collected.Count -eq 0) {
+            Write-Error "No Windows installer artifacts found."
+            exit 1
+          }
+          $collected | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: paperkite-windows
+          path: release-windows/*
+          retention-days: 30
+
+  build-android:
+    name: Build Android APK
+    needs: verify
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      inputs.platform == 'all' ||
+      inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup JDK 17 (Android Gradle Plugin compatible)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK & NDK environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR="$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "platforms;android-34" "build-tools;34.0.0"
+            NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
+          fi
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "Resolved ANDROID_HOME=$SDK_ROOT, NDK_HOME=$NDK_DIR"
+
+      - name: Install Rust toolchain & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: android-release
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize Tauri Android project & harden manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx tauri android init --ci
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          manifest = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+
+          # Prevent Android cloud backup from copying encrypted keystore SharedPreferences
+          if "android:allowBackup=" in text:
+              text = re.sub(r'android:allowBackup="[^"]*"', 'android:allowBackup="false"', text)
+          else:
+              text = text.replace("<application", '<application android:allowBackup="false"', 1)
+
+          # Ensure soft keyboard resizes WebView cleanly for the punctuation shortcut bar
+          if "android:windowSoftInputMode=" in text:
+              text = re.sub(
+                  r'android:windowSoftInputMode="[^"]*"',
+                  'android:windowSoftInputMode="adjustResize"',
+                  text,
+              )
+          else:
+              text = text.replace(
+                  "<activity",
+                  '<activity android:windowSoftInputMode="adjustResize"',
+                  1,
+              )
+
+          manifest.write_text(text, encoding="utf-8")
+          print("Updated AndroidManifest.xml successfully.")
+          PY
+
+      - name: Configure APK signing (Release Keystore or fallback debug signing)
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD}" ] && [ -n "${ANDROID_KEY_ALIAS}" ] && [ -n "${ANDROID_KEY_PASSWORD}" ]; then
+            echo "signed_release=true" >> "$GITHUB_OUTPUT"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > src-tauri/gen/android/keystore.jks
+            cat > src-tauri/gen/android/keystore.properties <<EOF
+          storeFile=keystore.jks
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+            python3 - <<'PY'
+          from pathlib import Path
+
+          gradle = Path("src-tauri/gen/android/app/build.gradle.kts")
+          text = gradle.read_text(encoding="utf-8")
+
+          if "signingConfigs" not in text:
+              if "import java.util.Properties" not in text:
+                  text = "import java.util.Properties\n" + text
+              signing_block = """
+              signingConfigs {
+                  create("release") {
+                      val props = Properties()
+                      val propFile = rootProject.file("keystore.properties")
+                      if (propFile.exists()) {
+                          propFile.inputStream().use { props.load(it) }
+                          storeFile = rootProject.file(props.getProperty("storeFile"))
+                          storePassword = props.getProperty("storePassword")
+                          keyAlias = props.getProperty("keyAlias")
+                          keyPassword = props.getProperty("keyPassword")
+                      }
+                  }
+              }
+              """
+              text = text.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+              text = text.replace(
+                  'getByName("release") {',
+                  'getByName("release") {\n            signingConfig = signingConfigs.getByName("release")',
+                  1,
+              )
+              gradle.write_text(text, encoding="utf-8")
+              print("Injected release signingConfig into app/build.gradle.kts.")
+          PY
+          else
+            echo "signed_release=false" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets configured; will build installable debug-signed APK."
+          fi
+
+      - name: Build Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET_INPUT="${{ inputs.android_target || 'aarch64' }}"
+          TARGET_ARGS=()
+          if [ "$TARGET_INPUT" = "aarch64" ]; then
+            TARGET_ARGS=(--target aarch64)
+          fi
+
+          if [ "${{ steps.signing.outputs.signed_release }}" = "true" ]; then
+            npx tauri android build --apk "${TARGET_ARGS[@]}"
+          else
+            npx tauri android build --apk --debug "${TARGET_ARGS[@]}"
+          fi
+
+      - name: Collect Android APK artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.verify.outputs.version }}"
+          mkdir -p release-android
+          APK_FILES=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" ! -name "*unsigned*.apk" -type f)
+          if [ -z "$APK_FILES" ]; then
+            echo "No signed APK found; listing outputs directory:"
+            find src-tauri/gen/android/app/build/outputs/apk -type f
+            exit 1
+          fi
+          while IFS= read -r apk; do
+            base=$(basename "$apk")
+            if [ "${{ steps.signing.outputs.signed_release }}" = "true" ]; then
+              cp "$apk" "release-android/Paperkite_${VER}_${base}"
+            else
+              cp "$apk" "release-android/Paperkite_${VER}_debug_${base}"
+            fi
+          done <<< "$APK_FILES"
+          ls -lh release-android
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: paperkite-android
+          path: release-android/*.apk
+          retention-days: 30
+
+      - name: Write Android Build Summary
+        shell: bash
+        run: |
+          if [ "${{ steps.signing.outputs.signed_release }}" = "true" ]; then
+            echo "### Paperkite Android Release APK 已构建完成（正式稳定签名，可直接覆盖升级）" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Paperkite Android Debug APK 已构建完成（零密钥自动兜底版）" >> "$GITHUB_STEP_SUMMARY"
+            echo "提示：配置 Repository Secrets（ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD）后，将自动切换为正式覆盖升级签名。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [verify, build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-bundle
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-bundle
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Paperkite ${{ github.ref_name }}"
+          files: release-bundle/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

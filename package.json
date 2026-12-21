@@ -1,0 +1,40 @@
+{
+  "name": "paperkite",
+  "private": true,
+  "version": "1.0.0",
+  "description": "纸鸢 (Paperkite) - Windows & Android 长篇小说创作工作台",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "tauri:build:win": "tauri build --bundles nsis"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lucide/vue": "^1.94.0",
+    "@tauri-apps/api": "^2.13.0",
+    "dompurify": "^3.5.2",
+    "lxgw-wenkai-screen-webfont": "^1.7.0",
+    "marked": "^18.4.2",
+    "pinia": "^4.1.1",
+    "vue": "^3.5.48"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/dompurify": "^3.0.5",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.3"
+  }
+}

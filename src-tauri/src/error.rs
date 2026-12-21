@@ -1,0 +1,64 @@
+use serde::Serialize;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum PaperkiteError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("Serialization error: {0}")]
+    Serde(#[from] serde_json::Error),
+
+    #[error("Entity not found: {0}")]
+    NotFound(String),
+
+    #[error("Invalid input: {0}")]
+    InvalidInput(String),
+
+    #[error("Unsupported schema version {found} (max supported: {supported})")]
+    UnsupportedSchemaVersion { found: u32, supported: u32 },
+
+    #[error("Sync error: {0}")]
+    Sync(String),
+
+    #[error("Network error: {0}")]
+    Network(String),
+
+    #[error("Sync rate limited (retry after {retry_after_secs}s): {message}")]
+    RateLimited {
+        retry_after_secs: u64,
+        message: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SerializedError {
+    code: &'static str,
+    message: String,
+}
+
+impl Serialize for PaperkiteError {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let code = match self {
+            PaperkiteError::Io(_) => "IO_ERROR",
+            PaperkiteError::Serde(_) => "SERDE_ERROR",
+            PaperkiteError::NotFound(_) => "NOT_FOUND",
+            PaperkiteError::InvalidInput(_) => "INVALID_INPUT",
+            PaperkiteError::UnsupportedSchemaVersion { .. } => "UNSUPPORTED_SCHEMA",
+            PaperkiteError::Sync(_) => "SYNC_ERROR",
+            PaperkiteError::Network(_) => "NETWORK_ERROR",
+            PaperkiteError::RateLimited { .. } => "RATE_LIMITED",
+        };
+        SerializedError {
+            code,
+            message: self.to_string(),
+        }
+        .serialize(serializer)
+    }
+}
+
+pub type PaperkiteResult<T> = Result<T, PaperkiteError>;

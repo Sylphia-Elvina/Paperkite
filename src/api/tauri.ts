@@ -1,0 +1,235 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AuthorProfileView,
+  BookMeta,
+  BookOutlineMeta,
+  BookStatus,
+  BookSummary,
+  ChapterContent,
+  ChapterMeta,
+  ConflictItem,
+  DailyStatsLog,
+  EntityAppearance,
+  EntityCard,
+  ExportFormat,
+  ExportOptions,
+  ExportOutput,
+  ExportScope,
+  ImportChapterPreview,
+  NoteItem,
+  NoteScope,
+  OutlineDocument,
+  OutlineScope,
+  ReplaceReport,
+  SaveChapterResult,
+  SaveEntityInput,
+  SaveNoteInput,
+  SaveSyncConfigInput,
+  SearchMatch,
+  SearchScope,
+  SnapshotMeta,
+  SnapshotRecord,
+  SyncConfigView,
+  SyncConnectionTestResult,
+  SyncReport,
+  SyncStatusSnapshot,
+  TestSyncConnectionInput,
+  TrashItem,
+  UpdateCheckResult,
+  VolumeMeta,
+  WorkspaceIndex,
+  WorkspaceSearchMatch,
+  WorkspaceStatsOverview,
+} from "@/types/models";
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  platform: string;
+  schemaVersion: number;
+  rustBackendReady: boolean;
+  workspacePath: string;
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function getAppInfo(): Promise<AppInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      name: "Paperkite",
+      version: "1.0.0",
+      platform: "web-preview",
+      schemaVersion: 1,
+      rustBackendReady: false,
+      workspacePath: "",
+    };
+  }
+  return invoke<AppInfo>("get_app_info");
+}
+
+export const api = {
+  getWorkspace: () => invoke<WorkspaceIndex>("get_workspace"),
+  createBook: (title: string, author?: string, summary?: string) =>
+    invoke<BookMeta>("create_book", { title, author, summary }),
+  updateBook: (params: {
+    bookId: string;
+    title?: string;
+    author?: string;
+    summary?: string;
+    status?: BookStatus;
+    entityTagOrder?: string[];
+    noteTagOrder?: string[];
+    extensions?: Record<string, unknown>;
+  }) => invoke<BookMeta>("update_book", params),
+  deleteBook: (bookId: string) => invoke<TrashItem>("delete_book", { bookId }),
+
+  getBookTree: (bookId: string) => invoke<BookMeta>("get_book_tree", { bookId }),
+  createVolume: (bookId: string, title: string) =>
+    invoke<VolumeMeta>("create_volume", { bookId, title }),
+  updateVolume: (params: {
+    bookId: string;
+    volumeId: string;
+    title?: string;
+    collapsed?: boolean;
+  }) => invoke<VolumeMeta>("update_volume", params),
+  deleteVolume: (bookId: string, volumeId: string, deleteChapters: boolean) =>
+    invoke<BookMeta>("delete_volume", { bookId, volumeId, deleteChapters }),
+
+  createChapter: (
+    bookId: string,
+    volumeId: string | null,
+    title: string,
+    initialContent?: string,
+  ) => invoke<ChapterMeta>("create_chapter", { bookId, volumeId, title, initialContent }),
+  updateChapterMeta: (params: {
+    bookId: string;
+    chapterId: string;
+    title?: string;
+    volumeId?: string | null;
+  }) => invoke<ChapterMeta>("update_chapter_meta", params),
+  reorderCatalog: (params: {
+    bookId: string;
+    volumes: Array<{ id: string; order: number }>;
+    chapters: Array<{ id: string; volumeId: string | null; order: number }>;
+  }) => invoke<BookMeta>("reorder_catalog", params),
+  deleteChapter: (bookId: string, chapterId: string) =>
+    invoke<TrashItem>("delete_chapter", { bookId, chapterId }),
+  readChapter: (bookId: string, chapterId: string) =>
+    invoke<ChapterContent>("read_chapter", { bookId, chapterId }),
+  saveChapter: (bookId: string, chapterId: string, content: string, activeSecondsDelta = 0) =>
+    invoke<SaveChapterResult>("save_chapter", {
+      bookId,
+      chapterId,
+      content,
+      activeSecondsDelta,
+    }),
+  getDailyStats: (bookId: string) => invoke<DailyStatsLog>("get_daily_stats", { bookId }),
+
+  readOutline: (bookId: string, scope: OutlineScope) =>
+    invoke<OutlineDocument>("read_outline", { bookId, scope }),
+  saveOutline: (bookId: string, scope: OutlineScope, content: string) =>
+    invoke<OutlineDocument>("save_outline", { bookId, scope, content }),
+  createBookOutline: (bookId: string, title: string) =>
+    invoke<BookOutlineMeta>("create_book_outline", { bookId, title }),
+  updateBookOutline: (bookId: string, outlineId: string, title: string) =>
+    invoke<BookOutlineMeta>("update_book_outline", { bookId, outlineId, title }),
+  deleteBookOutline: (bookId: string, outlineId: string) =>
+    invoke<BookMeta>("delete_book_outline", { bookId, outlineId }),
+
+  listEntities: (bookId: string) => invoke<EntityCard[]>("list_entities", { bookId }),
+  saveEntity: (bookId: string, input: SaveEntityInput) =>
+    invoke<EntityCard>("save_entity", { bookId, input }),
+  deleteEntity: (bookId: string, entityId: string) =>
+    invoke<TrashItem>("delete_entity", { bookId, entityId }),
+  findEntityAppearances: (bookId: string, entityId: string) =>
+    invoke<EntityAppearance[]>("find_entity_appearances", { bookId, entityId }),
+
+  listNotes: (scope: NoteScope, bookId?: string | null) =>
+    invoke<NoteItem[]>("list_notes", { scope, bookId: bookId ?? null }),
+  saveNote: (input: SaveNoteInput) => invoke<NoteItem>("save_note", { input }),
+  deleteNote: (scope: NoteScope, bookId: string | null, noteId: string) =>
+    invoke<TrashItem>("delete_note", { scope, bookId, noteId }),
+
+  listSnapshots: (bookId: string, chapterId: string) =>
+    invoke<SnapshotMeta[]>("list_snapshots", { bookId, chapterId }),
+  readSnapshot: (bookId: string, chapterId: string, snapshotId: string) =>
+    invoke<SnapshotRecord>("read_snapshot", { bookId, chapterId, snapshotId }),
+  createManualSnapshot: (bookId: string, chapterId: string) =>
+    invoke<boolean>("create_manual_snapshot", { bookId, chapterId }),
+  restoreSnapshot: (bookId: string, chapterId: string, snapshotId: string) =>
+    invoke<string>("restore_snapshot", { bookId, chapterId, snapshotId }),
+
+  listTrash: () => invoke<TrashItem[]>("list_trash"),
+  restoreTrashItem: (trashId: string) => invoke<TrashItem>("restore_trash_item", { trashId }),
+  purgeTrashItem: (trashId: string) => invoke<void>("purge_trash_item", { trashId }),
+  emptyTrash: () => invoke<void>("empty_trash"),
+
+  searchBook: (params: {
+    bookId: string;
+    query: string;
+    scope: SearchScope;
+    caseSensitive: boolean;
+  }) => invoke<SearchMatch[]>("search_book", params),
+  replaceInBook: (params: {
+    bookId: string;
+    query: string;
+    replacement: string;
+    scope: SearchScope;
+    caseSensitive: boolean;
+    targetIds?: string[] | null;
+  }) => invoke<ReplaceReport>("replace_in_book", params),
+
+  previewImportTxt: (rawText: string, pattern?: string | null) =>
+    invoke<ImportChapterPreview[]>("preview_import_txt", { rawText, pattern: pattern ?? null }),
+  executeImportTxt: (params: {
+    bookId: string;
+    volumeId: string | null;
+    rawText: string;
+    pattern?: string | null;
+    fallbackTitle?: string | null;
+  }) => invoke<ChapterMeta[]>("execute_import_txt", params),
+  exportBook: (params: {
+    bookId: string;
+    scope: ExportScope;
+    format: ExportFormat;
+    options?: ExportOptions;
+  }) => invoke<ExportOutput>("export_book", params),
+
+  getSyncConfig: () => invoke<SyncConfigView>("get_sync_config"),
+  saveSyncConfig: (input: SaveSyncConfigInput) =>
+    invoke<SyncConfigView>("save_sync_config", { input }),
+  testSyncConnection: (input?: TestSyncConnectionInput | null) =>
+    invoke<SyncConnectionTestResult>("test_sync_connection", { input: input ?? null }),
+  triggerSync: (force = false) => invoke<SyncReport>("trigger_sync", { force }),
+  getSyncStatus: () => invoke<SyncStatusSnapshot>("get_sync_status"),
+  listConflicts: (bookId?: string | null) =>
+    invoke<ConflictItem[]>("list_conflicts", { bookId: bookId ?? null }),
+  resolveConflict: (conflictId: string, resolvedContent: string) =>
+    invoke<void>("resolve_conflict", { conflictId, resolvedContent }),
+
+  getAuthorProfile: () => invoke<AuthorProfileView>("get_author_profile"),
+  saveAuthorProfile: (params: {
+    nickname: string;
+    bio: string;
+    avatarDataUrl?: string | null;
+    clearAvatar?: boolean;
+  }) => invoke<AuthorProfileView>("save_author_profile", params),
+  setBookCover: (params: {
+    bookId: string;
+    coverDataUrl?: string | null;
+    clearCover?: boolean;
+  }) => invoke<BookSummary>("set_book_cover", params),
+  readAssetDataUrl: (relPath: string) =>
+    invoke<string | null>("read_asset_data_url", { relPath }),
+  reorderBooks: (bookIds: string[]) => invoke<WorkspaceIndex>("reorder_books", { bookIds }),
+  searchWorkspace: (params: { query: string; scope: SearchScope; caseSensitive: boolean }) =>
+    invoke<WorkspaceSearchMatch[]>("search_workspace", params),
+  getWorkspaceStats: () => invoke<WorkspaceStatsOverview>("get_workspace_stats"),
+  openWorkspaceFolder: () => invoke<void>("open_workspace_folder"),
+  saveExportFile: (filename: string, content: string) =>
+    invoke<string>("save_export_file", { filename, content }),
+  checkAppUpdate: () => invoke<UpdateCheckResult>("check_app_update"),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+};

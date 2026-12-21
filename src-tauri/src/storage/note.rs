@@ -1,0 +1,125 @@
+use std::fs;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{PaperkiteError, PaperkiteResult};
+use crate::models::note::{NoteItem, NoteScope};
+use crate::models::{Extensions, SCHEMA_VERSION};
+use crate::storage::catalog::normalize_line_endings;
+use crate::storage::{atomic_write_json, new_prefixed_id, read_json_file, WorkspaceStore};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveNoteInput {
+    pub id: Option<String>,
+    pub scope: NoteScope,
+    pub book_id: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub extensions: Extensions,
+}
+
+impl WorkspaceStore {
+    pub fn list_notes(
+        &self,
+        scope: NoteScope,
+        book_id: Option<&str>,
+    ) -> PaperkiteResult<Vec<NoteItem>> {
+        let dir = match scope {
+            NoteScope::Global => self.global_notes_dir(),
+            NoteScope::Book => {
+                let bid = book_id.ok_or_else(|| {
+                    PaperkiteError::InvalidInput("读取本书笔记需要提供 bookId".into())
+                })?;
+                self.book_notes_dir(bid)?
+            }
+        };
+
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+
+        let mut notes = Vec::new();
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(note) = read_json_file::<NoteItem>(&path) {
+                    notes.push(note);
+                }
+            }
+        }
+        notes.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        Ok(notes)
+    }
+
+    pub fn save_note(&self, input: SaveNoteInput) -> PaperkiteResult<NoteItem> {
+        let now = Utc::now();
+        let (id, existing_path) = match input.id {
+            Some(ref eid) if !eid.trim().is_empty() => {
+                let p = match input.scope {
+                    NoteScope::Global => self.global_note_path(eid)?,
+                    NoteScope::Book => {
+                        let bid = input.book_id.as_deref().ok_or_else(|| {
+                            PaperkiteError::InvalidInput("保存本书笔记需要提供 bookId".into())
+                        })?;
+                        self.book_note_path(bid, eid)?
+                    }
+                };
+                (eid.clone(), Some(p))
+            }
+            _ => (new_prefixed_id("nt"), None),
+        };
+
+        let created_at = existing_path
+            .as_ref()
+            .filter(|p| p.exists())
+            .and_then(|p| read_json_file::<NoteItem>(p).ok())
+            .map(|n| n.created_at)
+            .unwrap_or(now);
+
+        let path = match input.scope {
+            NoteScope::Global => self.global_note_path(&id)?,
+            NoteScope::Book => {
+                let bid = input.book_id.as_deref().ok_or_else(|| {
+                    PaperkiteError::InvalidInput("保存本书笔记需要提供 bookId".into())
+                })?;
+                self.book_note_path(bid, &id)?
+            }
+        };
+
+        let tags: Vec<String> = input
+            .tags
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let note = NoteItem {
+            schema_version: SCHEMA_VERSION,
+            id,
+            scope: input.scope,
+            book_id: input.book_id,
+            title: input.title.trim().to_string(),
+            tags,
+            pinned: input.pinned,
+            content: normalize_line_endings(&input.content),
+            created_at,
+            updated_at: now,
+            extensions: input.extensions,
+        };
+
+        atomic_write_json(&path, &note)?;
+        Ok(note)
+    }
+}

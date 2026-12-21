@@ -1,0 +1,197 @@
+import { computed, type Ref } from "vue";
+import { api } from "@/api/tauri";
+import { countMentionedEntities, EntityMatcher } from "@/editor/entityMatcher";
+import type { EditorTab } from "@/stores/workspace/useWorkspaceTabs";
+import type {
+  BookMeta,
+  EntityCard,
+  NoteItem,
+  SaveEntityInput,
+  SaveNoteInput,
+  SnapshotMeta,
+  TrashItem,
+  WorkspaceIndex,
+} from "@/types/models";
+
+export interface UseBookContentActionsDeps {
+  workspace: Ref<WorkspaceIndex | null>;
+  currentBook: Ref<BookMeta | null>;
+  currentChapterId: Ref<string | null>;
+  chapterContent: Ref<string>;
+  entities: Ref<EntityCard[]>;
+  bookNotes: Ref<NoteItem[]>;
+  snapshots: Ref<SnapshotMeta[]>;
+  trashItems: Ref<TrashItem[]>;
+  flushPendingSaves: () => Promise<void>;
+  refreshCurrentBookTree: () => Promise<void>;
+  refreshBookCovers: () => Promise<void>;
+  replaceTabKey: (oldKey: string, nextTab: EditorTab) => void;
+  updateTabTitle: (tabKey: string, title: string) => void;
+  closeTab: (tabKey: string) => Promise<void>;
+  showToast: (msg: string) => void;
+  notifyMutation: (kind?: "typing" | "leave" | "other") => void;
+}
+
+/**
+ * Manages book-scoped entities (and Aho-Corasick matcher), notes, chapter snapshots, and trash.
+ */
+export function useBookContentActions(deps: UseBookContentActionsDeps) {
+  const entityMatcher = computed(() => new EntityMatcher(deps.entities.value));
+
+  const entityById = computed(() => {
+    const map = new Map<string, EntityCard>();
+    for (const card of deps.entities.value) {
+      map.set(card.id, card);
+    }
+    return map;
+  });
+
+  const mentionedEntitiesInCurrentChapter = computed(() => {
+    const counts = countMentionedEntities(entityMatcher.value, deps.chapterContent.value);
+    const items: Array<{ card: EntityCard; count: number }> = [];
+    for (const [id, count] of counts.entries()) {
+      const card = entityById.value.get(id);
+      if (card) items.push({ card, count });
+    }
+    items.sort((a, b) => b.count - a.count);
+    return items;
+  });
+
+  async function saveEntity(input: SaveEntityInput): Promise<EntityCard | null> {
+    if (!deps.currentBook.value) return null;
+    const wasNew = !input.id;
+    const saved = await api.saveEntity(deps.currentBook.value.id, input);
+    deps.entities.value = await api.listEntities(deps.currentBook.value.id);
+    if (wasNew) {
+      deps.replaceTabKey("entity:new", {
+        key: `entity:${saved.id}`,
+        kind: "entity",
+        id: saved.id,
+        title: saved.name,
+      });
+    } else {
+      deps.updateTabTitle(`entity:${saved.id}`, saved.name);
+    }
+    deps.showToast(`已保存设定「${saved.name}」`);
+    deps.notifyMutation();
+    return saved;
+  }
+
+  async function deleteEntity(entityId: string) {
+    if (!deps.currentBook.value) return;
+    await api.deleteEntity(deps.currentBook.value.id, entityId);
+    deps.entities.value = await api.listEntities(deps.currentBook.value.id);
+    deps.trashItems.value = await api.listTrash();
+    await deps.closeTab(`entity:${entityId}`);
+    deps.showToast("设定已移入回收站");
+    deps.notifyMutation();
+  }
+
+  async function saveNote(input: SaveNoteInput): Promise<NoteItem> {
+    const wasNew = !input.id;
+    const saved = await api.saveNote({
+      ...input,
+      scope: "book",
+      bookId: input.bookId ?? deps.currentBook.value?.id ?? null,
+    });
+    if (deps.currentBook.value) {
+      deps.bookNotes.value = await api.listNotes("book", deps.currentBook.value.id);
+    }
+    if (wasNew) {
+      deps.replaceTabKey("note:new", {
+        key: `note:${saved.id}`,
+        kind: "note",
+        id: saved.id,
+        title: saved.title || "无标题笔记",
+      });
+    } else {
+      deps.updateTabTitle(`note:${saved.id}`, saved.title || "无标题笔记");
+    }
+    deps.notifyMutation();
+    return saved;
+  }
+
+  async function deleteNote(noteId: string) {
+    if (!deps.currentBook.value) return;
+    await api.deleteNote("book", deps.currentBook.value.id, noteId);
+    deps.bookNotes.value = await api.listNotes("book", deps.currentBook.value.id);
+    deps.trashItems.value = await api.listTrash();
+    await deps.closeTab(`note:${noteId}`);
+    deps.showToast("笔记已移入回收站");
+    deps.notifyMutation();
+  }
+
+  async function createManualSnapshot() {
+    if (!deps.currentBook.value || !deps.currentChapterId.value) return;
+    await deps.flushPendingSaves();
+    await api.createManualSnapshot(deps.currentBook.value.id, deps.currentChapterId.value);
+    deps.snapshots.value = await api.listSnapshots(
+      deps.currentBook.value.id,
+      deps.currentChapterId.value,
+    );
+    deps.showToast("已保存当前章节快照");
+  }
+
+  async function restoreSnapshot(snapshotId: string) {
+    if (!deps.currentBook.value || !deps.currentChapterId.value) return;
+    await deps.flushPendingSaves();
+    const content = await api.restoreSnapshot(
+      deps.currentBook.value.id,
+      deps.currentChapterId.value,
+      snapshotId,
+    );
+    deps.chapterContent.value = content;
+    await deps.refreshCurrentBookTree();
+    deps.snapshots.value = await api.listSnapshots(
+      deps.currentBook.value.id,
+      deps.currentChapterId.value,
+    );
+    deps.showToast("已恢复至选定历史快照（原稿已自动留档备份）");
+    deps.notifyMutation();
+  }
+
+  async function refreshTrash() {
+    deps.trashItems.value = await api.listTrash();
+  }
+
+  async function restoreTrashItem(trashId: string) {
+    const item = await api.restoreTrashItem(trashId);
+    deps.workspace.value = await api.getWorkspace();
+    deps.trashItems.value = await api.listTrash();
+    await deps.refreshBookCovers();
+    if (deps.currentBook.value) {
+      await deps.refreshCurrentBookTree();
+      deps.entities.value = await api.listEntities(deps.currentBook.value.id);
+      deps.bookNotes.value = await api.listNotes("book", deps.currentBook.value.id);
+    }
+    deps.showToast(`已从回收站还原「${item.title}」`);
+    deps.notifyMutation();
+  }
+
+  async function purgeTrashItem(trashId: string) {
+    await api.purgeTrashItem(trashId);
+    deps.trashItems.value = await api.listTrash();
+  }
+
+  async function emptyTrash() {
+    await api.emptyTrash();
+    deps.trashItems.value = [];
+    deps.showToast("已清空回收站");
+  }
+
+  return {
+    entityMatcher,
+    entityById,
+    mentionedEntitiesInCurrentChapter,
+    saveEntity,
+    deleteEntity,
+    saveNote,
+    deleteNote,
+    createManualSnapshot,
+    restoreSnapshot,
+    refreshTrash,
+    restoreTrashItem,
+    purgeTrashItem,
+    emptyTrash,
+  };
+}

@@ -1,0 +1,644 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Minimize2, X } from "@lucide/vue";
+import AppConfirmDialog from "@/components/common/AppConfirmDialog.vue";
+import AppContextMenu from "@/components/common/AppContextMenu.vue";
+import ConflictMergeModal from "@/components/ConflictMergeModal.vue";
+import EntityPopover from "@/components/EntityPopover.vue";
+import GlobalSearchModal from "@/components/GlobalSearchModal.vue";
+import SnapshotModal from "@/components/SnapshotModal.vue";
+import SyncSettingsModal from "@/components/SyncSettingsModal.vue";
+import TransferModal from "@/components/TransferModal.vue";
+import TrashModal from "@/components/TrashModal.vue";
+import DesktopStatusBar from "@/components/shell/DesktopStatusBar.vue";
+import DesktopTopBar from "@/components/shell/DesktopTopBar.vue";
+import { getAppInfo, isTauriRuntime, type AppInfo } from "@/api/tauri";
+import { useAppBackNavigation } from "@/composables/useAppBackNavigation";
+import type { EntityHoverPayload } from "@/editor/entityHighlight";
+import { useContextMenuStore } from "@/stores/contextMenu";
+import { useDialogStore } from "@/stores/dialog";
+import { useSyncStore } from "@/stores/sync";
+import { useUiStore } from "@/stores/ui";
+import { useWorkspaceStore } from "@/stores/workspace";
+import type { EntityCard, WorkspaceSearchMatch } from "@/types/models";
+import { buildEditableContextMenu } from "@/utils/editorContextMenu";
+import BookWorkspaceView from "@/views/BookWorkspaceView.vue";
+import LobbyView from "@/views/LobbyView.vue";
+
+const ui = useUiStore();
+const ws = useWorkspaceStore();
+const sync = useSyncStore();
+const dialog = useDialogStore();
+const ctxMenu = useContextMenuStore();
+
+const appInfo = ref<AppInfo | null>(null);
+const bookWorkspaceRef = ref<InstanceType<typeof BookWorkspaceView> | null>(null);
+
+const surfaceTransitionName = computed(() => {
+  if (!ui.isMobileViewport) return "";
+  if (ui.navDirection === "forward") return "pk-page-forward";
+  if (ui.navDirection === "back") return "pk-page-back";
+  return "";
+});
+
+// Modals
+const showGlobalSearch = ref(false);
+const showSnapshotModal = ref(false);
+const showTrashModal = ref(false);
+const showTransferModal = ref(false);
+const showSyncModal = ref(false);
+const showConflictModal = ref(false);
+const focusedConflictChapterId = ref<string | null>(null);
+
+let unregisterMutation: (() => void) | null = null;
+let unlistenCloseRequested: (() => void) | null = null;
+let isClosingWindow = false;
+
+// Desktop entity hover card state
+const hoveredEntity = ref<EntityHoverPayload | null>(null);
+let popoverHideTimer: number | null = null;
+
+const hoveredEntityCard = computed<EntityCard | null>(() => {
+  if (!hoveredEntity.value) return null;
+  return ws.entityById.get(hoveredEntity.value.entityId) ?? null;
+});
+
+function handleEntityHover(payload: EntityHoverPayload | null) {
+  if (popoverHideTimer !== null) {
+    window.clearTimeout(popoverHideTimer);
+    popoverHideTimer = null;
+  }
+  if (payload) {
+    hoveredEntity.value = payload;
+  } else {
+    popoverHideTimer = window.setTimeout(() => {
+      hoveredEntity.value = null;
+    }, 180);
+  }
+}
+
+function keepPopoverOpen() {
+  if (popoverHideTimer !== null) {
+    window.clearTimeout(popoverHideTimer);
+    popoverHideTimer = null;
+  }
+}
+
+function schedulePopoverClose() {
+  popoverHideTimer = window.setTimeout(() => {
+    hoveredEntity.value = null;
+  }, 160);
+}
+
+function openEntityFromPopover(entityId: string) {
+  hoveredEntity.value = null;
+  void ws.openEntityTab(entityId);
+}
+
+function openConflictMerger(chapterId: string | null = null) {
+  focusedConflictChapterId.value = chapterId;
+  showConflictModal.value = true;
+}
+
+async function handleStatusSyncClick() {
+  if (sync.uiState === "conflict") {
+    openConflictMerger(null);
+    return;
+  }
+  if (!sync.isConfigured) {
+    showSyncModal.value = true;
+    return;
+  }
+  if (sync.syncing || sync.manualCooldownActive) return;
+  try {
+    const report = await sync.triggerSync(true);
+    if (report) ws.showToast(report.message);
+  } catch (err) {
+    ws.errorMessage = String(err);
+  }
+}
+
+async function handleGlobalSearchNavigate(match: WorkspaceSearchMatch) {
+  showGlobalSearch.value = false;
+  await ws.openBookInTab(match.bookId);
+
+  const resolveOutlineTarget = () => {
+    if (match.targetId.startsWith("book:")) {
+      const oid = match.targetId.slice(5);
+      const bo = ws.currentBook?.bookOutlines.find((o) => o.id === oid);
+      return {
+        scope: { book: { outlineId: oid } },
+        scopeKey: `book:${oid}`,
+        title: bo?.title ? `总纲 · ${bo.title}` : "总纲",
+      };
+    }
+    if (match.targetId.startsWith("vol:")) {
+      const vid = match.targetId.slice(4);
+      const vol = ws.currentBook?.volumes.find((v) => v.id === vid);
+      return {
+        scope: { volume: { volumeId: vid } },
+        scopeKey: `vol:${vid}`,
+        title: `卷纲 · ${vol?.title ?? "分卷"}`,
+      };
+    }
+    if (match.targetId.startsWith("chap:")) {
+      const cid = match.targetId.slice(5);
+      const ch = ws.currentBook?.chapters.find((c) => c.id === cid);
+      return {
+        scope: { chapter: { chapterId: cid } },
+        scopeKey: `chap:${cid}`,
+        title: `章纲 · ${ch?.title ?? "章节"}`,
+      };
+    }
+    return null;
+  };
+
+  if (ui.isMobileViewport) {
+    if (match.scope === "chapters") {
+      await ws.openMobileChapter(match.targetId);
+    } else if (match.scope === "entities") {
+      ui.openMobileDetailPage({ kind: "entity", id: match.targetId });
+    } else if (match.scope === "notes") {
+      ui.openMobileDetailPage({ kind: "note", id: match.targetId });
+    } else if (match.scope === "outlines") {
+      const target = resolveOutlineTarget();
+      if (target) ui.openMobileDetailPage({ kind: "outline", ...target });
+    }
+    return;
+  }
+
+  if (match.scope === "chapters") {
+    await ws.openChapterTab(match.targetId);
+  } else if (match.scope === "entities") {
+    await ws.openEntityTab(match.targetId);
+  } else if (match.scope === "notes") {
+    await ws.openNoteTab(match.targetId);
+  } else if (match.scope === "outlines") {
+    const target = resolveOutlineTarget();
+    if (target) await ws.openOutlineTab(target.scope, target.title);
+  }
+}
+
+const hasActiveBackLayer = computed(
+  () =>
+    Boolean(dialog.active) ||
+    Boolean(ctxMenu.menu) ||
+    showConflictModal.value ||
+    showSyncModal.value ||
+    showGlobalSearch.value ||
+    showSnapshotModal.value ||
+    showTrashModal.value ||
+    showTransferModal.value ||
+    Boolean(ui.mobileEntityPreview) ||
+    ui.mobileBottomSheetOpen ||
+    Boolean(ui.mobileLeftDetail) ||
+    ui.mobileLeftDrawerOpen ||
+    (ui.isMobileViewport && ui.surface === "book") ||
+    (ui.isMobileViewport && ui.surface === "lobby" && ui.lobbyTab !== "books"),
+);
+
+function handleAppBackNavigation(): boolean {
+  if (dialog.active) {
+    dialog.cancel();
+    return true;
+  }
+  if (ctxMenu.menu) {
+    ctxMenu.close();
+    return true;
+  }
+  if (showConflictModal.value) {
+    showConflictModal.value = false;
+    return true;
+  }
+  if (showSyncModal.value) {
+    showSyncModal.value = false;
+    return true;
+  }
+  if (showGlobalSearch.value) {
+    showGlobalSearch.value = false;
+    return true;
+  }
+  if (showSnapshotModal.value) {
+    showSnapshotModal.value = false;
+    return true;
+  }
+  if (showTrashModal.value) {
+    showTrashModal.value = false;
+    return true;
+  }
+  if (showTransferModal.value) {
+    showTransferModal.value = false;
+    return true;
+  }
+
+  if (ui.isMobileViewport) {
+    if (ui.surface === "book") {
+      if (bookWorkspaceRef.value?.handleMobileBackPress()) {
+        return true;
+      }
+      void ws.goToLobby();
+      return true;
+    }
+    if (ui.surface === "lobby" && ui.lobbyTab === "me" && ui.goBackMeSubpage()) {
+      return true;
+    }
+    if (ui.surface === "lobby" && ui.lobbyTab !== "books") {
+      ui.lobbyTab = "books";
+      return true;
+    }
+  }
+
+  return false;
+}
+
+useAppBackNavigation({
+  isMobileViewport: computed(() => ui.isMobileViewport),
+  hasActiveBackLayer,
+  handleBackNavigation: handleAppBackNavigation,
+});
+
+async function handleTopbarDblClick(event: MouseEvent) {
+  if (!isTauriRuntime()) return;
+  if (appInfo.value?.platform === "android" || appInfo.value?.platform === "ios") return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest("button, input, select")) return;
+  try {
+    await getCurrentWindow().toggleMaximize();
+  } catch {
+    // Ignore when unavailable
+  }
+}
+
+async function handleVisibilityChange() {
+  // Desktop handles exit sync via window close interception; only mobile uses background hook.
+  const isMobilePlatform =
+    appInfo.value?.platform === "android" || appInfo.value?.platform === "ios";
+  if (!isMobilePlatform) return;
+  if (document.visibilityState === "hidden" && sync.isConfigured && sync.config?.autoSync) {
+    await ws.flushPendingSaves();
+    void sync.syncBeforeLeave(5000);
+  }
+}
+
+async function handleGlobalKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    await ws.flushPendingSaves();
+    ws.showToast("已保存当前内容");
+  } else if (
+    (event.ctrlKey || event.metaKey) &&
+    event.shiftKey &&
+    event.key.toLowerCase() === "f"
+  ) {
+    event.preventDefault();
+    showGlobalSearch.value = true;
+  } else if (event.key === "Escape") {
+    if (dialog.active) dialog.cancel();
+    else if (ctxMenu.menu) ctxMenu.close();
+    else if (showConflictModal.value) showConflictModal.value = false;
+    else if (showSyncModal.value) showSyncModal.value = false;
+    else if (showGlobalSearch.value) showGlobalSearch.value = false;
+    else if (showSnapshotModal.value) showSnapshotModal.value = false;
+    else if (showTrashModal.value) showTrashModal.value = false;
+    else if (showTransferModal.value) showTransferModal.value = false;
+    else if (ui.focusMode) ui.toggleFocusMode();
+  }
+}
+
+function handleRootContextMenu(event: MouseEvent) {
+  event.preventDefault();
+  const editItems = buildEditableContextMenu(event);
+  if (editItems) {
+    ctxMenu.open(event, editItems);
+  } else {
+    ctxMenu.close();
+  }
+}
+
+onMounted(async () => {
+  window.addEventListener("keydown", handleGlobalKeydown);
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  try {
+    appInfo.value = await getAppInfo();
+  } catch {
+    appInfo.value = null;
+  }
+  await ws.init();
+  sync.setAfterRemoteChangeCallback(async () => {
+    await ws.reloadAfterSync();
+  });
+  unregisterMutation = ws.registerMutationListener((kind) => {
+    sync.notifyLocalChange(kind);
+  });
+  await sync.init();
+
+  if (
+    isTauriRuntime() &&
+    appInfo.value?.platform !== "android" &&
+    appInfo.value?.platform !== "ios"
+  ) {
+    try {
+      const win = getCurrentWindow();
+      unlistenCloseRequested = await win.onCloseRequested(async (event) => {
+        if (isClosingWindow) return;
+        event.preventDefault();
+        isClosingWindow = true;
+        try {
+          await ws.flushPendingSaves();
+          if (sync.isConfigured && sync.config?.autoSync && sync.dirtySinceLastSync) {
+            ws.showToast("正在退出前同步最新稿件…");
+            await sync.syncBeforeLeave(5000);
+          }
+        } finally {
+          await win.destroy();
+        }
+      });
+    } catch {
+      // Ignore if window close listener is unavailable
+    }
+  }
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleGlobalKeydown);
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
+  unregisterMutation?.();
+  unlistenCloseRequested?.();
+  sync.clearScheduledSync();
+  ws.stopActivityTimer();
+  void ws.flushPendingSaves();
+});
+</script>
+
+<template>
+  <div
+    class="app-shell"
+    :class="{ 'is-focus': ui.focusMode, 'is-mobile': ui.isMobileViewport }"
+    @contextmenu="handleRootContextMenu"
+  >
+    <!-- Global Frameless Desktop Top Bar -->
+    <DesktopTopBar
+      v-if="!ui.focusMode && !ui.isMobileViewport"
+      :platform="appInfo?.platform"
+      @open-global-search="showGlobalSearch = true"
+      @dblclick-topbar="handleTopbarDblClick"
+    />
+
+    <!-- Focus Mode Subtle Drag Strip & Exit Pill -->
+    <template v-if="ui.focusMode && !ui.isMobileViewport">
+      <div class="focus-drag-strip" data-tauri-drag-region @dblclick="handleTopbarDblClick" />
+      <button class="focus-exit-btn" title="退出专注模式 (Esc)" @click="ui.toggleFocusMode()">
+        <Minimize2 :size="14" />
+        <span>退出专注</span>
+      </button>
+    </template>
+
+    <!-- Main View Surface: View 1 (Lobby) vs View 2 (Book Writing Workspace) -->
+    <div class="surface-body">
+      <Transition :name="surfaceTransitionName">
+        <LobbyView
+          v-if="ui.surface === 'lobby'"
+          key="lobby"
+          :app-info="appInfo"
+          @open-sync-modal="showSyncModal = true"
+          @open-conflicts="openConflictMerger(null)"
+          @open-trash="showTrashModal = true"
+          @open-global-search="showGlobalSearch = true"
+          @trigger-sync="handleStatusSyncClick"
+        />
+        <BookWorkspaceView
+          v-else
+          ref="bookWorkspaceRef"
+          key="book"
+          @open-snapshots="showSnapshotModal = true"
+          @open-transfer="showTransferModal = true"
+          @open-trash="showTrashModal = true"
+          @open-conflict="openConflictMerger"
+          @trigger-sync="handleStatusSyncClick"
+          @entity-hover="handleEntityHover"
+        />
+      </Transition>
+    </div>
+
+    <!-- Minimalist Global Bottom Status Bar (Desktop only) -->
+    <DesktopStatusBar
+      v-if="!ui.focusMode && !ui.isMobileViewport"
+      @click-sync="handleStatusSyncClick"
+      @open-sync-settings="showSyncModal = true"
+    />
+
+    <!-- Desktop Entity Hover Card -->
+    <EntityPopover
+      v-if="
+        !ui.isMobileViewport &&
+        hoveredEntity &&
+        hoveredEntityCard &&
+        !ui.pureMode &&
+        ui.surface === 'book'
+      "
+      :card="hoveredEntityCard"
+      :matched-term="hoveredEntity.term"
+      :rect="hoveredEntity.rect"
+      @mouseenter="keepPopoverOpen"
+      @mouseleave="schedulePopoverClose"
+      @edit="openEntityFromPopover"
+    />
+
+    <!-- Modals -->
+    <Transition name="pk-modal">
+      <GlobalSearchModal
+        v-if="showGlobalSearch"
+        @close="showGlobalSearch = false"
+        @navigate="handleGlobalSearchNavigate"
+      />
+    </Transition>
+    <Transition name="pk-modal">
+      <SnapshotModal v-if="showSnapshotModal" @close="showSnapshotModal = false" />
+    </Transition>
+    <Transition name="pk-modal">
+      <TrashModal v-if="showTrashModal" @close="showTrashModal = false" />
+    </Transition>
+    <Transition name="pk-modal">
+      <TransferModal v-if="showTransferModal" @close="showTransferModal = false" />
+    </Transition>
+    <Transition name="pk-modal">
+      <SyncSettingsModal
+        v-if="showSyncModal"
+        @close="showSyncModal = false"
+        @open-conflicts="openConflictMerger(null)"
+      />
+    </Transition>
+    <Transition name="pk-modal">
+      <ConflictMergeModal
+        v-if="showConflictModal"
+        :focus-chapter-id="focusedConflictChapterId"
+        @close="showConflictModal = false"
+      />
+    </Transition>
+
+    <!-- Global Confirm Dialog & Context Menu -->
+    <AppConfirmDialog />
+    <AppContextMenu />
+
+    <!-- Error & Toast Notifications -->
+    <Transition name="pk-pop-up">
+      <div v-if="ws.errorMessage" class="error-banner" role="alert">
+        <span>{{ ws.errorMessage }}</span>
+        <button class="error-close-btn" title="关闭提示" @click="ws.errorMessage = null">
+          <X :size="14" />
+        </button>
+      </div>
+    </Transition>
+    <Transition name="pk-pop-up">
+      <div v-if="ws.toastMessage" class="toast-banner">
+        <span>{{ ws.toastMessage }}</span>
+        <button
+          v-if="ws.toastAction"
+          class="toast-action-btn"
+          @click="ws.triggerToastAction()"
+        >
+          {{ ws.toastAction.label }}
+        </button>
+      </div>
+    </Transition>
+  </div>
+</template>
+
+<style scoped>
+.app-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.app-shell.is-mobile {
+  padding-bottom: 0;
+}
+
+/* Focus Mode */
+.focus-drag-strip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 18px;
+  z-index: 40;
+}
+
+.focus-exit-btn {
+  position: fixed;
+  top: 14px;
+  right: 18px;
+  z-index: 50;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-popover);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.focus-exit-btn:hover {
+  color: var(--text-primary);
+}
+
+/* Surface Body */
+.surface-body {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* Notifications */
+.error-banner {
+  position: fixed;
+  bottom: 42px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 120;
+  max-width: min(620px, calc(100vw - 32px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  background: var(--status-danger);
+  color: #ffffff;
+  font-size: 12.5px;
+  box-shadow: var(--shadow-popover);
+}
+
+.error-close-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.error-close-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.toast-banner {
+  position: fixed;
+  bottom: 42px;
+  right: 18px;
+  z-index: 110;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  background: var(--text-primary);
+  color: var(--bg-canvas);
+  font-size: 12.5px;
+  box-shadow: var(--shadow-popover);
+}
+
+.toast-action-btn {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.toast-action-btn:hover {
+  opacity: 0.9;
+}
+
+@media (max-width: 767px) {
+  .toast-banner {
+    right: auto;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(62px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 28px);
+  }
+
+  .error-banner {
+    bottom: calc(62px + env(safe-area-inset-bottom));
+  }
+}
+</style>

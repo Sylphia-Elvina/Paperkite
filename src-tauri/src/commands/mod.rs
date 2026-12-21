@@ -1,0 +1,669 @@
+use tauri::State;
+
+use crate::error::PaperkiteResult;
+use crate::models::book::{BookMeta, BookOutlineMeta, ChapterMeta, OutlineScope, VolumeMeta};
+use crate::models::entity::EntityCard;
+use crate::models::note::{NoteItem, NoteScope};
+use crate::models::stats::{DailyStatsLog, WorkspaceStatsOverview};
+use crate::models::workspace::{AuthorProfileView, BookStatus, BookSummary, WorkspaceIndex};
+use crate::models::{AppInfo, Extensions, SCHEMA_VERSION};
+use crate::search::{self, ReplaceReport, SearchMatch, SearchScope, WorkspaceSearchMatch};
+use crate::storage::catalog::{
+    ChapterContent, ChapterOrderItem, SaveChapterResult, VolumeOrderItem,
+};
+use crate::storage::entity::{EntityAppearance, SaveEntityInput};
+use crate::storage::note::SaveNoteInput;
+use crate::storage::outline::OutlineDocument;
+use crate::storage::snapshot::{SnapshotMeta, SnapshotRecord};
+use crate::storage::trash::TrashItem;
+use crate::storage::WorkspaceStore;
+use crate::sync::config::{SaveSyncConfigInput, SyncConfigView, TestSyncConnectionInput};
+use crate::sync::conflict::ConflictItem;
+use crate::sync::engine::SyncReport;
+use crate::sync::{SyncConnectionTestResult, SyncManager, SyncStatusSnapshot};
+use crate::transfer::{
+    self, ExportFormat, ExportOptions, ExportOutput, ExportScope, ImportChapterPreview, Importer,
+    TextImporter,
+};
+
+#[tauri::command]
+pub fn get_app_info(store: State<'_, WorkspaceStore>) -> AppInfo {
+    AppInfo {
+        name: "Paperkite".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS.to_string(),
+        schema_version: SCHEMA_VERSION,
+        rust_backend_ready: true,
+        workspace_path: store.root().display().to_string(),
+    }
+}
+
+#[tauri::command]
+pub fn get_workspace(store: State<'_, WorkspaceStore>) -> PaperkiteResult<WorkspaceIndex> {
+    store.get_workspace()
+}
+
+#[tauri::command]
+pub fn create_book(
+    store: State<'_, WorkspaceStore>,
+    title: String,
+    author: Option<String>,
+    summary: Option<String>,
+) -> PaperkiteResult<BookMeta> {
+    store.create_book(title, author.unwrap_or_default(), summary.unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn update_book(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    title: Option<String>,
+    author: Option<String>,
+    summary: Option<String>,
+    status: Option<BookStatus>,
+    entity_tag_order: Option<Vec<String>>,
+    note_tag_order: Option<Vec<String>>,
+    extensions: Option<Extensions>,
+) -> PaperkiteResult<BookMeta> {
+    store.update_book(
+        &book_id,
+        title,
+        author,
+        summary,
+        status,
+        entity_tag_order,
+        note_tag_order,
+        extensions,
+    )
+}
+
+#[tauri::command]
+pub fn delete_book(store: State<'_, WorkspaceStore>, book_id: String) -> PaperkiteResult<TrashItem> {
+    store.move_book_to_trash(&book_id)
+}
+
+#[tauri::command]
+pub fn get_book_tree(store: State<'_, WorkspaceStore>, book_id: String) -> PaperkiteResult<BookMeta> {
+    store.get_book_tree(&book_id)
+}
+
+#[tauri::command]
+pub fn create_volume(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    title: String,
+) -> PaperkiteResult<VolumeMeta> {
+    store.create_volume(&book_id, title)
+}
+
+#[tauri::command]
+pub fn update_volume(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    volume_id: String,
+    title: Option<String>,
+    collapsed: Option<bool>,
+) -> PaperkiteResult<VolumeMeta> {
+    store.update_volume(&book_id, &volume_id, title, collapsed)
+}
+
+#[tauri::command]
+pub fn delete_volume(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    volume_id: String,
+    delete_chapters: bool,
+) -> PaperkiteResult<BookMeta> {
+    store.delete_volume(&book_id, &volume_id, delete_chapters)
+}
+
+#[tauri::command]
+pub fn create_chapter(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    volume_id: Option<String>,
+    title: String,
+    initial_content: Option<String>,
+) -> PaperkiteResult<ChapterMeta> {
+    store.create_chapter(&book_id, volume_id, title, initial_content)
+}
+
+#[tauri::command]
+pub fn update_chapter_meta(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: String,
+    title: Option<String>,
+    volume_id: Option<Option<String>>,
+) -> PaperkiteResult<ChapterMeta> {
+    store.update_chapter_meta(&book_id, &chapter_id, title, volume_id)
+}
+
+#[tauri::command]
+pub fn reorder_catalog(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    volumes: Vec<VolumeOrderItem>,
+    chapters: Vec<ChapterOrderItem>,
+) -> PaperkiteResult<BookMeta> {
+    store.reorder_catalog(&book_id, volumes, chapters)
+}
+
+#[tauri::command]
+pub fn delete_chapter(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: String,
+) -> PaperkiteResult<TrashItem> {
+    store.move_chapter_to_trash(&book_id, &chapter_id)
+}
+
+#[tauri::command]
+pub fn read_chapter(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: String,
+) -> PaperkiteResult<ChapterContent> {
+    store.read_chapter(&book_id, &chapter_id)
+}
+
+#[tauri::command]
+pub fn save_chapter(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: String,
+    content: String,
+    active_seconds_delta: Option<u64>,
+) -> PaperkiteResult<SaveChapterResult> {
+    store.save_chapter_with_duration(
+        &book_id,
+        &chapter_id,
+        content,
+        active_seconds_delta.unwrap_or(0),
+    )
+}
+
+#[tauri::command]
+pub fn get_daily_stats(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+) -> PaperkiteResult<DailyStatsLog> {
+    store.get_daily_stats(&book_id)
+}
+
+#[tauri::command]
+pub fn read_outline(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    scope: OutlineScope,
+) -> PaperkiteResult<OutlineDocument> {
+    store.read_outline(&book_id, scope)
+}
+
+#[tauri::command]
+pub fn save_outline(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    scope: OutlineScope,
+    content: String,
+) -> PaperkiteResult<OutlineDocument> {
+    store.save_outline(&book_id, scope, content)
+}
+
+#[tauri::command]
+pub fn create_book_outline(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    title: String,
+) -> PaperkiteResult<BookOutlineMeta> {
+    store.create_book_outline(&book_id, title)
+}
+
+#[tauri::command]
+pub fn update_book_outline(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    outline_id: String,
+    title: String,
+) -> PaperkiteResult<BookOutlineMeta> {
+    store.update_book_outline(&book_id, &outline_id, title)
+}
+
+#[tauri::command]
+pub fn delete_book_outline(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    outline_id: String,
+) -> PaperkiteResult<BookMeta> {
+    store.delete_book_outline(&book_id, &outline_id)
+}
+
+#[tauri::command]
+pub fn list_entities(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+) -> PaperkiteResult<Vec<EntityCard>> {
+    store.list_entities(&book_id)
+}
+
+#[tauri::command]
+pub fn save_entity(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    input: SaveEntityInput,
+) -> PaperkiteResult<EntityCard> {
+    store.save_entity(&book_id, input)
+}
+
+#[tauri::command]
+pub fn delete_entity(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    entity_id: String,
+) -> PaperkiteResult<TrashItem> {
+    store.move_entity_to_trash(&book_id, &entity_id)
+}
+
+#[tauri::command]
+pub fn find_entity_appearances(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    entity_id: String,
+) -> PaperkiteResult<Vec<EntityAppearance>> {
+    store.find_entity_appearances(&book_id, &entity_id)
+}
+
+#[tauri::command]
+pub fn list_notes(
+    store: State<'_, WorkspaceStore>,
+    scope: NoteScope,
+    book_id: Option<String>,
+) -> PaperkiteResult<Vec<NoteItem>> {
+    store.list_notes(scope, book_id.as_deref())
+}
+
+#[tauri::command]
+pub fn save_note(store: State<'_, WorkspaceStore>, input: SaveNoteInput) -> PaperkiteResult<NoteItem> {
+    store.save_note(input)
+}
+
+#[tauri::command]
+pub fn delete_note(
+    store: State<'_, WorkspaceStore>,
+    scope: NoteScope,
+    book_id: Option<String>,
+    note_id: String,
+) -> PaperkiteResult<TrashItem> {
+    store.move_note_to_trash(&scope, book_id.as_deref(), &note_id)
+}
+
+#[tauri::command]
+pub fn list_snapshots(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: String,
+) -> PaperkiteResult<Vec<SnapshotMeta>> {
+    store.list_snapshots(&book_id, &chapter_id)
+}
+
+#[tauri::command]
+pub fn read_snapshot(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: String,
+    snapshot_id: String,
+) -> PaperkiteResult<SnapshotRecord> {
+    store.read_snapshot(&book_id, &chapter_id, &snapshot_id)
+}
+
+#[tauri::command]
+pub fn create_manual_snapshot(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: String,
+) -> PaperkiteResult<bool> {
+    let doc = store.read_chapter(&book_id, &chapter_id)?;
+    store.maybe_create_snapshot(&book_id, &chapter_id, &doc.content, true, "manual")
+}
+
+#[tauri::command]
+pub fn restore_snapshot(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: String,
+    snapshot_id: String,
+) -> PaperkiteResult<String> {
+    store.restore_snapshot(&book_id, &chapter_id, &snapshot_id)
+}
+
+#[tauri::command]
+pub fn list_trash(store: State<'_, WorkspaceStore>) -> PaperkiteResult<Vec<TrashItem>> {
+    store.list_trash()
+}
+
+#[tauri::command]
+pub fn restore_trash_item(
+    store: State<'_, WorkspaceStore>,
+    trash_id: String,
+) -> PaperkiteResult<TrashItem> {
+    store.restore_trash_item(&trash_id)
+}
+
+#[tauri::command]
+pub fn purge_trash_item(store: State<'_, WorkspaceStore>, trash_id: String) -> PaperkiteResult<()> {
+    store.purge_trash_item(&trash_id)
+}
+
+#[tauri::command]
+pub fn empty_trash(store: State<'_, WorkspaceStore>) -> PaperkiteResult<()> {
+    store.empty_trash()
+}
+
+#[tauri::command]
+pub fn search_book(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    query: String,
+    scope: SearchScope,
+    case_sensitive: bool,
+) -> PaperkiteResult<Vec<SearchMatch>> {
+    search::search_book(&store, &book_id, &query, scope, case_sensitive)
+}
+
+#[tauri::command]
+pub fn replace_in_book(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    query: String,
+    replacement: String,
+    scope: SearchScope,
+    case_sensitive: bool,
+    target_ids: Option<Vec<String>>,
+) -> PaperkiteResult<ReplaceReport> {
+    search::replace_in_book(
+        &store,
+        &book_id,
+        &query,
+        &replacement,
+        scope,
+        case_sensitive,
+        target_ids,
+    )
+}
+
+#[tauri::command]
+pub fn preview_import_txt(
+    raw_text: String,
+    pattern: Option<String>,
+) -> PaperkiteResult<Vec<ImportChapterPreview>> {
+    TextImporter.preview_split(&raw_text, pattern.as_deref())
+}
+
+#[tauri::command]
+pub fn execute_import_txt(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    volume_id: Option<String>,
+    raw_text: String,
+    pattern: Option<String>,
+    fallback_title: Option<String>,
+) -> PaperkiteResult<Vec<ChapterMeta>> {
+    transfer::execute_import_txt(
+        &store,
+        &book_id,
+        volume_id,
+        &raw_text,
+        pattern.as_deref(),
+        fallback_title,
+    )
+}
+
+#[tauri::command]
+pub fn export_book(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    scope: ExportScope,
+    format: ExportFormat,
+    options: Option<ExportOptions>,
+) -> PaperkiteResult<ExportOutput> {
+    transfer::export_with_format(
+        &store,
+        &book_id,
+        &scope,
+        format,
+        &options.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub fn get_sync_config(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+) -> PaperkiteResult<SyncConfigView> {
+    sync.get_config(&store)
+}
+
+#[tauri::command]
+pub fn save_sync_config(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    input: SaveSyncConfigInput,
+) -> PaperkiteResult<SyncConfigView> {
+    sync.save_config(&store, input)
+}
+
+#[tauri::command]
+pub async fn test_sync_connection(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    input: Option<TestSyncConnectionInput>,
+) -> PaperkiteResult<SyncConnectionTestResult> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || sync_arc.test_connection(&store_owned, input))
+        .await
+        .map_err(|e| crate::error::PaperkiteError::Sync(format!("同步连接测试任务异常: {e}")))?
+}
+
+#[tauri::command]
+pub async fn trigger_sync(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    force: Option<bool>,
+) -> PaperkiteResult<SyncReport> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let is_force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || sync_arc.trigger_sync(&store_owned, is_force))
+        .await
+        .map_err(|e| crate::error::PaperkiteError::Sync(format!("同步任务执行异常: {e}")))?
+}
+
+#[tauri::command]
+pub fn get_sync_status(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+) -> PaperkiteResult<SyncStatusSnapshot> {
+    sync.get_status(&store)
+}
+
+#[tauri::command]
+pub fn list_conflicts(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    book_id: Option<String>,
+) -> PaperkiteResult<Vec<ConflictItem>> {
+    sync.list_conflicts(&store, book_id.as_deref())
+}
+
+#[tauri::command]
+pub fn resolve_conflict(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    conflict_id: String,
+    resolved_content: String,
+) -> PaperkiteResult<()> {
+    sync.resolve_conflict(&store, &conflict_id, resolved_content)
+}
+
+#[tauri::command]
+pub fn get_author_profile(store: State<'_, WorkspaceStore>) -> PaperkiteResult<AuthorProfileView> {
+    store.get_author_profile()
+}
+
+#[tauri::command]
+pub fn save_author_profile(
+    store: State<'_, WorkspaceStore>,
+    nickname: String,
+    bio: String,
+    avatar_data_url: Option<String>,
+    clear_avatar: Option<bool>,
+) -> PaperkiteResult<AuthorProfileView> {
+    store.save_author_profile(nickname, bio, avatar_data_url, clear_avatar.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn set_book_cover(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    cover_data_url: Option<String>,
+    clear_cover: Option<bool>,
+) -> PaperkiteResult<BookSummary> {
+    store.set_book_cover(&book_id, cover_data_url, clear_cover.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn read_asset_data_url(
+    store: State<'_, WorkspaceStore>,
+    rel_path: String,
+) -> PaperkiteResult<Option<String>> {
+    store.read_asset_data_url(&rel_path)
+}
+
+#[tauri::command]
+pub fn reorder_books(
+    store: State<'_, WorkspaceStore>,
+    book_ids: Vec<String>,
+) -> PaperkiteResult<WorkspaceIndex> {
+    store.reorder_books(book_ids)
+}
+
+#[tauri::command]
+pub fn search_workspace(
+    store: State<'_, WorkspaceStore>,
+    query: String,
+    scope: SearchScope,
+    case_sensitive: bool,
+) -> PaperkiteResult<Vec<WorkspaceSearchMatch>> {
+    search::search_workspace(&store, &query, scope, case_sensitive)
+}
+
+#[tauri::command]
+pub fn get_workspace_stats(
+    store: State<'_, WorkspaceStore>,
+) -> PaperkiteResult<WorkspaceStatsOverview> {
+    store.get_workspace_stats()
+}
+
+#[tauri::command]
+pub fn open_workspace_folder(store: State<'_, WorkspaceStore>) -> PaperkiteResult<()> {
+    let root = store.root();
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(root)
+            .spawn()?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(root).spawn()?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open").arg(root).spawn()?;
+        return Ok(());
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = root;
+        return Err(crate::error::PaperkiteError::InvalidInput(
+            "移动端暂不支持直接打开系统文件目录，请使用导出功能或 WebDAV 云同步管理稿件".into(),
+        ));
+    }
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_export_file(
+    store: State<'_, WorkspaceStore>,
+    filename: String,
+    content: String,
+) -> PaperkiteResult<String> {
+    let sanitized: String = filename
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    let final_name = if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        "paperkite-export.txt".to_string()
+    } else {
+        sanitized
+    };
+
+    let base_dir = store.root().parent().unwrap_or(store.root());
+    let export_dir = base_dir.join("exports");
+    std::fs::create_dir_all(&export_dir)?;
+    let target = export_dir.join(&final_name);
+    crate::storage::atomic_write_bytes(&target, content.as_bytes())?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn check_app_update() -> PaperkiteResult<crate::update::UpdateCheckResult> {
+    tauri::async_runtime::spawn_blocking(crate::update::check_for_updates)
+        .await
+        .map_err(|e| crate::error::PaperkiteError::Network(format!("检查更新任务异常中断：{e}")))?
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> PaperkiteResult<()> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err(crate::error::PaperkiteError::InvalidInput(
+            "仅允许打开安全的 HTTPS 外部链接".into(),
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(trimmed)
+            .spawn()?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(trimmed).spawn()?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()?;
+        return Ok(());
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return Err(crate::error::PaperkiteError::InvalidInput(
+            "MOBILE_USE_WEBVIEW_OPEN".into(),
+        ));
+    }
+    #[allow(unreachable_code)]
+    Ok(())
+}

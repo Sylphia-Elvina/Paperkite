@@ -1,0 +1,374 @@
+pub mod catalog;
+pub mod entity;
+pub mod note;
+pub mod outline;
+pub mod snapshot;
+pub mod trash;
+pub mod workspace;
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use ulid::Ulid;
+
+use crate::error::{PaperkiteError, PaperkiteResult};
+use crate::models::book::OutlineScope;
+use crate::models::SCHEMA_VERSION;
+
+/// Root manager for all local-first Paperkite files.
+#[derive(Debug, Clone)]
+pub struct WorkspaceStore {
+    root: PathBuf,
+}
+
+impl WorkspaceStore {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn workspace_index_path(&self) -> PathBuf {
+        self.root.join("workspace.json")
+    }
+
+    pub fn profile_path(&self) -> PathBuf {
+        self.root.join("profile.json")
+    }
+
+    pub fn assets_dir(&self) -> PathBuf {
+        self.root.join("assets")
+    }
+
+    pub fn read_asset_data_url(&self, rel_path: &str) -> PaperkiteResult<Option<String>> {
+        let Some(mime) = allowed_image_mime_for_rel_path(rel_path) else {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "不允许读取该资源路径: {rel_path}"
+            )));
+        };
+        let mut full = self.root.clone();
+        for seg in rel_path.split('/') {
+            if seg.is_empty() || seg == "." || seg == ".." {
+                return Err(PaperkiteError::InvalidInput(format!(
+                    "非法资源路径片段: {rel_path}"
+                )));
+            }
+            full.push(seg);
+        }
+        if !full.exists() {
+            return Ok(None);
+        }
+        let bytes = fs::read(&full)?;
+        Ok(Some(format!("data:{mime};base64,{}", base64_encode(&bytes))))
+    }
+
+    pub fn global_notes_dir(&self) -> PathBuf {
+        self.root.join("global-notes")
+    }
+
+    pub fn books_dir(&self) -> PathBuf {
+        self.root.join("books")
+    }
+
+    pub fn book_dir(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
+        validate_id(book_id)?;
+        Ok(self.books_dir().join(book_id))
+    }
+
+    pub fn book_meta_path(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
+        Ok(self.book_dir(book_id)?.join("book.json"))
+    }
+
+    pub fn chapters_dir(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
+        Ok(self.book_dir(book_id)?.join("chapters"))
+    }
+
+    pub fn chapter_path(&self, book_id: &str, chapter_id: &str) -> PaperkiteResult<PathBuf> {
+        validate_id(chapter_id)?;
+        Ok(self.chapters_dir(book_id)?.join(format!("{chapter_id}.txt")))
+    }
+
+    pub fn outlines_dir(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
+        Ok(self.book_dir(book_id)?.join("outlines"))
+    }
+
+    pub fn outline_path(&self, book_id: &str, scope: &OutlineScope) -> PaperkiteResult<PathBuf> {
+        let dir = self.outlines_dir(book_id)?;
+        let file = match scope {
+            OutlineScope::Book { outline_id } => {
+                validate_id(outline_id)?;
+                format!("book_{outline_id}.md")
+            }
+            OutlineScope::Volume { volume_id } => {
+                validate_id(volume_id)?;
+                format!("vol_{volume_id}.md")
+            }
+            OutlineScope::Chapter { chapter_id } => {
+                validate_id(chapter_id)?;
+                format!("chap_{chapter_id}.md")
+            }
+        };
+        Ok(dir.join(file))
+    }
+
+    pub fn entities_dir(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
+        Ok(self.book_dir(book_id)?.join("entities"))
+    }
+
+    pub fn entity_path(&self, book_id: &str, entity_id: &str) -> PaperkiteResult<PathBuf> {
+        validate_id(entity_id)?;
+        Ok(self.entities_dir(book_id)?.join(format!("{entity_id}.json")))
+    }
+
+    pub fn book_notes_dir(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
+        Ok(self.book_dir(book_id)?.join("notes"))
+    }
+
+    pub fn book_note_path(&self, book_id: &str, note_id: &str) -> PaperkiteResult<PathBuf> {
+        validate_id(note_id)?;
+        Ok(self.book_notes_dir(book_id)?.join(format!("{note_id}.json")))
+    }
+
+    pub fn global_note_path(&self, note_id: &str) -> PaperkiteResult<PathBuf> {
+        validate_id(note_id)?;
+        Ok(self.global_notes_dir().join(format!("{note_id}.json")))
+    }
+
+    pub fn stats_path(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
+        Ok(self.book_dir(book_id)?.join("stats").join("daily-stats.json"))
+    }
+
+    pub fn trash_dir(&self) -> PathBuf {
+        self.root.join("trash")
+    }
+
+    pub fn snapshots_dir(&self, book_id: &str, chapter_id: &str) -> PaperkiteResult<PathBuf> {
+        validate_id(book_id)?;
+        validate_id(chapter_id)?;
+        Ok(self
+            .root
+            .join(".paperkite")
+            .join("snapshots")
+            .join(book_id)
+            .join(chapter_id))
+    }
+}
+
+pub fn validate_id(id: &str) -> PaperkiteResult<()> {
+    if id.is_empty()
+        || id.len() > 96
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(PaperkiteError::InvalidInput(format!("Invalid identifier: {id}")));
+    }
+    Ok(())
+}
+
+pub fn new_prefixed_id(prefix: &str) -> String {
+    format!("{prefix}_{}", Ulid::new().to_string().to_lowercase())
+}
+
+/// Counts visible non-whitespace characters for Chinese novel writing conventions.
+pub fn count_novel_words(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// Atomically writes bytes to `target` using temp file + sync_all + rename
+/// so sudden power loss or crashes cannot leave a half-written manuscript.
+pub fn atomic_write_bytes(target: &Path, data: &[u8]) -> PaperkiteResult<()> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("paperkite");
+    let tmp_name = format!(".{}.{}.tmp", file_name, Ulid::new());
+    let tmp_path = target.with_file_name(tmp_name);
+
+    let write_res = (|| -> PaperkiteResult<()> {
+        let mut file = File::create(&tmp_path)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, target)?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    write_res
+}
+
+pub fn atomic_write_json<T: Serialize>(target: &Path, value: &T) -> PaperkiteResult<()> {
+    let bytes = serde_json::to_vec_pretty(value)?;
+    atomic_write_bytes(target, &bytes)
+}
+
+pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> PaperkiteResult<T> {
+    if !path.exists() {
+        return Err(PaperkiteError::NotFound(path.display().to_string()));
+    }
+    let raw = fs::read_to_string(path)?;
+    let value: serde_json::Value = serde_json::from_str(&raw)?;
+    if let Some(ver) = value.get("schemaVersion").and_then(|v| v.as_u64()) {
+        if ver as u32 > SCHEMA_VERSION {
+            return Err(PaperkiteError::UnsupportedSchemaVersion {
+                found: ver as u32,
+                supported: SCHEMA_VERSION,
+            });
+        }
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
+pub fn allowed_image_mime_for_rel_path(rel_path: &str) -> Option<&'static str> {
+    if rel_path.contains('\\') || rel_path.starts_with('/') {
+        return None;
+    }
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    let is_valid_loc = (parts.len() == 2 && parts[0] == "assets" && parts[1].starts_with("avatar."))
+        || (parts.len() == 3
+            && parts[0] == "books"
+            && validate_id(parts[1]).is_ok()
+            && parts[2].starts_with("cover."));
+    if !is_valid_loc {
+        return None;
+    }
+    let ext = rel_path.rsplit('.').next()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+pub fn parse_image_data_url(data_url: &str) -> PaperkiteResult<(&'static str, Vec<u8>)> {
+    const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+    let trimmed = data_url.trim();
+    let (ext, b64) = if let Some(rest) = trimmed.strip_prefix("data:") {
+        let Some((header, body)) = rest.split_once(',') else {
+            return Err(PaperkiteError::InvalidInput("无效的图片 Data URL 格式".into()));
+        };
+        let mime = header.split(';').next().unwrap_or("").to_ascii_lowercase();
+        let ext = match mime.as_str() {
+            "image/png" => "png",
+            "image/jpeg" | "image/jpg" => "jpg",
+            "image/webp" => "webp",
+            _ => {
+                return Err(PaperkiteError::InvalidInput(
+                    "仅支持 PNG / JPG / WebP 格式图片".into(),
+                ))
+            }
+        };
+        (ext, body)
+    } else {
+        ("jpg", trimmed)
+    };
+    let bytes = base64_decode(b64)?;
+    if bytes.is_empty() {
+        return Err(PaperkiteError::InvalidInput("图片内容不能为空".into()));
+    }
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(PaperkiteError::InvalidInput("图片体积不能超过 2 MB".into()));
+    }
+    Ok((ext, bytes))
+}
+
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+pub fn base64_decode(input: &str) -> PaperkiteResult<Vec<u8>> {
+    let mut vals: Vec<u8> = Vec::with_capacity(input.len());
+    let mut pad = 0usize;
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' => vals.push(b - b'A'),
+            b'a'..=b'z' => vals.push(b - b'a' + 26),
+            b'0'..=b'9' => vals.push(b - b'0' + 52),
+            b'+' => vals.push(62),
+            b'/' => vals.push(63),
+            b'=' => {
+                vals.push(0);
+                pad += 1;
+            }
+            b' ' | b'\n' | b'\r' | b'\t' => {}
+            _ => return Err(PaperkiteError::InvalidInput("无效的 Base64 字符".into())),
+        }
+    }
+    if vals.len() % 4 != 0 {
+        return Err(PaperkiteError::InvalidInput("无效的 Base64 长度".into()));
+    }
+    let mut out = Vec::with_capacity((vals.len() / 4) * 3);
+    for chunk in vals.chunks(4) {
+        let n = ((chunk[0] as u32) << 18)
+            | ((chunk[1] as u32) << 12)
+            | ((chunk[2] as u32) << 6)
+            | (chunk[3] as u32);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+    }
+    for _ in 0..pad.min(2) {
+        out.pop();
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_creates_and_replaces_safely() {
+        let dir = std::env::temp_dir().join(format!("paperkite_test_{}", Ulid::new()));
+        let target = dir.join("chapters").join("ch_01.txt");
+
+        atomic_write_bytes(&target, "初稿内容".as_bytes()).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "初稿内容");
+
+        atomic_write_bytes(&target, "修订后正文内容".as_bytes()).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "修订后正文内容");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_path_traversal_ids() {
+        assert!(validate_id("../secret").is_err());
+        assert!(validate_id("bk/01").is_err());
+        assert!(validate_id("").is_err());
+        assert!(validate_id("bk_01abc-XYZ").is_ok());
+    }
+}

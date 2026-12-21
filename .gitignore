@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-ssr/
+src-tauri/target/
+src-tauri/plugins/*/target/
+src-tauri/plugins/*/android/build/
+
+# Android / Mobile generated project & signing secrets (never commit keys!)
+src-tauri/gen/android/
+*.jks
+*.keystore
+keystore.properties
+
+# Local environment & personal data
+.env
+.env.*
+*.local
+.paperkite/
+
+# Editor & OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

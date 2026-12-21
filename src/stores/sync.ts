@@ -1,0 +1,292 @@
+import { defineStore } from "pinia";
+import { computed, ref } from "vue";
+import { api, isTauriRuntime } from "@/api/tauri";
+import type {
+  ConflictItem,
+  SaveSyncConfigInput,
+  SyncConfigView,
+  SyncConnectionTestResult,
+  SyncReport,
+  SyncStatusSnapshot,
+  TestSyncConnectionInput,
+} from "@/types/models";
+
+export type SyncUiState =
+  | "unconfigured"
+  | "idle"
+  | "syncing"
+  | "synced"
+  | "offline"
+  | "backoff"
+  | "conflict"
+  | "error";
+
+export const useSyncStore = defineStore("sync", () => {
+  const config = ref<SyncConfigView | null>(null);
+  const status = ref<SyncStatusSnapshot | null>(null);
+  const conflicts = ref<ConflictItem[]>([]);
+  const syncing = ref(false);
+  const lastReport = ref<SyncReport | null>(null);
+  const lastError = ref<string | null>(null);
+  const lastSyncedAt = ref<string | null>(null);
+  const dirtySinceLastSync = ref(false);
+  const manualCooldownActive = ref(false);
+
+  let debounceTimer: number | null = null;
+  let manualCooldownTimer: number | null = null;
+  let lastAttemptMs = 0;
+  let afterRemoteChangeCb: (() => Promise<void>) | null = null;
+
+  const isConfigured = computed(
+    () => Boolean(config.value?.enabled && config.value?.endpoint && config.value?.username),
+  );
+
+  const conflictCount = computed(() => conflicts.value.length);
+
+  const uiState = computed<SyncUiState>(() => {
+    if (syncing.value) return "syncing";
+    if (!config.value?.enabled || !config.value?.endpoint || !config.value?.username) {
+      return "unconfigured";
+    }
+    if (conflicts.value.length > 0) return "conflict";
+    if (lastError.value) {
+      if (lastError.value.includes("限流") || lastError.value.includes("退避")) {
+        return "backoff";
+      }
+      if (
+        lastError.value.includes("网络") ||
+        lastError.value.includes("timeout") ||
+        lastError.value.includes("connect")
+      ) {
+        return "offline";
+      }
+      return "error";
+    }
+    if (status.value?.state === "backoff") return "backoff";
+    if (lastSyncedAt.value) return "synced";
+    return "idle";
+  });
+
+  function setAfterRemoteChangeCallback(cb: () => Promise<void>) {
+    afterRemoteChangeCb = cb;
+  }
+
+  async function init() {
+    if (!isTauriRuntime()) return;
+    try {
+      const [cfg, st, cf] = await Promise.all([
+        api.getSyncConfig(),
+        api.getSyncStatus(),
+        api.listConflicts(),
+      ]);
+      config.value = cfg;
+      status.value = st;
+      conflicts.value = cf;
+      lastSyncedAt.value = st.lastSyncedAt ?? cfg.lastSyncedAt;
+
+      if (cfg.enabled && cfg.autoSync && cfg.hasPassword) {
+        void triggerSync(false);
+      }
+    } catch (err) {
+      lastError.value = formatErr(err);
+    }
+  }
+
+  async function refreshStatusAndConflicts() {
+    if (!isTauriRuntime()) return;
+    try {
+      const [st, cf] = await Promise.all([api.getSyncStatus(), api.listConflicts()]);
+      status.value = st;
+      conflicts.value = cf;
+      lastSyncedAt.value = st.lastSyncedAt ?? lastSyncedAt.value;
+    } catch {
+      // Non-fatal background refresh
+    }
+  }
+
+  async function saveConfig(input: SaveSyncConfigInput): Promise<SyncConfigView> {
+    const saved = await api.saveSyncConfig(input);
+    config.value = saved;
+    lastError.value = null;
+    await refreshStatusAndConflicts();
+    return saved;
+  }
+
+  async function testConnection(
+    input?: TestSyncConnectionInput | null,
+  ): Promise<SyncConnectionTestResult> {
+    return api.testSyncConnection(input);
+  }
+
+  function notifyLocalChange(kind: "typing" | "leave" | "other") {
+    dirtySinceLastSync.value = true;
+    if (!isTauriRuntime()) return;
+    const cfg = config.value;
+    if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
+
+    // Respect user's "sync while typing" sub-toggle: when disabled, typing only marks dirty
+    // and defers cloud push until leaving the chapter/book or exiting the app.
+    if (kind === "typing" && !cfg.syncOnTyping) {
+      return;
+    }
+
+    if (kind === "leave") {
+      scheduleAutoSync(true);
+    } else {
+      scheduleAutoSync(false);
+    }
+  }
+
+  function scheduleAutoSync(immediate = false) {
+    if (!isTauriRuntime()) return;
+    const cfg = config.value;
+    if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
+    if (!dirtySinceLastSync.value) return;
+
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+
+    const debounceMs = immediate ? 300 : Math.max(5000, (cfg.debounceSecs || 15) * 1000);
+    const minIntervalMs = Math.max(15000, (cfg.minIntervalSecs || 60) * 1000);
+    const elapsed = Date.now() - lastAttemptMs;
+    const waitMs = Math.max(debounceMs, elapsed < minIntervalMs ? minIntervalMs - elapsed : 0);
+
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      if (dirtySinceLastSync.value) {
+        void triggerSync(false);
+      }
+    }, waitMs);
+  }
+
+  function startManualCooldown() {
+    manualCooldownActive.value = true;
+    if (manualCooldownTimer !== null) window.clearTimeout(manualCooldownTimer);
+    manualCooldownTimer = window.setTimeout(() => {
+      manualCooldownActive.value = false;
+      manualCooldownTimer = null;
+    }, 3000);
+  }
+
+  async function triggerSync(force = false): Promise<SyncReport | null> {
+    if (!isTauriRuntime()) return null;
+    if (syncing.value) return null;
+    if (!isConfigured.value && !force) return null;
+
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+
+    if (force) {
+      startManualCooldown();
+    }
+
+    syncing.value = true;
+    lastAttemptMs = Date.now();
+    try {
+      const report = await api.triggerSync(force);
+      lastReport.value = report;
+      lastSyncedAt.value = report.syncedAt;
+      lastError.value = null;
+      dirtySinceLastSync.value = false;
+      await refreshStatusAndConflicts();
+
+      if (
+        (report.downloaded > 0 ||
+          report.deletedLocal > 0 ||
+          report.merged > 0 ||
+          report.conflictsCreated > 0) &&
+        afterRemoteChangeCb
+      ) {
+        await afterRemoteChangeCb();
+      }
+      return report;
+    } catch (err) {
+      lastError.value = formatErr(err);
+      await refreshStatusAndConflicts();
+      if (force) {
+        throw err;
+      }
+      return null;
+    } finally {
+      syncing.value = false;
+    }
+  }
+
+  /**
+   * Best-effort bounded sync when leaving the app (Windows close or Android background).
+   * Only runs in Auto mode when local changes exist; caps wait time so exiting never hangs.
+   */
+  async function syncBeforeLeave(timeoutMs = 5000): Promise<void> {
+    if (!isTauriRuntime()) return;
+    const cfg = config.value;
+    if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
+    if (!dirtySinceLastSync.value || syncing.value) return;
+
+    clearScheduledSync();
+    await Promise.race([
+      triggerSync(false).catch(() => null),
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  }
+
+  async function resolveConflict(conflictId: string, resolvedContent: string) {
+    await api.resolveConflict(conflictId, resolvedContent);
+    dirtySinceLastSync.value = true;
+    await refreshStatusAndConflicts();
+    if (afterRemoteChangeCb) {
+      await afterRemoteChangeCb();
+    }
+    scheduleAutoSync(true);
+  }
+
+  function clearScheduledSync() {
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (manualCooldownTimer !== null) {
+      window.clearTimeout(manualCooldownTimer);
+      manualCooldownTimer = null;
+    }
+  }
+
+  return {
+    config,
+    status,
+    conflicts,
+    syncing,
+    lastReport,
+    lastError,
+    lastSyncedAt,
+    dirtySinceLastSync,
+    manualCooldownActive,
+    isConfigured,
+    conflictCount,
+    uiState,
+    setAfterRemoteChangeCallback,
+    init,
+    refreshStatusAndConflicts,
+    saveConfig,
+    testConnection,
+    notifyLocalChange,
+    scheduleAutoSync,
+    triggerSync,
+    syncBeforeLeave,
+    resolveConflict,
+    clearScheduledSync,
+  };
+});
+
+function formatErr(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err && typeof err === "object" && "message" in err) {
+    return String((err as { message: unknown }).message);
+  }
+  return String(err);
+}

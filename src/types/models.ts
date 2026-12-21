@@ -1,0 +1,390 @@
+export type BookStatus = "ongoing" | "completed" | "paused" | "archived";
+export type ChapterFormat = "plain" | "markdown";
+export type NoteScope = "book" | "global";
+export type TrashItemKind = "book" | "chapter" | "entity" | "note";
+export type SearchScope = "all" | "chapters" | "outlines" | "entities" | "notes";
+export type ExportFormat = "txt" | "markdown";
+
+export interface BookSummary {
+  id: string;
+  title: string;
+  status: BookStatus;
+  updatedAt: string;
+  order: number;
+  totalWords: number;
+  coverPath: string | null;
+}
+
+export interface WorkspaceIndex {
+  schemaVersion: number;
+  books: BookSummary[];
+  extensions: Record<string, unknown>;
+}
+
+export interface AuthorProfileView {
+  nickname: string;
+  bio: string;
+  avatarPath: string | null;
+  avatarDataUrl: string | null;
+  updatedAt: string;
+}
+
+export interface VolumeMeta {
+  id: string;
+  title: string;
+  order: number;
+  collapsed: boolean;
+}
+
+export interface ChapterMeta {
+  id: string;
+  volumeId: string | null;
+  title: string;
+  order: number;
+  format: ChapterFormat;
+  wordCount: number;
+  updatedAt: string;
+  hasConflict: boolean;
+}
+
+export interface BookOutlineMeta {
+  id: string;
+  title: string;
+  order: number;
+  updatedAt: string;
+}
+
+export interface BookMeta {
+  schemaVersion: number;
+  id: string;
+  title: string;
+  author: string;
+  summary: string;
+  status: BookStatus;
+  createdAt: string;
+  updatedAt: string;
+  volumes: VolumeMeta[];
+  chapters: ChapterMeta[];
+  bookOutlines: BookOutlineMeta[];
+  entityTagOrder: string[];
+  noteTagOrder: string[];
+  extensions: Record<string, unknown>;
+}
+
+export interface ChapterContent {
+  bookId: string;
+  chapterId: string;
+  content: string;
+  wordCount: number;
+  updatedAt: string;
+}
+
+export interface SaveChapterResult {
+  chapter: ChapterMeta;
+  totalBookWords: number;
+  todayNetWords: number;
+  snapshotCreated: boolean;
+}
+
+export interface DailyStatsEntry {
+  date: string;
+  netWords: number;
+  totalWords: number;
+  activeSeconds: number;
+}
+
+export interface DailyStatsLog {
+  schemaVersion: number;
+  entries: DailyStatsEntry[];
+  extensions: Record<string, unknown>;
+}
+
+export interface BookStatsSummary {
+  bookId: string;
+  title: string;
+  totalWords: number;
+  todayNetWords: number;
+  todayActiveSeconds: number;
+}
+
+export interface WorkspaceDailyStatsPoint {
+  date: string;
+  netWords: number;
+  activeSeconds: number;
+  totalWords: number;
+}
+
+export interface WorkspaceStatsOverview {
+  todayNetWords: number;
+  todayActiveSeconds: number;
+  totalWords: number;
+  books: BookStatsSummary[];
+  dailyEntries: WorkspaceDailyStatsPoint[];
+}
+
+export type OutlineScope =
+  | { book: { outlineId: string } }
+  | { volume: { volumeId: string } }
+  | { chapter: { chapterId: string } };
+
+export interface OutlineDocument {
+  bookId: string;
+  scope: OutlineScope;
+  content: string;
+}
+
+export interface SummaryField {
+  label: string;
+  value: string;
+}
+
+export interface EntityCard {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  icon: string;
+  aliases: string[];
+  highlightEnabled: boolean;
+  colorToken: string;
+  summaryFields: SummaryField[];
+  detailMarkdown: string;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+  extensions: Record<string, unknown>;
+}
+
+export interface SaveEntityInput {
+  id?: string | null;
+  name: string;
+  icon: string;
+  aliases: string[];
+  highlightEnabled: boolean;
+  colorToken: string;
+  summaryFields: SummaryField[];
+  detailMarkdown: string;
+  tags: string[];
+  extensions?: Record<string, unknown>;
+}
+
+export interface EntityAppearance {
+  chapterId: string;
+  chapterTitle: string;
+  volumeId: string | null;
+  count: number;
+  firstExcerpt: string;
+}
+
+export interface NoteItem {
+  schemaVersion: number;
+  id: string;
+  scope: NoteScope;
+  bookId: string | null;
+  title: string;
+  tags: string[];
+  pinned: boolean;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+  extensions: Record<string, unknown>;
+}
+
+export interface SaveNoteInput {
+  id?: string | null;
+  scope: NoteScope;
+  bookId: string | null;
+  title: string;
+  tags: string[];
+  pinned: boolean;
+  content: string;
+  extensions?: Record<string, unknown>;
+}
+
+export interface SnapshotMeta {
+  id: string;
+  bookId: string;
+  chapterId: string;
+  createdAt: string;
+  wordCount: number;
+  reason: string;
+  excerpt: string;
+}
+
+export interface SnapshotRecord extends SnapshotMeta {
+  schemaVersion: number;
+  content: string;
+}
+
+export interface TrashItem {
+  schemaVersion: number;
+  id: string;
+  kind: TrashItemKind;
+  title: string;
+  bookId: string | null;
+  bookTitle: string | null;
+  deletedAt: string;
+}
+
+export interface SearchOccurrence {
+  line: number;
+  fieldLabel: string | null;
+  before: string;
+  matched: string;
+  after: string;
+}
+
+export interface SearchMatch {
+  scope: SearchScope;
+  targetId: string;
+  title: string;
+  subtitle: string | null;
+  line: number;
+  matchCount: number;
+  snippet: string;
+  occurrences: SearchOccurrence[];
+}
+
+export interface WorkspaceSearchMatch {
+  bookId: string;
+  bookTitle: string;
+  scope: SearchScope;
+  targetId: string;
+  title: string;
+  subtitle: string | null;
+  line: number;
+  matchCount: number;
+  snippet: string;
+}
+
+export interface ReplaceReport {
+  filesUpdated: number;
+  totalReplacements: number;
+}
+
+export interface ImportChapterPreview {
+  title: string;
+  wordCount: number;
+  excerpt: string;
+}
+
+export type ExportScope =
+  | { chapter: { chapterId: string } }
+  | { volume: { volumeId: string } }
+  | "book";
+
+export interface ExportOptions {
+  indentParagraphs: boolean;
+  blankLineBetweenParagraphs: boolean;
+  includeTitles: boolean;
+}
+
+export interface ExportOutput {
+  suggestedFilename: string;
+  content: string;
+  chapterCount: number;
+  wordCount: number;
+}
+
+export interface DeviceInfo {
+  schemaVersion: number;
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+}
+
+export interface SyncConfigView {
+  enabled: boolean;
+  provider: string;
+  endpoint: string;
+  remoteBasePath: string;
+  username: string;
+  hasPassword: boolean;
+  autoSync: boolean;
+  syncOnTyping: boolean;
+  debounceSecs: number;
+  minIntervalSecs: number;
+  device: DeviceInfo;
+  lastSyncedAt: string | null;
+  lastRev: number;
+}
+
+export interface SaveSyncConfigInput {
+  enabled: boolean;
+  endpoint: string;
+  remoteBasePath: string;
+  username: string;
+  password?: string;
+  clearPassword?: boolean;
+  autoSync: boolean;
+  syncOnTyping: boolean;
+  debounceSecs: number;
+  minIntervalSecs: number;
+}
+
+export interface TestSyncConnectionInput {
+  endpoint: string;
+  remoteBasePath: string;
+  username: string;
+  password?: string;
+}
+
+export interface SyncConnectionTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface SyncReport {
+  status: "synced" | "conflict" | string;
+  downloaded: number;
+  uploaded: number;
+  deletedLocal: number;
+  deletedRemote: number;
+  merged: number;
+  conflictsCreated: number;
+  rev: number;
+  syncedAt: string;
+  message: string;
+}
+
+export interface SyncStatusSnapshot {
+  enabled: boolean;
+  configured: boolean;
+  state: "unconfigured" | "idle" | "synced" | "backoff" | "conflict" | string;
+  lastSyncedAt: string | null;
+  lastRev: number;
+  conflictCount: number;
+  consecutiveFailures: number;
+  nextRetryAfter: string | null;
+}
+
+export type ConflictKind = "chapter" | "outline" | "entity" | "note" | "other";
+
+export interface ConflictItem {
+  id: string;
+  targetPath: string;
+  kind: ConflictKind;
+  bookId: string | null;
+  bookTitle: string | null;
+  chapterId: string | null;
+  chapterTitle: string | null;
+  conflictFileName: string;
+  createdAt: string;
+  currentContent: string;
+  conflictContent: string;
+  currentWordCount: number;
+  conflictWordCount: number;
+}
+
+export type UpdateCheckStatus = "up_to_date" | "update_available" | "no_release";
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  status: UpdateCheckStatus | string;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  publishedAt: string | null;
+  releaseNotes: string | null;
+}

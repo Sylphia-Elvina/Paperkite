@@ -1,0 +1,16 @@
+[package]
+name = "tauri-plugin-paperkite-keystore"
+version = "0.1.0"
+authors = ["Paperkite Contributors"]
+description = "Android Keystore AES-256-GCM credential vault for Paperkite"
+edition = "2021"
+rust-version = "1.77"
+links = "tauri-plugin-paperkite-keystore"
+
+[dependencies]
+tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

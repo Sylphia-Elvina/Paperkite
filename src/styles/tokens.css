@@ -1,0 +1,147 @@
+/* Paperkite Design Tokens - Minimalist Pure White, Warm Paper, and Dark Gray */
+
+:root {
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", system-ui, -apple-system, sans-serif;
+  --font-serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
+  --font-kai: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+
+  /* Dynamic editor typography (synced via ui store) */
+  --editor-font-family: var(--font-sans);
+  --editor-font-size: 16px;
+  --editor-line-height: 1.75;
+  --editor-paragraph-spacing: 0.1em;
+  --editor-max-width: 720px;
+
+  /* Desktop layout metrics */
+  --topbar-height: 44px;
+  --doctabs-height: 36px;
+  --statusbar-height: 30px;
+  --activity-rail-width: 48px;
+  --left-sidebar-width: 244px;
+  --right-sidebar-width: 248px;
+  --right-rail-width: 42px;
+  --lobby-nav-width: 212px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --transition-fast: 150ms ease;
+}
+
+/* 1. Minimalist Pure White (default daytime theme) */
+[data-theme="light"] {
+  --bg-canvas: #ffffff;
+  --bg-chrome: #f7f7f9;
+  --bg-sidebar: #f7f7f8;
+  --bg-elevated: #ffffff;
+  --bg-card: #f5f6f8;
+  --bg-hover: #eceef2;
+  --bg-active: #e8e9f8;
+  --bg-subtle: #f3f4f6;
+
+  --border-subtle: #e9e9ec;
+  --border-strong: #d4d6dc;
+
+  --text-primary: #1f2329;
+  --text-secondary: #5c6370;
+  --text-muted: #8b929e;
+
+  --accent: #4f46e5;
+  --accent-soft: rgba(79, 70, 229, 0.1);
+  --accent-hover: #4338ca;
+
+  --status-ok: #16a34a;
+  --status-warn: #d97706;
+  --status-danger: #dc2626;
+
+  /* Entity highlight tokens */
+  --entity-character-bg: rgba(79, 70, 229, 0.09);
+  --entity-character-line: rgba(79, 70, 229, 0.45);
+  --entity-location-bg: rgba(14, 165, 233, 0.09);
+  --entity-location-line: rgba(14, 165, 233, 0.45);
+  --entity-faction-bg: rgba(16, 185, 129, 0.09);
+  --entity-faction-line: rgba(16, 185, 129, 0.45);
+  --entity-artifact-bg: rgba(245, 158, 11, 0.1);
+  --entity-artifact-line: rgba(245, 158, 11, 0.5);
+
+  --shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-card: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+/* 2. Eye-Care Warm Paper (optional daytime theme) */
+[data-theme="paper"] {
+  --bg-canvas: #fbf6ec;
+  --bg-chrome: #f4ecdc;
+  --bg-sidebar: #f6efe0;
+  --bg-elevated: #fffdf8;
+  --bg-card: #f2ead9;
+  --bg-hover: #ebe1cd;
+  --bg-active: #e8dcc2;
+  --bg-subtle: #f1e9d8;
+
+  --border-subtle: #e6dcc7;
+  --border-strong: #d3c5aa;
+
+  --text-primary: #2d2720;
+  --text-secondary: #675e51;
+  --text-muted: #938876;
+
+  --accent: #b45309;
+  --accent-soft: rgba(180, 83, 9, 0.12);
+  --accent-hover: #92400e;
+
+  --status-ok: #15803d;
+  --status-warn: #b45309;
+  --status-danger: #c81e1e;
+
+  --entity-character-bg: rgba(180, 83, 9, 0.1);
+  --entity-character-line: rgba(180, 83, 9, 0.48);
+  --entity-location-bg: rgba(14, 116, 144, 0.1);
+  --entity-location-line: rgba(14, 116, 144, 0.48);
+  --entity-faction-bg: rgba(21, 128, 61, 0.1);
+  --entity-faction-line: rgba(21, 128, 61, 0.48);
+  --entity-artifact-bg: rgba(161, 98, 7, 0.12);
+  --entity-artifact-line: rgba(161, 98, 7, 0.5);
+
+  --shadow-popover: 0 10px 30px rgba(68, 51, 24, 0.1), 0 1px 3px rgba(68, 51, 24, 0.06);
+  --shadow-card: 0 4px 14px rgba(68, 51, 24, 0.07);
+}
+
+/* 3. Dark Gray (night theme) */
+[data-theme="dark"] {
+  --bg-canvas: #18191b;
+  --bg-chrome: #1b1d20;
+  --bg-sidebar: #1e2023;
+  --bg-elevated: #232529;
+  --bg-card: #24272c;
+  --bg-hover: #2a2d32;
+  --bg-active: rgba(129, 140, 248, 0.18);
+  --bg-subtle: #24262b;
+
+  --border-subtle: #2b2e33;
+  --border-strong: #3a3e46;
+
+  --text-primary: #dcdfe4;
+  --text-secondary: #9aa1ad;
+  --text-muted: #6e7582;
+
+  --accent: #818cf8;
+  --accent-soft: rgba(129, 140, 248, 0.16);
+  --accent-hover: #a5b4fc;
+
+  --status-ok: #4ade80;
+  --status-warn: #fbbf24;
+  --status-danger: #f87171;
+
+  --entity-character-bg: rgba(129, 140, 248, 0.14);
+  --entity-character-line: rgba(129, 140, 248, 0.55);
+  --entity-location-bg: rgba(56, 189, 248, 0.14);
+  --entity-location-line: rgba(56, 189, 248, 0.55);
+  --entity-faction-bg: rgba(52, 211, 153, 0.14);
+  --entity-faction-line: rgba(52, 211, 153, 0.55);
+  --entity-artifact-bg: rgba(251, 191, 36, 0.14);
+  --entity-artifact-line: rgba(251, 191, 36, 0.55);
+
+  --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.35);
+}

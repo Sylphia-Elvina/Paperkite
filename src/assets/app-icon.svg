@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="12%" y1="6%" x2="88%" y2="94%">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="52%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="28%" cy="18%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#C7D2FE" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="kiteLeft" x1="20%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EEF2FF"/>
+    </linearGradient>
+    <linearGradient id="kiteRight" x1="15%" y1="10%" x2="90%" y2="85%">
+      <stop offset="0%" stop-color="#E0E7FF"/>
+      <stop offset="100%" stop-color="#C7D2FE"/>
+    </linearGradient>
+    <linearGradient id="kiteBottomLeft" x1="25%" y1="0%" x2="75%" y2="100%">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#DBEAFE"/>
+    </linearGradient>
+    <linearGradient id="kiteBottomRight" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#C7D2FE"/>
+      <stop offset="100%" stop-color="#A5B4FC"/>
+    </linearGradient>
+    <linearGradient id="tailGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#DBEAFE" stop-opacity="0.72"/>
+    </linearGradient>
+    <filter id="kiteShadow" x="-15%" y="-15%" width="135%" height="135%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#1E1B4B" flood-opacity="0.26"/>
+    </filter>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="224" ry="224" fill="url(#bgGrad)"/>
+  <rect x="32" y="32" width="960" height="960" rx="224" ry="224" fill="url(#topGlow)"/>
+  <rect x="44" y="44" width="936" height="936" rx="212" ry="212" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="6"/>
+  <path d="M170 690 C280 650, 355 710, 445 675" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="14" stroke-linecap="round"/>
+  <path d="M620 270 C700 245, 760 272, 830 242" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="12" stroke-linecap="round"/>
+  <g filter="url(#kiteShadow)">
+    <path d="M446 618 C402 686, 466 726, 420 792 C392 832, 336 842, 304 824" fill="none" stroke="url(#tailGrad)" stroke-width="26" stroke-linecap="round"/>
+    <polygon points="432,704 452,724 432,744 412,724" fill="#FFFFFF" fill-opacity="0.92"/>
+    <polygon points="692,208 296,386 508,452" fill="url(#kiteLeft)"/>
+    <polygon points="692,208 508,452 720,572" fill="url(#kiteRight)"/>
+    <polygon points="296,386 508,452 446,618" fill="url(#kiteBottomLeft)"/>
+    <polygon points="720,572 508,452 446,618" fill="url(#kiteBottomRight)"/>
+    <line x1="692" y1="208" x2="446" y2="618" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="6" stroke-linecap="round"/>
+    <line x1="296" y1="386" x2="720" y2="572" stroke="#6366F1" stroke-opacity="0.18" stroke-width="4" stroke-linecap="round"/>
+  </g>
+</svg>

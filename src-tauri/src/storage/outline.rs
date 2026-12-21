@@ -1,0 +1,144 @@
+use std::fs;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{PaperkiteError, PaperkiteResult};
+use crate::models::book::{BookMeta, BookOutlineMeta, OutlineScope};
+use crate::storage::catalog::normalize_line_endings;
+use crate::storage::{atomic_write_bytes, new_prefixed_id, WorkspaceStore};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineDocument {
+    pub book_id: String,
+    pub scope: OutlineScope,
+    pub content: String,
+}
+
+impl WorkspaceStore {
+    pub fn read_outline(
+        &self,
+        book_id: &str,
+        scope: OutlineScope,
+    ) -> PaperkiteResult<OutlineDocument> {
+        let path = self.outline_path(book_id, &scope)?;
+        let content = if path.exists() {
+            fs::read_to_string(&path)?
+        } else {
+            String::new()
+        };
+        Ok(OutlineDocument {
+            book_id: book_id.to_string(),
+            scope,
+            content,
+        })
+    }
+
+    pub fn save_outline(
+        &self,
+        book_id: &str,
+        scope: OutlineScope,
+        content: String,
+    ) -> PaperkiteResult<OutlineDocument> {
+        let normalized = normalize_line_endings(&content);
+        let path = self.outline_path(book_id, &scope)?;
+        atomic_write_bytes(&path, normalized.as_bytes())?;
+        if let OutlineScope::Book { ref outline_id } = scope {
+            if let Ok(mut book) = self.get_book_tree(book_id) {
+                if let Some(meta) = book.book_outlines.iter_mut().find(|o| &o.id == outline_id) {
+                    meta.updated_at = Utc::now();
+                    book.updated_at = meta.updated_at;
+                    let _ = self.save_book_tree(&book);
+                }
+            }
+        }
+        Ok(OutlineDocument {
+            book_id: book_id.to_string(),
+            scope,
+            content: normalized,
+        })
+    }
+
+    pub fn create_book_outline(
+        &self,
+        book_id: &str,
+        title: String,
+    ) -> PaperkiteResult<BookOutlineMeta> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(PaperkiteError::InvalidInput("总纲名称不能为空".into()));
+        }
+        let mut book = self.get_book_tree(book_id)?;
+        let now = Utc::now();
+        let next_order = book.book_outlines.iter().map(|o| o.order).max().unwrap_or(-1) + 1;
+        let meta = BookOutlineMeta {
+            id: new_prefixed_id("bo"),
+            title: trimmed.to_string(),
+            order: next_order,
+            updated_at: now,
+        };
+        let path = self.outline_path(
+            book_id,
+            &OutlineScope::Book {
+                outline_id: meta.id.clone(),
+            },
+        )?;
+        atomic_write_bytes(&path, b"")?;
+        book.book_outlines.push(meta.clone());
+        book.updated_at = now;
+        self.save_book_tree(&book)?;
+        Ok(meta)
+    }
+
+    pub fn update_book_outline(
+        &self,
+        book_id: &str,
+        outline_id: &str,
+        title: String,
+    ) -> PaperkiteResult<BookOutlineMeta> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(PaperkiteError::InvalidInput("总纲名称不能为空".into()));
+        }
+        let mut book = self.get_book_tree(book_id)?;
+        let now = Utc::now();
+        let updated = {
+            let target = book
+                .book_outlines
+                .iter_mut()
+                .find(|o| o.id == outline_id)
+                .ok_or_else(|| PaperkiteError::NotFound(format!("book outline {outline_id}")))?;
+            target.title = trimmed.to_string();
+            target.updated_at = now;
+            target.clone()
+        };
+        book.updated_at = now;
+        self.save_book_tree(&book)?;
+        Ok(updated)
+    }
+
+    pub fn delete_book_outline(
+        &self,
+        book_id: &str,
+        outline_id: &str,
+    ) -> PaperkiteResult<BookMeta> {
+        let mut book = self.get_book_tree(book_id)?;
+        let orig_len = book.book_outlines.len();
+        book.book_outlines.retain(|o| o.id != outline_id);
+        if book.book_outlines.len() == orig_len {
+            return Err(PaperkiteError::NotFound(format!("book outline {outline_id}")));
+        }
+        let path = self.outline_path(
+            book_id,
+            &OutlineScope::Book {
+                outline_id: outline_id.to_string(),
+            },
+        )?;
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+        book.updated_at = Utc::now();
+        self.save_book_tree(&book)?;
+        Ok(book)
+    }
+}
