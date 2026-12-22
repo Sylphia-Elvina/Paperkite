@@ -14,7 +14,9 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "tauri:build:win": "tauri build --bundles nsis"
+    "tauri:build:win": "tauri build --bundles nsis",
+    "version:bump": "node .github/scripts/bump-version.mjs",
+    "version:verify": "node .github/scripts/verify-version.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",

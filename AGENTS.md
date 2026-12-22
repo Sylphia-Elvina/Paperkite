@@ -21,8 +21,8 @@
 - **Git 提交信息（`commit -m`）规范**：提交标题与简明正文尽量使用中文描述，常见开发圈固定英文词汇（如 `feat`、`fix`、`docs`、`refactor`、`release`、`CI`、`IPC` 等）可保留。
 - **严禁发版时在本地构建安装包**：Windows（NSIS）与 Android（APK）双端安装包均已配置 GitHub Actions 云端流水线（`.github/workflows/release.yml`）。日常发版与“构建 X.Y.Z 版本安装包”类需求一律走云端自动构建，**不要**在本地执行 `npm run tauri build` / `tauri:build:win`（除非用户明确要求本地排查打包问题）。
 - **标准发版流程**：
-  1. 若用户未明确指定版本号，发版前先确认目标版本号；再同步更新版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`，前端回退版本由 Vite 编译期从 `package.json` 自动注入），确保五处版本号严格一致（Android `tauri.properties` 的 `versionName`/`versionCode` 依赖 `tauri.conf.json` 中的 `version`）。
-  2. 本地仅运行快速校验：`node .github/scripts/verify-version.mjs`（自动校验全仓版本号一致性）、`npm run typecheck`、`CI= npm run test`（Windows PowerShell 下为 `$env:CI=''; npm run test`）、`npm run build`、`cargo test --lib --manifest-path src-tauri/Cargo.toml`。
+  1. 若用户未明确指定版本号，发版前先确认目标版本号；再执行一键同步脚本 `npm run version:bump -- <X.Y.Z|patch|minor|major>`（内部调用 `.github/scripts/bump-version.mjs`），自动同步更新五处版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`，前端回退版本由 Vite 编译期从 `package.json` 自动注入；Android `tauri.properties` 的 `versionName`/`versionCode` 依赖 `tauri.conf.json`）并自动运行一致性自检（支持 `--dry-run` 预览）。
+  2. 本地仅运行快速校验：`npm run version:verify`（即 `node .github/scripts/verify-version.mjs`）、`npm run typecheck`、`CI= npm run test`（Windows PowerShell 下为 `$env:CI=''; npm run test`）、`npm run build`、`cargo test --lib --manifest-path src-tauri/Cargo.toml`。
   3. 回写 `docs/changelog.md` 与 `docs/progress.md`，提交并推送 `main` 分支后，创建**附注标签（Annotated Tag）**并推送，自动触发 GitHub Actions 并行构建双端安装包并发布至 GitHub Releases。
   4. **Release 中文说明自动注入**：`.github/workflows/release.yml` 会在发布时通过 GitHub API 自动提取附注标签的注释正文作为 GitHub Release 说明（并同步展示于软件内「检查更新」弹窗）；若无正文才回退 GitHub 默认英文日志。因此发版打标签时务必使用 `git tag -a --cleanup=verbatim vX.Y.Z` 写入面向用户的简明中文更新日志（`--cleanup=verbatim` 防止 Git 剥离 Markdown `###` 标题；首行可写 `Paperkite vX.Y.Z`，流水线会自动去重首行标题；事后如需微调可通过本机已登录的 `gh release edit` 修正）。
 

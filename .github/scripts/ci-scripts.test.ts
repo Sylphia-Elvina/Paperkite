@@ -15,6 +15,7 @@ import {
   validateApkMetadata,
   validateTauriProperties,
 } from "./android-release.mjs";
+import { bumpWorkspaceVersion, resolveTargetVersion } from "./bump-version.mjs";
 import { collectWindowsInstaller } from "./collect-windows.mjs";
 import {
   buildReleaseCommands,
@@ -146,6 +147,46 @@ describe("verify-version CI script", () => {
       expect(() => verifyWorkspaceVersions({ rootDir: dir })).toThrow(
         /package-lock\.json[\s\S]*tauri\.conf\.json missing required "version"/,
       );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("bump-version CI script", () => {
+  it("resolves patch/minor/major keywords and explicit SemVer strings", () => {
+    expect(resolveTargetVersion("1.1.2", "patch")).toBe("1.1.3");
+    expect(resolveTargetVersion("1.1.2", "minor")).toBe("1.2.0");
+    expect(resolveTargetVersion("1.1.2", "major")).toBe("2.0.0");
+    expect(resolveTargetVersion("1.1.2", "v1.4.0-beta.1")).toBe("1.4.0-beta.1");
+    expect(() => resolveTargetVersion("1.1.2", "not-a-version")).toThrow(/Invalid SemVer/);
+  });
+
+  it("synchronizes all 5 version files atomically, preserves Cargo dependencies, and passes verify", () => {
+    const dir = createFixtureWorkspace("1.1.2");
+    try {
+      const dry = bumpWorkspaceVersion({ rootDir: dir, target: "patch", dryRun: true });
+      expect(dry.toVersion).toBe("1.1.3");
+      expect(dry.updatedFiles).toHaveLength(5);
+      // Dry run must leave disk untouched
+      expect(verifyWorkspaceVersions({ rootDir: dir }).version).toBe("1.1.2");
+
+      const res = bumpWorkspaceVersion({ rootDir: dir, target: "patch" });
+      expect(res.fromVersion).toBe("1.1.2");
+      expect(res.toVersion).toBe("1.1.3");
+      expect(res.updatedFiles).toEqual([
+        "package.json",
+        "package-lock.json",
+        "src-tauri/Cargo.toml",
+        "src-tauri/Cargo.lock",
+        "src-tauri/tauri.conf.json",
+      ]);
+
+      expect(verifyWorkspaceVersions({ rootDir: dir, githubRef: "refs/tags/v1.1.3" })).toEqual({
+        version: "1.1.3",
+      });
+      const cargoToml = fs.readFileSync(path.join(dir, "src-tauri/Cargo.toml"), "utf8");
+      expect(cargoToml).toContain('serde = { version = "1" }');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
