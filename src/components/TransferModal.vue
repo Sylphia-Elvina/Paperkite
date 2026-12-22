@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { Copy, Download, Upload, X } from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import { copyTextToClipboard } from "@/utils/clipboard";
 import { formatErrorMessage } from "@/utils/error";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -120,7 +121,10 @@ async function handleExportCopy() {
       includeTitles: includeTitles.value,
     },
   });
-  await navigator.clipboard.writeText(out.content);
+  const copied = await copyTextToClipboard(out.content);
+  if (!copied) {
+    throw new Error("写入剪贴板失败，请重试");
+  }
   ws.showToast(`已复制导出全文至剪贴板（共 ${out.chapterCount} 章，${out.wordCount} 字）`);
 }
 

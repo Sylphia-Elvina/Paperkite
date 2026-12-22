@@ -9,6 +9,7 @@
 
 ### 缺陷修复
 - **修复版本更新说明不支持 Markdown 渲染**（`SettingsAboutPage.vue`）：将更新日志由 `<pre>` 纯文本展示切换为 `renderSafeMarkdown` 安全渲染，补齐标题、列表、粗体、代码与引用排版样式，并拦截内部 `http(s)` 链接点击以通过外部浏览器安全打开。
+- **修复 Android 端点击下载更新包与外链失败及 WebView 剪贴板复制失败**（`src-tauri/Cargo.toml`, `lib.rs`, `commands/mod.rs`, `clipboard.ts`, `SettingsAboutPage.vue`, `TransferModal.vue`, `MobileBottomSheet.vue`, `RightAssistPanel.vue`）：接入 Tauri v2 官方 `tauri-plugin-opener` 统一全平台 `open_external_url` 实现，Android 端点击「下载安装包」「查看发布页」或更新说明外链可直接拉起系统浏览器；新增 `copyTextToClipboard` 封装（含 `textarea` + `execCommand("copy")` 兜底）并统一替换全站剪贴板写入调用。
 
 ### 新增与优化
 - **双端软件图标焕新与去黑底适配**（`src-tauri/icons/*`, `src/assets/app-icon.png`, `SettingsAboutPage.vue`）：

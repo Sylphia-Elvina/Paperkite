@@ -14,6 +14,7 @@ import { api, isTauriRuntime, type AppInfo } from "@/api/tauri";
 import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { UpdateCheckResult, UpdateDownloadProgress } from "@/types/models";
+import { copyTextToClipboard } from "@/utils/clipboard";
 import { formatErrorMessage } from "@/utils/error";
 import { renderSafeMarkdown } from "@/utils/markdown";
 
@@ -32,10 +33,6 @@ const downloadProgress = ref<UpdateDownloadProgress | null>(null);
 let unlistenDownloadProgress: UnlistenFn | null = null;
 const FALLBACK_APP_VERSION = __APP_VERSION__;
 const FALLBACK_RELEASES_URL = "https://github.com/Sylphia-Elvina/Paperkite/releases";
-
-const isMobilePlatform = computed(
-  () => props.appInfo?.platform === "android" || props.appInfo?.platform === "ios",
-);
 
 const isWindowsPlatform = computed(() => props.appInfo?.platform === "windows");
 
@@ -106,12 +103,12 @@ async function handleCheckUpdate() {
 }
 
 async function openExternalLink(url: string) {
-  if (isTauriRuntime() && !isMobilePlatform.value) {
+  if (isTauriRuntime()) {
     try {
       await api.openExternalUrl(url);
       return;
     } catch {
-      // Fall back to window.open below
+      // Fall back to window.open / clipboard copy below
     }
   }
   const opened = window.open(url, "_blank", "noopener,noreferrer");
@@ -121,10 +118,10 @@ async function openExternalLink(url: string) {
 }
 
 async function handleCopyLink(url: string) {
-  try {
-    await navigator.clipboard.writeText(url);
+  const ok = await copyTextToClipboard(url);
+  if (ok) {
     ws.showToast("已复制链接到剪贴板");
-  } catch {
+  } else {
     ws.showToast("复制失败，请手动前往 GitHub 发布页");
   }
 }

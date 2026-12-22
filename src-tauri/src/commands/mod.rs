@@ -712,40 +712,22 @@ pub async fn download_and_install_update(
 }
 
 #[tauri::command]
-pub fn open_external_url(url: String) -> PaperkiteResult<()> {
+pub fn open_external_url(app: tauri::AppHandle, url: String) -> PaperkiteResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+
     let trimmed = url.trim();
     if !trimmed.starts_with("https://") {
         return Err(crate::error::PaperkiteError::InvalidInput(
             "仅允许打开安全的 HTTPS 外部链接".into(),
         ));
     }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(trimmed)
-            .spawn()?;
-        return Ok(());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(trimmed).spawn()?;
-        return Ok(());
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(trimmed)
-            .spawn()?;
-        return Ok(());
-    }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        return Err(crate::error::PaperkiteError::InvalidInput(
-            "MOBILE_USE_WEBVIEW_OPEN".into(),
-        ));
-    }
-    #[allow(unreachable_code)]
-    Ok(())
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(|err| {
+            crate::error::PaperkiteError::Io(std::io::Error::other(format!(
+                "无法打开外部链接: {err}"
+            )))
+        })
 }
 
 #[tauri::command]

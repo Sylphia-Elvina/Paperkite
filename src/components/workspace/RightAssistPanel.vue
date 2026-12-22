@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, type Component } from "vue";
+import { copyTextToClipboard } from "@/utils/clipboard";
 import { formatErrorMessage } from "@/utils/error";
 import {
   AlignLeft,
@@ -80,7 +81,10 @@ async function handleQuickCopyChapter() {
         includeTitles: true,
       },
     });
-    await navigator.clipboard.writeText(out.content);
+    const copied = await copyTextToClipboard(out.content);
+    if (!copied) {
+      throw new Error("写入剪贴板失败，请重试");
+    }
     ws.showToast(`已复制本章全文（${out.wordCount.toLocaleString()} 字）`);
   } catch (err) {
     ws.errorMessage = formatErrorMessage(err);
