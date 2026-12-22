@@ -50,7 +50,10 @@ function createFixtureWorkspace(version = "1.2.3") {
     path.join(dir, "package-lock.json"),
     JSON.stringify({ name: "paperkite", version, packages: { "": { name: "paperkite", version } } }),
   );
-  fs.writeFileSync(path.join(dir, "src-tauri/tauri.conf.json"), JSON.stringify({ productName: "纸鸢" }));
+  fs.writeFileSync(
+    path.join(dir, "src-tauri/tauri.conf.json"),
+    JSON.stringify({ productName: "纸鸢", version }),
+  );
   fs.writeFileSync(path.join(dir, "src/api/tauri.ts"), `const fallback = { version: __APP_VERSION__ };`);
   fs.writeFileSync(
     path.join(dir, "src/components/lobby/settings/SettingsAboutPage.vue"),
@@ -132,11 +135,17 @@ describe("verify-version CI script", () => {
     }
   });
 
-  it("rejects missing lockfiles by default", () => {
+  it("rejects missing lockfiles or missing tauri.conf.json version by default", () => {
     const dir = createFixtureWorkspace("2.0.1");
     try {
       fs.rmSync(path.join(dir, "package-lock.json"));
-      expect(() => verifyWorkspaceVersions({ rootDir: dir })).toThrow(/package-lock\.json/);
+      fs.writeFileSync(
+        path.join(dir, "src-tauri/tauri.conf.json"),
+        JSON.stringify({ productName: "纸鸢" }),
+      );
+      expect(() => verifyWorkspaceVersions({ rootDir: dir })).toThrow(
+        /package-lock\.json[\s\S]*tauri\.conf\.json missing required "version"/,
+      );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

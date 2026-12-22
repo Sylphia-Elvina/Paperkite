@@ -127,9 +127,15 @@ export function verifyWorkspaceVersions({
   }
 
   const tauriConfPath = path.join(rootDir, "src-tauri/tauri.conf.json");
-  if (fs.existsSync(tauriConfPath)) {
+  if (!fs.existsSync(tauriConfPath)) {
+    errors.push("Missing required file: src-tauri/tauri.conf.json");
+  } else {
     const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8"));
-    if (typeof tauriConf.version === "string" && tauriConf.version !== version) {
+    if (typeof tauriConf.version !== "string" || !tauriConf.version.trim()) {
+      errors.push(
+        'src-tauri/tauri.conf.json missing required "version" field (required by Tauri Android tauri.properties generation)',
+      );
+    } else if (tauriConf.version !== version) {
       errors.push(`src-tauri/tauri.conf.json (${tauriConf.version}) != Cargo.toml (${version})`);
     }
   }
