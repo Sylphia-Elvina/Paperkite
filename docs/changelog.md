@@ -5,6 +5,15 @@
 
 ---
 
+## Unreleased
+
+### 缺陷修复
+- **根治 Android 15/16 Edge-to-Edge 机型软键盘遮挡正文与标点栏不上移问题**（`src-tauri/plugins/paperkite-android-ime/`, `PaperkiteAndroidNavPlugin.kt`, `src-tauri/Cargo.toml`, `src-tauri/src/lib.rs`, `index.html`, `useAndroidImeState.ts`, `useAndroidImeState.test.ts`, `MobilePunctuationBar.vue`）：
+  - 新增独立原生插件 `tauri-plugin-paperkite-android-ime`（并从 `paperkite-android-nav` 剥离原软键盘配置以保持单一职责）：Android 11+（API 30–36）通过 `WindowCompat.setDecorFitsSystemWindows(window, false)` 与 `ViewCompat.setOnApplyWindowInsetsListener` 直接读取 `WindowInsetsCompat.Type.ime().bottom` 动态收缩 `android.R.id.content` 底部高度，并在透传给 WebView 前消费 `Type.ime()` 及键盘展开时的底部导航栏 Insets（保留顶部状态栏与挖孔安全区），彻底规避废弃的 `SOFT_INPUT_ADJUST_RESIZE` 失效与不同 WebView 版本的二次偏移问题；Android 7–10（API 24–29）保持 `SOFT_INPUT_ADJUST_RESIZE` 原生兼容。
+  - 原生桥接同步 `imeOpen` 状态至前端 `useAndroidImeState`（引用计数防跨页过渡竞争），`MobilePunctuationBar.vue` 在原生已避让时抑制 `visualViewport` 叠加并稳定切入 `.keyboard-open` 去除底部安全区留白；`index.html` 补充 `interactive-widget=resizes-content` 视口提示。
+
+---
+
 ## 2026-12-23 — v1.2.0：双端隐私模式、全文档历史快照引擎、安卓双抽屉与页面栈对齐及多处体验修复
 
 ### 缺陷修复

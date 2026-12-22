@@ -1,0 +1,14 @@
+[package]
+name = "tauri-plugin-paperkite-android-ime"
+version = "0.1.0"
+authors = ["Paperkite Contributors"]
+description = "Android native WindowInsets IME resize bridge for Paperkite"
+edition = "2021"
+rust-version = "1.77"
+links = "tauri-plugin-paperkite-android-ime"
+
+[dependencies]
+tauri = { version = "2" }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

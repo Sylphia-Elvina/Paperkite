@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowUpRight, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from "@lucide/vue";
+import { computeKeyboardOffsetPx, useAndroidImeState } from "@/composables/useAndroidImeState";
 import { punctuationCursorOffset, useUiStore } from "@/stores/ui";
 import type { EntityCard } from "@/types/models";
 import { reorderChipList } from "@/utils/chipReorder";
@@ -18,8 +19,10 @@ const emit = defineEmits<{
 }>();
 
 const ui = useUiStore();
+const nativeImeOpen = useAndroidImeState();
 
 const keyboardOffset = ref(0);
+const isKeyboardOpen = computed(() => nativeImeOpen.value || keyboardOffset.value > 0);
 const showCustomize = ref(false);
 const customInput = ref("");
 const punctScrollRef = ref<HTMLElement | null>(null);
@@ -242,17 +245,20 @@ watch(showCustomize, (open) => {
 });
 
 function updateViewportInset() {
-  const vv = window.visualViewport;
-  if (!vv) {
-    keyboardOffset.value = 0;
-    return;
-  }
-  const inset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
-  keyboardOffset.value = inset > 60 ? inset : 0;
+  keyboardOffset.value = computeKeyboardOffsetPx({
+    nativeImeOpen: nativeImeOpen.value,
+    innerHeight: window.innerHeight,
+    visualViewport: window.visualViewport,
+  });
 }
+
+watch(nativeImeOpen, () => {
+  updateViewportInset();
+});
 
 onMounted(() => {
   updateViewportInset();
+  window.addEventListener("resize", updateViewportInset);
   window.visualViewport?.addEventListener("resize", updateViewportInset);
   window.visualViewport?.addEventListener("scroll", updateViewportInset);
 });
@@ -260,6 +266,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   cleanupChipDrag();
   cancelPunctTap();
+  window.removeEventListener("resize", updateViewportInset);
   window.visualViewport?.removeEventListener("resize", updateViewportInset);
   window.visualViewport?.removeEventListener("scroll", updateViewportInset);
 });
@@ -315,7 +322,7 @@ function removePunctuation(idx: number) {
       </button>
     </Transition>
 
-    <div class="punct-bar" :class="{ 'keyboard-open': keyboardOffset > 0 }">
+    <div class="punct-bar" :class="{ 'keyboard-open': isKeyboardOpen }">
       <div
         ref="punctScrollRef"
         class="punct-scroll"

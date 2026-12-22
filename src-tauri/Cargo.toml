@@ -44,6 +44,7 @@ keyring = { version = "3", features = ["sync-secret-service"] }
 [target.'cfg(target_os = "android")'.dependencies]
 tauri-plugin-paperkite-keystore = { path = "plugins/paperkite-keystore" }
 tauri-plugin-paperkite-android-nav = { path = "plugins/paperkite-android-nav" }
+tauri-plugin-paperkite-android-ime = { path = "plugins/paperkite-android-ime" }
 
 [profile.dev]
 incremental = true

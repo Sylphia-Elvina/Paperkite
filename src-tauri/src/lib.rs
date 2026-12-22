@@ -18,7 +18,8 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(tauri_plugin_paperkite_keystore::init())
-        .plugin(tauri_plugin_paperkite_android_nav::init());
+        .plugin(tauri_plugin_paperkite_android_nav::init())
+        .plugin(tauri_plugin_paperkite_android_ime::init());
 
     builder
         .setup(|app| {
