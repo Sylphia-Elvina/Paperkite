@@ -3,6 +3,72 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const HARDCODED_API_VERSION_RE = /\bversion:\s*"\d+\.\d+\.\d+[^"]*"/;
+const HARDCODED_FALLBACK_RE =
+  /(?:appInfo\?\.version\s*\?\?\s*|FALLBACK_APP_VERSION\s*=\s*)["']\d+\.\d+\.\d+[^"']*["']/;
+
+/**
+ * Extract the version declared inside the [package] section of Cargo.toml.
+ */
+export function extractCargoPackageVersion(cargoToml) {
+  const lines = String(cargoToml || "").split(/\r?\n/);
+  let inPackageSection = false;
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/#.*$/, "").trim();
+    if (!line) continue;
+    if (line.startsWith("[")) {
+      inPackageSection = line === "[package]";
+      continue;
+    }
+    if (!inPackageSection) continue;
+    const match = line.match(/^version\s*=\s*"([^"]+)"$/);
+    if (match) {
+      return match[1].trim();
+    }
+  }
+  return "";
+}
+
+function walkSourceFiles(dir, result = []) {
+  if (!fs.existsSync(dir)) return result;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name === "dist") continue;
+      walkSourceFiles(fullPath, result);
+      continue;
+    }
+    if (!/\.(?:ts|vue)$/.test(entry.name)) continue;
+    if (/\.(?:test|spec)\.ts$/.test(entry.name)) continue;
+    result.push(fullPath);
+  }
+  return result;
+}
+
+/**
+ * Scan frontend source files to ensure app version fallbacks always use __APP_VERSION__.
+ */
+export function scanHardcodedFallbackVersions(rootDir) {
+  const problems = [];
+  const tauriApiPath = path.join(rootDir, "src/api/tauri.ts");
+  if (fs.existsSync(tauriApiPath)) {
+    const tauriApi = fs.readFileSync(tauriApiPath, "utf8");
+    if (HARDCODED_API_VERSION_RE.test(tauriApi)) {
+      problems.push("src/api/tauri.ts must use __APP_VERSION__ instead of a hardcoded version");
+    }
+  }
+
+  const srcDir = path.join(rootDir, "src");
+  for (const filePath of walkSourceFiles(srcDir)) {
+    const content = fs.readFileSync(filePath, "utf8");
+    if (HARDCODED_FALLBACK_RE.test(content)) {
+      const rel = path.relative(rootDir, filePath).replace(/\\/g, "/");
+      problems.push(`${rel} must use __APP_VERSION__ instead of a hardcoded version fallback`);
+    }
+  }
+
+  return problems;
+}
 
 /**
  * Validate that all version declarations across Cargo, npm, lockfiles, frontend fallbacks,
@@ -11,17 +77,17 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 export function verifyWorkspaceVersions({
   rootDir = process.cwd(),
   githubRef = process.env.GITHUB_REF || "",
+  requireLockfiles = true,
 } = {}) {
   const errors = [];
 
   const readText = (relPath) => fs.readFileSync(path.join(rootDir, relPath), "utf8");
 
   const cargoToml = readText("src-tauri/Cargo.toml");
-  const cargoMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
-  if (!cargoMatch) {
-    throw new Error("Version not found in src-tauri/Cargo.toml");
+  const version = extractCargoPackageVersion(cargoToml);
+  if (!version) {
+    throw new Error("Version not found in [package] section of src-tauri/Cargo.toml");
   }
-  const version = cargoMatch[1].trim();
   if (!SEMVER_RE.test(version)) {
     throw new Error(`Invalid SemVer in src-tauri/Cargo.toml: "${version}"`);
   }
@@ -41,6 +107,8 @@ export function verifyWorkspaceVersions({
     if (rootPkgVer !== version) {
       errors.push(`package-lock.json packages[""] (${rootPkgVer}) != Cargo.toml (${version})`);
     }
+  } else if (requireLockfiles) {
+    errors.push("Missing required lockfile: package-lock.json");
   }
 
   const cargoLockPath = path.join(rootDir, "src-tauri/Cargo.lock");
@@ -54,6 +122,8 @@ export function verifyWorkspaceVersions({
     } else if (lockMatch[1] !== version) {
       errors.push(`src-tauri/Cargo.lock (${lockMatch[1]}) != Cargo.toml (${version})`);
     }
+  } else if (requireLockfiles) {
+    errors.push("Missing required lockfile: src-tauri/Cargo.lock");
   }
 
   const tauriConfPath = path.join(rootDir, "src-tauri/tauri.conf.json");
@@ -64,23 +134,7 @@ export function verifyWorkspaceVersions({
     }
   }
 
-  const tauriApiPath = path.join(rootDir, "src/api/tauri.ts");
-  if (fs.existsSync(tauriApiPath)) {
-    const tauriApi = fs.readFileSync(tauriApiPath, "utf8");
-    if (/version:\s*"\d+\.\d+\.\d+[^"]*"/.test(tauriApi)) {
-      errors.push("src/api/tauri.ts must use __APP_VERSION__ instead of a hardcoded version");
-    }
-  }
-
-  const settingsPanelPath = path.join(rootDir, "src/components/lobby/SettingsMePanel.vue");
-  if (fs.existsSync(settingsPanelPath)) {
-    const settingsPanel = fs.readFileSync(settingsPanelPath, "utf8");
-    if (/appInfo\?\.version\s*\?\?\s*"\d+\.\d+\.\d+[^"]*"/.test(settingsPanel)) {
-      errors.push(
-        "src/components/lobby/SettingsMePanel.vue must use __APP_VERSION__ instead of a hardcoded version",
-      );
-    }
-  }
+  errors.push(...scanHardcodedFallbackVersions(rootDir));
 
   if (githubRef.startsWith("refs/tags/v")) {
     const tagVer = githubRef.slice("refs/tags/v".length);

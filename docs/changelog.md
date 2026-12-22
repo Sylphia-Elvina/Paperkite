@@ -25,6 +25,9 @@
   - 在书架卡片操作菜单新增「导出书籍」项，通过只读 `get_book_tree` 复用现有 `TransferModal` 仅导出模式并由 `App.vue` 统一托管（完整支持 `Esc` 与 Android 返回键关闭）。
 
 ### 架构重构与废弃清理
+- **CI 发布流水线模块化重构与生命周期防呆**（`.github/workflows/release.yml`, `.github/scripts/{verify-version,collect-windows,android-release,publish-release}.mjs`, `.github/scripts/ci-scripts.test.ts`）：
+  - 将原先散落在 `release.yml` 中的内联 `node -e` / `bash` / `pwsh` 业务逻辑全部抽离为独立可测 ESM 模块，`release.yml` 精简为纯编排层（由 317 行缩减至 196 行），`verify` 阶段自动对全部 `.github/scripts/*.mjs` 执行语法检查。
+  - 修复 `tauri.properties` 在 `tauri android init` 后提前校验导致的 Android 构建失败：将 `tauri.properties` 校验移至 `tauri android build` 之后，并新增最终 APK 的 `aapt2 dump badging` 端到端元数据校验（包名、`versionName`、`versionCode`）、Android 工具链稳定版优先筛选、部分签名密钥配置即刻报错以及 `verify-version.mjs` 全 `src/` 目录硬编码版本扫描（补齐拆组件后的覆盖缺口）；CI 自动化单测扩展至 25 项。
 - **拆分 `EntityTabEditor.vue` 与 `SettingsMePanel.vue`**：`EntityTabEditor.vue` 拆分为 `entity/EntityArchivePreview.vue`、`entity/EntityEditForm.vue` 与轻量外层容器；`SettingsMePanel.vue` 拆分为 `settings/Settings{Appearance,Editor,Numbering,Storage,About}Page.vue` 与共享样式，保持视觉与行为零回归。
 - **收敛目录与大纲调序/移卷重复逻辑**（`useCatalogActions.ts`, `useCatalogActions.test.ts`, `CatalogSidebar.vue`, `OutlineListSidebar.vue`）：将 `moveVolumeOrder`、`moveChapterOrder`、`moveChapterToVolume` 统一收口至 `applyCatalogReorder` 并补齐单测，移除两侧边栏重复实现及旧版漏排原卷顺序的问题。
 - **移除 `parseDunhaoList` / `joinDunhaoList`**（`src/utils/tags.ts`）：原因——标签与别名全面切换为无标点歧义的按行分隔（`parseLineList` / `joinLineList`），且持久化层已为字符串数组 `string[]`，无需保留顿号解析逻辑。

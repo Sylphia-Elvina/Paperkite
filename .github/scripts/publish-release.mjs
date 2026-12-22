@@ -139,8 +139,11 @@ function defaultExecGh(args, { repo }) {
 }
 
 function isHttp404Error(err) {
-  const stderr = String(err?.stderr || err?.message || "");
-  return /\b404\b/.test(stderr) || /Not Found/i.test(stderr);
+  const combined = [err?.stderr, err?.stdout, err?.message]
+    .filter(Boolean)
+    .map((part) => String(part))
+    .join("\n");
+  return /\b404\b/.test(combined) || /Not Found/i.test(combined);
 }
 
 export function fetchAnnotatedTagNotes({ repo, tag, execGh = defaultExecGh }) {
