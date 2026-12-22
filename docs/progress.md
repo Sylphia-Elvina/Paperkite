@@ -19,4 +19,6 @@
 
 > 用于记录接下来想做的新功能、优化项或灵感，随时增删调整。
 
-- [ ] （待补充）
+- [ ] **P1 重构：拆分 `EntityTabEditor.vue`（1575 行）**——按职责拆分为只读档案卡预览组件、编辑表单组件与轻量自动保存外层容器。
+- [ ] **P1 重构：拆分 `SettingsMePanel.vue`（1635 行）**——将外观、编辑器、编号、本地存储与日志、关于更新等子页拆为独立子组件。
+- [ ] **P1 重构：收敛目录与大纲的重复移卷/调序逻辑**——将 `CatalogSidebar.vue` 与 `OutlineListSidebar.vue` 中重复的步进调序和跨卷移动逻辑统一收口至 `useCatalogActions.ts`（并清理未使用的旧版 `moveChapterToVolume`）。

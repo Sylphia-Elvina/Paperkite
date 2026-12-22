@@ -67,27 +67,18 @@ export function verifyWorkspaceVersions({
   const tauriApiPath = path.join(rootDir, "src/api/tauri.ts");
   if (fs.existsSync(tauriApiPath)) {
     const tauriApi = fs.readFileSync(tauriApiPath, "utf8");
-    const apiMatch = tauriApi.match(/version:\s*"(\d+\.\d+\.\d+[^"]*)"/);
-    if (!apiMatch) {
-      errors.push("src/api/tauri.ts missing fallback app version");
-    } else if (apiMatch[1] !== version) {
-      errors.push(`src/api/tauri.ts fallback (${apiMatch[1]}) != Cargo.toml (${version})`);
+    if (/version:\s*"\d+\.\d+\.\d+[^"]*"/.test(tauriApi)) {
+      errors.push("src/api/tauri.ts must use __APP_VERSION__ instead of a hardcoded version");
     }
   }
 
   const settingsPanelPath = path.join(rootDir, "src/components/lobby/SettingsMePanel.vue");
   if (fs.existsSync(settingsPanelPath)) {
     const settingsPanel = fs.readFileSync(settingsPanelPath, "utf8");
-    const fallbackMatches = [...settingsPanel.matchAll(/appInfo\?\.version\s*\?\?\s*"([^"]+)"/g)];
-    if (fallbackMatches.length === 0) {
-      errors.push("src/components/lobby/SettingsMePanel.vue missing fallback app version");
-    }
-    for (const match of fallbackMatches) {
-      if (match[1] !== version) {
-        errors.push(
-          `src/components/lobby/SettingsMePanel.vue fallback (${match[1]}) != Cargo.toml (${version})`,
-        );
-      }
+    if (/appInfo\?\.version\s*\?\?\s*"\d+\.\d+\.\d+[^"]*"/.test(settingsPanel)) {
+      errors.push(
+        "src/components/lobby/SettingsMePanel.vue must use __APP_VERSION__ instead of a hardcoded version",
+      );
     }
   }
 

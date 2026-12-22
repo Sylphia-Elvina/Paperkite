@@ -21,8 +21,8 @@
 - **Git 提交信息（`commit -m`）规范**：提交标题与简明正文尽量使用中文描述，常见开发圈固定英文词汇（如 `feat`、`fix`、`docs`、`refactor`、`release`、`CI`、`IPC` 等）可保留。
 - **严禁发版时在本地构建安装包**：Windows（NSIS）与 Android（APK）双端安装包均已配置 GitHub Actions 云端流水线（`.github/workflows/release.yml`）。日常发版与“构建 X.Y.Z 版本安装包”类需求一律走云端自动构建，**不要**在本地执行 `npm run tauri build` / `tauri:build:win`（除非用户明确要求本地排查打包问题）。
 - **标准发版流程**：
-  1. 若用户未明确指定版本号，发版前先确认目标版本号；再同步更新版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 及前端回退默认版本），确保 `Cargo.toml` 与 `package.json` 版本号严格一致。
-  2. 本地仅运行快速校验：`npm run typecheck`、`CI= npm run test`（Windows PowerShell 下为 `$env:CI=''; npm run test`）、`npm run build`、`cargo test --lib --manifest-path src-tauri/Cargo.toml`。
+  1. 若用户未明确指定版本号，发版前先确认目标版本号；再同步更新版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`，前端回退版本由 Vite 编译期从 `package.json` 自动注入），确保 `Cargo.toml` 与 `package.json` 版本号严格一致。
+  2. 本地仅运行快速校验：`node .github/scripts/verify-version.mjs`（自动校验全仓版本号一致性）、`npm run typecheck`、`CI= npm run test`（Windows PowerShell 下为 `$env:CI=''; npm run test`）、`npm run build`、`cargo test --lib --manifest-path src-tauri/Cargo.toml`。
   3. 回写 `docs/changelog.md` 与 `docs/progress.md`，提交并推送 `main` 分支后，创建**附注标签（Annotated Tag）**并推送，自动触发 GitHub Actions 并行构建双端安装包并发布至 GitHub Releases。
   4. **Release 中文说明自动注入**：`.github/workflows/release.yml` 会在发布时通过 GitHub API 自动提取附注标签的注释正文作为 GitHub Release 说明（并同步展示于软件内「检查更新」弹窗）；若无正文才回退 GitHub 默认英文日志。因此发版打标签时务必使用 `git tag -a --cleanup=verbatim vX.Y.Z` 写入面向用户的简明中文更新日志（`--cleanup=verbatim` 防止 Git 剥离 Markdown `###` 标题；首行可写 `Paperkite vX.Y.Z`，流水线会自动去重首行标题；事后如需微调可通过本机已登录的 `gh release edit` 修正）。
 
@@ -38,7 +38,7 @@
 ## 跨对话协作与文档维护约定
 
 - **开工同步**：新对话承接开发任务前，先阅读 `docs/progress.md` 了解当前状态，再按涉及模块查阅 `docs/design.md` 与 `docs/interfaces.md`。
-- **变更回写流程**：完成功能实现、增改 IPC 接口、调整 Schema、推进阶段里程碑，或判断需要修订 `AGENTS.md` 本身时，写入文档后在回复中列出更新的文档清单与改动摘要。
+- **变更回写流程**：凡本次改动涉及任一现行文档（含 `docs/` 下各文档及 `AGENTS.md` 本身）所记载的功能架构、接口与 Schema、工程约定、开发/构建/发版流程或阶段状态，必须在同一轮变更中当场同步回写所有受影响的文档（不得留待后续补充），并在回复中列出更新的文档清单与改动摘要。
 - **文档瘦身与历史留存**：
   - `AGENTS.md`（建议 ≤ 150 行）、`docs/progress.md`（建议 ≤ 120 行）、`docs/interfaces.md` 与 `docs/design.md` 均只保留当前有效内容；已完成阶段的细碎任务在阶段结束时浓缩为一行里程碑。
   - 从现行文档移除废弃接口、作废方案或旧约定时，同步在 `docs/changelog.md` 留下一条简明的变更与原因记录。

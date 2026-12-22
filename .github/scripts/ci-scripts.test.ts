@@ -33,10 +33,10 @@ function createFixtureWorkspace(version = "1.2.3") {
     JSON.stringify({ name: "paperkite", version, packages: { "": { name: "paperkite", version } } }),
   );
   fs.writeFileSync(path.join(dir, "src-tauri/tauri.conf.json"), JSON.stringify({ productName: "纸鸢" }));
-  fs.writeFileSync(path.join(dir, "src/api/tauri.ts"), `const fallback = { version: "${version}" };`);
+  fs.writeFileSync(path.join(dir, "src/api/tauri.ts"), `const fallback = { version: __APP_VERSION__ };`);
   fs.writeFileSync(
     path.join(dir, "src/components/lobby/SettingsMePanel.vue"),
-    `<template>{{ props.appInfo?.version ?? "${version}" }}</template>`,
+    `<template>{{ props.appInfo?.version ?? FALLBACK_APP_VERSION }}</template>`,
   );
   return dir;
 }
@@ -58,15 +58,19 @@ describe("verify-version CI script", () => {
     }
   });
 
-  it("rejects mismatched Cargo.lock, package-lock.json, fallback version, or git tag", () => {
+  it("rejects mismatched Cargo.lock, package-lock.json, hardcoded frontend version, or git tag", () => {
     const dir = createFixtureWorkspace("2.0.1");
     try {
       fs.writeFileSync(
         path.join(dir, "src-tauri/Cargo.lock"),
         `[[package]]\nname = "paperkite"\nversion = "2.0.0"\n`,
       );
+      fs.writeFileSync(
+        path.join(dir, "src/api/tauri.ts"),
+        `const fallback = { version: "2.0.1" };`,
+      );
       expect(() => verifyWorkspaceVersions({ rootDir: dir, githubRef: "refs/tags/v2.0.2" })).toThrow(
-        /Cargo\.lock.*Git tag/s,
+        /Cargo\.lock[\s\S]*__APP_VERSION__[\s\S]*Git tag/,
       );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

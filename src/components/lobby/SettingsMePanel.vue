@@ -60,6 +60,7 @@ const downloadProgress = ref<UpdateDownloadProgress | null>(null);
 const logInfo = ref<LogInfo | null>(null);
 const clearingLogs = ref(false);
 let unlistenDownloadProgress: UnlistenFn | null = null;
+const FALLBACK_APP_VERSION = __APP_VERSION__;
 const FALLBACK_RELEASES_URL = "https://github.com/Sylphia-Elvina/Paperkite/releases";
 
 const displayName = computed(() => ws.authorProfile?.nickname?.trim() || "作者");
@@ -220,7 +221,7 @@ async function handleCheckUpdate() {
   try {
     if (!isTauriRuntime()) {
       updateResult.value = {
-        currentVersion: props.appInfo?.version ?? "1.1.1",
+        currentVersion: props.appInfo?.version ?? FALLBACK_APP_VERSION,
         latestVersion: null,
         hasUpdate: false,
         status: "no_release",
@@ -428,7 +429,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="entry-main">
               <div class="entry-title">关于</div>
-              <div class="entry-sub">纸鸢 (Paperkite) v{{ props.appInfo?.version ?? "1.1.1" }}</div>
+              <div class="entry-sub">纸鸢 (Paperkite) v{{ props.appInfo?.version ?? FALLBACK_APP_VERSION }}</div>
             </div>
             <ChevronRight :size="16" class="entry-arrow" />
           </button>
@@ -718,7 +719,7 @@ onBeforeUnmount(() => {
           <img :src="appIconUrl" alt="纸鸢图标" class="about-icon" />
           <div class="about-name">纸鸢 · Paperkite</div>
           <div class="about-ver">
-            v{{ props.appInfo?.version ?? "1.1.1" }} · Schema v{{ props.appInfo?.schemaVersion ?? 1 }}
+            v{{ props.appInfo?.version ?? FALLBACK_APP_VERSION }} · Schema v{{ props.appInfo?.schemaVersion ?? 1 }}
           </div>
           <p class="about-desc">
             面向长篇小说创作的离线优先跨端工作台。坚持正文纯文本无侵入、原子存盘防丢稿、以及自带存储（BYOS）WebDAV 增量同步。
