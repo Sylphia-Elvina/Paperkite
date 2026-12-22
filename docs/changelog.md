@@ -5,7 +5,7 @@
 
 ---
 
-## Unreleased
+## 2026-12-23 — v1.2.1：安卓原生 WindowInsets IME 软键盘避让修复
 
 ### 缺陷修复
 - **根治 Android 15/16 Edge-to-Edge 机型软键盘遮挡正文与标点栏不上移问题**（`src-tauri/plugins/paperkite-android-ime/`, `PaperkiteAndroidNavPlugin.kt`, `src-tauri/Cargo.toml`, `src-tauri/src/lib.rs`, `index.html`, `useAndroidImeState.ts`, `useAndroidImeState.test.ts`, `MobilePunctuationBar.vue`）：

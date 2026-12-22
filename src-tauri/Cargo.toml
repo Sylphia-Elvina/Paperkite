@@ -1,6 +1,6 @@
 [package]
 name = "paperkite"
-version = "1.2.0"
+version = "1.2.1"
 description = "Paperkite (纸鸢) - Local-first long-form novel writing workbench"
 authors = ["Paperkite Contributors"]
 edition = "2021"
