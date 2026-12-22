@@ -27,8 +27,9 @@ const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 
+const AUTO_SAVE_DELAY_MS = 2000;
+
 const content = ref("");
-const saveState = ref<"saved" | "saving" | "dirty">("saved");
 let saveTimer: number | null = null;
 let loadedBookId: string | null = null;
 let loadedScope: OutlineScope | null = null;
@@ -64,7 +65,6 @@ async function loadDoc() {
     loadedBookId = bookId;
     loadedScope = scope;
     content.value = doc.content;
-    saveState.value = "saved";
   } catch (err) {
     ws.errorMessage = formatErrorMessage(err);
   }
@@ -78,16 +78,13 @@ async function saveNow() {
     window.clearTimeout(saveTimer);
     saveTimer = null;
   }
-  saveState.value = "saving";
   try {
     await api.saveOutline(bookId, scope, content.value);
-    saveState.value = "saved";
     if ("chapter" in scope) {
       ws.syncChapterOutlineFromTab(scope.chapter.chapterId, content.value);
     }
     ws.notifyMutation("typing");
   } catch (err) {
-    saveState.value = "dirty";
     ws.errorMessage = formatErrorMessage(err);
   }
 }
@@ -95,7 +92,6 @@ async function saveNow() {
 function handleInput(val: string) {
   if (isDeleted) return;
   content.value = val;
-  saveState.value = "dirty";
   const scope = loadedScope ?? props.scope;
   if ("chapter" in scope) {
     if (ws.currentChapterId === scope.chapter.chapterId) {
@@ -105,7 +101,7 @@ function handleInput(val: string) {
   if (saveTimer !== null) window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     void saveNow();
-  }, 1000);
+  }, AUTO_SAVE_DELAY_MS);
 }
 
 async function handleDeleteBookOutline(outlineId: string) {
@@ -224,11 +220,6 @@ onBeforeUnmount(() => {
           <h2>{{ title }}</h2>
           <p class="outline-desc">{{ scopeSubtitle }}</p>
         </div>
-        <div class="head-actions">
-          <span class="save-chip">
-            {{ saveState === "saving" ? "保存中…" : saveState === "dirty" ? "待保存" : "已自动保存" }}
-          </span>
-        </div>
       </div>
 
       <NovelEditor
@@ -294,34 +285,6 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 12px;
   color: var(--text-muted);
-}
-
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.save-chip {
-  font-size: 12px;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.more-menu-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.more-menu-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 @media (max-width: 767px) {

@@ -11,6 +11,8 @@ import {
   Tag,
   Trash2,
 } from "@lucide/vue";
+import SingleLineTagRow from "@/components/common/SingleLineTagRow.vue";
+import CreateItemModal, { type CreateModalPayload } from "@/components/workspace/CreateItemModal.vue";
 import TagManagerModal from "@/components/workspace/TagManagerModal.vue";
 import { useListDragReorder } from "@/composables/useListDragReorder";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
@@ -46,6 +48,7 @@ const filterText = computed<string>({
 });
 
 const showTagManager = ref(false);
+const showCreateModal = ref(false);
 const listRef = ref<HTMLElement | null>(null);
 
 const isSearchFiltering = computed(() => filterText.value.trim().length > 0);
@@ -150,6 +153,33 @@ async function moveEntity(id: string, delta: -1 | 1) {
   }
 }
 
+async function handleCreateSubmit(payload: CreateModalPayload) {
+  showCreateModal.value = false;
+  if (payload.kind !== "entity" || !ws.currentBook) return;
+  try {
+    const saved = await ws.saveEntity(
+      {
+        id: null,
+        name: payload.title,
+        icon: "sparkles",
+        aliases: [],
+        highlightEnabled: true,
+        colorToken: "character",
+        summaryFields: [],
+        detailMarkdown: "",
+        tags: payload.tags,
+      },
+      { silent: true },
+    );
+    if (saved) {
+      ui.markEntityOpenForEdit(saved.id);
+      openEntity(saved.id);
+    }
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  }
+}
+
 async function handleDeleteEntity(card: EntityCard) {
   const ok = await dialog.confirm({
     title: "删除设定",
@@ -241,7 +271,7 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
             class="mobile-head-btn primary"
             title="新建设定"
             aria-label="新建设定"
-            @click="openEntity('new')"
+            @click="showCreateModal = true"
           >
             <Plus :size="14" />
             <span>新建</span>
@@ -262,7 +292,7 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
             class="tiny-btn"
             title="新建设定"
             aria-label="新建设定"
-            @click="openEntity('new')"
+            @click="showCreateModal = true"
           >
             <Plus :size="15" />
           </button>
@@ -340,12 +370,11 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
         </div>
         <div class="row-content">
           <div class="row-name">{{ card.name }}</div>
-          <div v-if="card.aliases.length > 0" class="row-sub">
-            别名：{{ card.aliases.join("、") }}
-          </div>
-          <div v-else-if="card.tags.length > 0" class="row-sub">
-            {{ card.tags.join("、") }}
-          </div>
+          <SingleLineTagRow
+            v-if="card.tags.length > 0"
+            :tags="card.tags"
+            :mobile-popover="ui.isMobileViewport"
+          />
         </div>
         <button
           v-if="ui.isMobileViewport"
@@ -371,6 +400,13 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
         <span>{{ dragSession.label }}</span>
       </div>
     </Teleport>
+
+    <CreateItemModal
+      v-if="showCreateModal"
+      kind="entity"
+      @close="showCreateModal = false"
+      @submit="handleCreateSubmit"
+    />
 
     <TagManagerModal
       v-if="showTagManager"
@@ -622,21 +658,13 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
 .row-name {
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row-sub {
-  font-size: 11.5px;
-  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

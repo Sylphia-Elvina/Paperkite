@@ -1,16 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { computeOrderedTags, joinDunhaoList, parseDunhaoList } from "./tags";
+import { computeOrderedTags, joinLineList, parseLineList } from "./tags";
 
 describe("tags utilities", () => {
-  it("splits strictly by Chinese dunhao (、) and preserves other punctuation inside tags", () => {
-    expect(parseDunhaoList("标签甲、标签乙、标签丙、标签甲")).toEqual([
-      "标签甲",
-      "标签乙",
-      "标签丙",
+  it("splits strictly by newlines and preserves internal punctuation such as middots or dunhao", () => {
+    expect(parseLineList("角色甲\n阿尔托·塞伦\n标签甲、标签乙\n\n角色甲\r\n")).toEqual([
+      "角色甲",
+      "阿尔托·塞伦",
+      "标签甲、标签乙",
     ]);
-    // English/Chinese commas do NOT split
-    expect(parseDunhaoList("分组一,子项、分组二")).toEqual(["分组一,子项", "分组二"]);
-    expect(joinDunhaoList(["标签甲", "标签乙"])).toBe("标签甲、标签乙");
+    expect(joinLineList(["标签甲", "  ", "标签乙"])).toBe("标签甲\n标签乙");
   });
 
   it("orders tags by persisted order first and appends unordered new tags", () => {

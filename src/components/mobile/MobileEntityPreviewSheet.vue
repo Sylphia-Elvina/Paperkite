@@ -72,10 +72,21 @@ function onHeadTouchEnd() {
           </button>
         </div>
         <div v-if="card.aliases.length > 0" class="alias-line">
-          别名：{{ card.aliases.join("、") }}
-          <span v-if="matchedTerm && matchedTerm !== card.name" class="matched-hint">
-            （命中：{{ matchedTerm }}）
+          <span class="meta-lbl">别名</span>
+          <span
+            v-for="alias in card.aliases"
+            :key="alias"
+            class="alias-chip"
+            :class="{
+              'is-matched': Boolean(matchedTerm && matchedTerm !== card.name && alias === matchedTerm),
+            }"
+          >
+            {{ alias }}
           </span>
+        </div>
+        <div v-if="card.tags.length > 0" class="tag-row">
+          <span class="meta-lbl">标签</span>
+          <span v-for="tag in card.tags" :key="tag" class="tag-pill">{{ tag }}</span>
         </div>
       </div>
 
@@ -85,10 +96,6 @@ function onHeadTouchEnd() {
             <span class="sf-label">{{ field.label || "摘要" }}</span>
             <span class="sf-val">{{ field.value || "—" }}</span>
           </div>
-        </div>
-
-        <div v-if="card.tags.length > 0" class="tag-row">
-          <span v-for="tag in card.tags" :key="tag" class="tag-pill">{{ tag }}</span>
         </div>
 
         <div v-if="card.detailMarkdown.trim()" class="detail-box">
@@ -210,12 +217,38 @@ function onHeadTouchEnd() {
 }
 
 .alias-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
-.matched-hint {
+.meta-lbl {
+  margin-right: 1px;
+  font-size: 11.5px;
   color: var(--text-muted);
+}
+
+.alias-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  word-break: break-word;
+}
+
+.alias-chip.is-matched {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  font-weight: 600;
 }
 
 .sheet-body {
@@ -258,15 +291,18 @@ function onHeadTouchEnd() {
 .tag-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
 }
 
 .tag-pill {
   font-size: 11.5px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
+  font-weight: 500;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .detail-box {

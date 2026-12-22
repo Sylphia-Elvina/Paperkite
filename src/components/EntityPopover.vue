@@ -62,13 +62,21 @@ const excerpt = computed(() => {
       </button>
     </div>
 
-    <div v-if="card.tags.length > 0" class="pop-tags">
-      <span v-for="tag in card.tags" :key="tag" class="pop-tag">{{ tag }}</span>
+    <div v-if="card.aliases.length > 0" class="pop-aliases">
+      <span class="pop-meta-lbl">别名</span>
+      <span
+        v-for="alias in card.aliases"
+        :key="alias"
+        class="pop-alias-chip"
+        :class="{ 'is-matched': matchedTerm !== card.name && alias === matchedTerm }"
+      >
+        {{ alias }}
+      </span>
     </div>
 
-    <div v-if="card.aliases.length > 0" class="pop-aliases">
-      别名：{{ card.aliases.join("、") }}
-      <span v-if="matchedTerm !== card.name" class="matched-tag">当前命中：{{ matchedTerm }}</span>
+    <div v-if="card.tags.length > 0" class="pop-tags">
+      <span class="pop-meta-lbl">标签</span>
+      <span v-for="tag in card.tags" :key="tag" class="pop-tag">{{ tag }}</span>
     </div>
 
     <div v-if="card.summaryFields.length > 0" class="pop-fields">
@@ -155,15 +163,19 @@ const excerpt = computed(() => {
 .pop-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
 }
 
 .pop-tag {
   font-size: 11px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
+  font-weight: 500;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .pop-edit-btn {
@@ -182,15 +194,38 @@ const excerpt = computed(() => {
 }
 
 .pop-aliases {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
 }
 
-.matched-tag {
+.pop-meta-lbl {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  margin-right: 1px;
+}
+
+.pop-alias-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  word-break: break-word;
+}
+
+.pop-alias-chip.is-matched {
+  background: var(--accent-soft);
   color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  font-weight: 600;
 }
 
 .pop-fields {

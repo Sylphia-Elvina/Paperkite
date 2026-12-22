@@ -76,7 +76,7 @@ async function deleteTag(tag: string, count: number) {
 
         <div ref="bodyRef" class="dialog-body">
           <div v-if="orderedTags.length === 0" class="empty-tip">
-            当前暂无自定义标签。编辑或新建条目时，用中文顿号「、」分隔添加多个标签后即可在此排序或管理。
+            当前暂无自定义标签。编辑或新建条目时，按行添加多个标签后即可在此排序或管理。
           </div>
 
           <template v-else>

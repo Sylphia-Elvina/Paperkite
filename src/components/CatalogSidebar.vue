@@ -341,35 +341,12 @@ function openContextMenu(event: MouseEvent, kind: "volume" | "chapter", id: stri
 
 async function moveVolumeStep(vol: VolumeMeta, delta: -1 | 1) {
   closeContextMenu();
-  const list = [...ws.orderedVolumes];
-  const idx = list.findIndex((v) => v.id === vol.id);
-  const target = idx + delta;
-  if (idx === -1 || target < 0 || target >= list.length) return;
-  [list[idx], list[target]] = [list[target], list[idx]];
-  const allChapters = (ws.currentBook?.chapters ?? []).map((c) => ({
-    id: c.id,
-    volumeId: c.volumeId,
-    order: c.order,
-  }));
-  await ws.applyCatalogReorder(
-    list.map((v, order) => ({ id: v.id, order })),
-    allChapters,
-  );
+  await ws.moveVolumeOrder(vol.id, delta);
 }
 
 async function moveChapterStep(ch: ChapterMeta, delta: -1 | 1) {
   closeContextMenu();
-  const siblings = [
-    ...(ch.volumeId === null ? ws.rootChapters : ws.chaptersInVolume(ch.volumeId)),
-  ];
-  const idx = siblings.findIndex((c) => c.id === ch.id);
-  const target = idx + delta;
-  if (idx === -1 || target < 0 || target >= siblings.length) return;
-  [siblings[idx], siblings[target]] = [siblings[target], siblings[idx]];
-  await ws.applyCatalogReorder(
-    ws.orderedVolumes.map((v, order) => ({ id: v.id, order })),
-    siblings.map((c, order) => ({ id: c.id, volumeId: ch.volumeId, order })),
-  );
+  await ws.moveChapterOrder(ch.id, delta);
 }
 
 const moveTargetChapter = ref<ChapterMeta | null>(null);
@@ -383,31 +360,8 @@ async function handleSelectTargetVolume(targetVolumeId: string | null) {
   const ch = moveTargetChapter.value;
   moveTargetChapter.value = null;
   if (!ch) return;
-  await moveChapterToVolume(ch, targetVolumeId);
-}
-
-async function moveChapterToVolume(ch: ChapterMeta, targetVolumeId: string | null) {
   closeContextMenu();
-  if (ch.volumeId === targetVolumeId) return;
-  const targetSiblings = [
-    ...(targetVolumeId === null ? ws.rootChapters : ws.chaptersInVolume(targetVolumeId)),
-    ch,
-  ];
-  const updates = targetSiblings.map((c, order) => ({
-    id: c.id,
-    volumeId: targetVolumeId,
-    order,
-  }));
-  const sourceSiblings = (
-    ch.volumeId === null ? ws.rootChapters : ws.chaptersInVolume(ch.volumeId)
-  ).filter((c) => c.id !== ch.id);
-  sourceSiblings.forEach((c, order) => {
-    updates.push({ id: c.id, volumeId: ch.volumeId, order });
-  });
-  await ws.applyCatalogReorder(
-    ws.orderedVolumes.map((v, order) => ({ id: v.id, order })),
-    updates,
-  );
+  await ws.moveChapterToVolume(ch.id, targetVolumeId);
 }
 
 function closeContextMenu() {

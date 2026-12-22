@@ -282,43 +282,45 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     if (!deps.currentBook.value) return;
     const target = deps.currentBook.value.chapters.find((c) => c.id === chapterId);
     if (!target) return;
-    const siblings = deps.currentBook.value.chapters
-      .filter((c) => c.volumeId === target.volumeId)
-      .sort((a, b) => a.order - b.order);
+    const siblings = [
+      ...(target.volumeId === null ? rootChapters.value : chaptersInVolume(target.volumeId)),
+    ];
     const idx = siblings.findIndex((c) => c.id === chapterId);
     const swapIdx = idx + direction;
-    if (swapIdx < 0 || swapIdx >= siblings.length) return;
+    if (idx === -1 || swapIdx < 0 || swapIdx >= siblings.length) return;
 
     [siblings[idx], siblings[swapIdx]] = [siblings[swapIdx], siblings[idx]];
-    const chapterOrders = siblings.map((c, order) => ({
-      id: c.id,
-      volumeId: c.volumeId,
-      order,
-    }));
-    deps.currentBook.value = await api.reorderCatalog({
-      bookId: deps.currentBook.value.id,
-      volumes: orderedVolumes.value.map((v, order) => ({ id: v.id, order })),
-      chapters: chapterOrders,
-    });
-    deps.notifyMutation();
+    await applyCatalogReorder(
+      orderedVolumes.value.map((v, order) => ({ id: v.id, order })),
+      siblings.map((c, order) => ({ id: c.id, volumeId: target.volumeId, order })),
+    );
   }
 
   async function moveChapterToVolume(chapterId: string, targetVolumeId: string | null) {
     if (!deps.currentBook.value) return;
-    const targetSiblings = deps.currentBook.value.chapters
-      .filter((c) => c.volumeId === targetVolumeId && c.id !== chapterId)
-      .sort((a, b) => a.order - b.order);
-    const chapters = [
-      ...targetSiblings.map((c, order) => ({ id: c.id, volumeId: targetVolumeId, order })),
-      { id: chapterId, volumeId: targetVolumeId, order: targetSiblings.length },
+    const target = deps.currentBook.value.chapters.find((c) => c.id === chapterId);
+    if (!target || target.volumeId === targetVolumeId) return;
+
+    const targetSiblings = [
+      ...(targetVolumeId === null ? rootChapters.value : chaptersInVolume(targetVolumeId)),
+      target,
     ];
-    deps.currentBook.value = await api.reorderCatalog({
-      bookId: deps.currentBook.value.id,
-      volumes: orderedVolumes.value.map((v, order) => ({ id: v.id, order })),
-      chapters,
+    const updates = targetSiblings.map((c, order) => ({
+      id: c.id,
+      volumeId: targetVolumeId,
+      order,
+    }));
+    const sourceSiblings = (
+      target.volumeId === null ? rootChapters.value : chaptersInVolume(target.volumeId)
+    ).filter((c) => c.id !== target.id);
+    sourceSiblings.forEach((c, order) => {
+      updates.push({ id: c.id, volumeId: target.volumeId, order });
     });
-    deps.showToast("已调整章节所属分卷");
-    deps.notifyMutation();
+
+    await applyCatalogReorder(
+      orderedVolumes.value.map((v, order) => ({ id: v.id, order })),
+      updates,
+    );
   }
 
   async function moveVolumeOrder(volumeId: string, direction: -1 | 1) {
@@ -326,14 +328,17 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     const list = [...orderedVolumes.value];
     const idx = list.findIndex((v) => v.id === volumeId);
     const swapIdx = idx + direction;
-    if (swapIdx < 0 || swapIdx >= list.length) return;
+    if (idx === -1 || swapIdx < 0 || swapIdx >= list.length) return;
     [list[idx], list[swapIdx]] = [list[swapIdx], list[idx]];
-    deps.currentBook.value = await api.reorderCatalog({
-      bookId: deps.currentBook.value.id,
-      volumes: list.map((v, order) => ({ id: v.id, order })),
-      chapters: [],
-    });
-    deps.notifyMutation();
+    const allChapters = deps.currentBook.value.chapters.map((c) => ({
+      id: c.id,
+      volumeId: c.volumeId,
+      order: c.order,
+    }));
+    await applyCatalogReorder(
+      list.map((v, order) => ({ id: v.id, order })),
+      allChapters,
+    );
   }
 
   async function deleteChapter(chapterId: string) {

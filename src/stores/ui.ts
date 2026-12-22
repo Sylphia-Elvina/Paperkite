@@ -814,6 +814,21 @@ export const useUiStore = defineStore("ui", () => {
     mobileEntityPreview.value = null;
   }
 
+  // One-shot flag so a newly created entity opens directly in edit mode
+  const pendingEditEntityId = ref<string | null>(null);
+
+  function markEntityOpenForEdit(entityId: string) {
+    pendingEditEntityId.value = entityId;
+  }
+
+  function consumePendingEditEntity(entityId: string): boolean {
+    if (pendingEditEntityId.value === entityId) {
+      pendingEditEntityId.value = null;
+      return true;
+    }
+    return false;
+  }
+
   return {
     theme,
     preferredDayTheme,
@@ -885,5 +900,7 @@ export const useUiStore = defineStore("ui", () => {
     closeMobileBottomSheet,
     openMobileEntityPreview,
     closeMobileEntityPreview,
+    markEntityOpenForEdit,
+    consumePendingEditEntity,
   };
 });

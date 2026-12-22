@@ -1,11 +1,22 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { Copy, Download, Upload, X } from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
 import { formatErrorMessage } from "@/utils/error";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { ExportFormat, ExportScope, ImportChapterPreview } from "@/types/models";
+import type { BookMeta, ExportFormat, ExportScope, ImportChapterPreview } from "@/types/models";
+
+const props = withDefaults(
+  defineProps<{
+    targetBook?: BookMeta | null;
+    exportOnly?: boolean;
+  }>(),
+  {
+    targetBook: null,
+    exportOnly: false,
+  },
+);
 
 const emit = defineEmits<{
   (e: "close"): void;
@@ -14,6 +25,24 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const activeTab = ref<"export" | "import">("export");
+
+const effectiveBook = computed(() => props.targetBook ?? ws.currentBook);
+const effectiveVolumes = computed(() =>
+  [...(effectiveBook.value?.volumes ?? [])].sort((a, b) => a.order - b.order),
+);
+const isCurrentOpenBook = computed(() =>
+  Boolean(effectiveBook.value && ws.currentBook && effectiveBook.value.id === ws.currentBook.id),
+);
+
+watch(
+  () => props.exportOnly,
+  (only) => {
+    if (only) {
+      activeTab.value = "export";
+    }
+  },
+  { immediate: true },
+);
 
 // Export options
 const indentParagraphs = ref(true);
@@ -32,17 +61,20 @@ const importError = ref<string | null>(null);
 
 function resolveExportScope(): ExportScope {
   if (exportTarget.value === "book") return "book";
-  if (exportTarget.value === "current" && ws.currentChapterId) {
+  if (exportTarget.value === "current" && isCurrentOpenBook.value && ws.currentChapterId) {
     return { chapter: { chapterId: ws.currentChapterId } };
   }
   return { volume: { volumeId: exportTarget.value } };
 }
 
 async function handleExportDownload() {
-  if (!ws.currentBook) return;
-  await ws.flushPendingSaves();
+  const book = effectiveBook.value;
+  if (!book) return;
+  if (isCurrentOpenBook.value) {
+    await ws.flushPendingSaves();
+  }
   const out = await api.exportBook({
-    bookId: ws.currentBook.id,
+    bookId: book.id,
     scope: resolveExportScope(),
     format: exportFormat.value,
     options: {
@@ -73,10 +105,13 @@ async function handleExportDownload() {
 }
 
 async function handleExportCopy() {
-  if (!ws.currentBook) return;
-  await ws.flushPendingSaves();
+  const book = effectiveBook.value;
+  if (!book) return;
+  if (isCurrentOpenBook.value) {
+    await ws.flushPendingSaves();
+  }
   const out = await api.exportBook({
-    bookId: ws.currentBook.id,
+    bookId: book.id,
     scope: resolveExportScope(),
     format: exportFormat.value,
     options: {
@@ -144,13 +179,14 @@ async function runImportExecute() {
         <div class="tabs">
           <button
             class="tab"
-            :class="{ active: activeTab === 'export' }"
+            :class="{ active: props.exportOnly || activeTab === 'export' }"
             @click="activeTab = 'export'"
           >
             <Upload :size="14" />
             <span>导出 TXT / MD</span>
           </button>
           <button
+            v-if="!props.exportOnly"
             class="tab"
             :class="{ active: activeTab === 'import' }"
             @click="activeTab = 'import'"
@@ -165,16 +201,16 @@ async function runImportExecute() {
       </div>
 
       <!-- Tab 1: Export TXT / Markdown -->
-      <div v-if="activeTab === 'export'" class="tab-body">
+      <div v-if="props.exportOnly || activeTab === 'export'" class="tab-body">
         <div class="form-grid">
           <label class="field">
             <span>导出范围</span>
             <select v-model="exportTarget">
-              <option value="book">整部作品（{{ ws.currentBook?.title }}）</option>
-              <option v-if="ws.currentChapter" value="current">
+              <option value="book">整部作品（{{ effectiveBook?.title }}）</option>
+              <option v-if="isCurrentOpenBook && ws.currentChapter" value="current">
                 仅当前章（{{ ws.currentChapter.title }}）
               </option>
-              <option v-for="v in ws.orderedVolumes" :key="v.id" :value="v.id">
+              <option v-for="v in effectiveVolumes" :key="v.id" :value="v.id">
                 仅分卷：{{ v.title }}
               </option>
             </select>

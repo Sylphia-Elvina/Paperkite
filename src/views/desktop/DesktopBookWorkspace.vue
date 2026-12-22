@@ -327,9 +327,6 @@ onBeforeUnmount(() => {
                   @click="ui.plotCardCollapsed = !ui.plotCardCollapsed"
                 >
                   <span class="plot-title">章纲</span>
-                  <span v-if="ws.outlineSaveState !== 'saved'" class="plot-sync-hint">
-                    {{ ws.outlineSaveState === "saving" ? "保存中…" : "编辑中" }}
-                  </span>
                 </button>
                 <div class="plot-actions">
                   <button
@@ -713,11 +710,6 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-secondary);
-}
-
-.plot-sync-hint {
-  font-size: 11px;
-  color: var(--text-muted);
 }
 
 .plot-actions {

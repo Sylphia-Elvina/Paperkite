@@ -1,11 +1,10 @@
 /**
- * Splits a Chinese enumeration-comma (、) separated string into unique trimmed items.
- * Strictly uses `、` as the only separator per project specification.
+ * Splits a newline-separated string into unique trimmed items, preserving order.
  */
-export function parseDunhaoList(raw: string): string[] {
+export function parseLineList(raw: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const part of raw.split("、")) {
+  for (const part of raw.split(/\r?\n/)) {
     const item = part.trim();
     if (!item || seen.has(item)) continue;
     seen.add(item);
@@ -14,8 +13,8 @@ export function parseDunhaoList(raw: string): string[] {
   return out;
 }
 
-export function joinDunhaoList(items: string[]): string {
-  return items.filter((s) => s.trim().length > 0).join("、");
+export function joinLineList(items: string[]): string {
+  return items.map((s) => s.trim()).filter((s) => s.length > 0).join("\n");
 }
 
 /**

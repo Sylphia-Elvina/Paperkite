@@ -11,6 +11,7 @@ import {
   Tag,
   Trash2,
 } from "@lucide/vue";
+import SingleLineTagRow from "@/components/common/SingleLineTagRow.vue";
 import CreateItemModal, { type CreateModalPayload } from "@/components/workspace/CreateItemModal.vue";
 import TagManagerModal from "@/components/workspace/TagManagerModal.vue";
 import { useListDragReorder } from "@/composables/useListDragReorder";
@@ -356,10 +357,11 @@ function handleOpenMobileMenu(event: MouseEvent, note: NoteItem, idx: number) {
       >
         <div class="note-row-body">
           <div class="note-title">{{ note.title || "无标题笔记" }}</div>
-          <div class="note-excerpt">{{ note.content.slice(0, 48) || "空白内容" }}</div>
-          <div v-if="note.tags.length > 0" class="note-tags-line">
-            {{ note.tags.join("、") }}
-          </div>
+          <SingleLineTagRow
+            v-if="note.tags.length > 0"
+            :tags="note.tags"
+            :mobile-popover="ui.isMobileViewport"
+          />
         </div>
         <button
           v-if="ui.isMobileViewport"
@@ -616,30 +618,13 @@ function handleOpenMobileMenu(event: MouseEvent, note: NoteItem, idx: number) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .note-title {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.note-excerpt {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.note-tags-line {
-  font-size: 11px;
-  color: var(--accent);
-  opacity: 0.85;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

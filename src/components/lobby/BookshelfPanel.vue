@@ -12,6 +12,7 @@ import {
   Plus,
   RotateCcw,
   Trash2,
+  Upload,
   X,
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
@@ -19,8 +20,12 @@ import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu
 import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { BookSummary, ImportChapterPreview } from "@/types/models";
+import type { BookMeta, BookSummary, ImportChapterPreview } from "@/types/models";
 import { compressImageFileToDataUrl } from "@/utils/imageCompress";
+
+const emit = defineEmits<{
+  (e: "export-book", book: BookMeta): void;
+}>();
 
 const ui = useUiStore();
 const ws = useWorkspaceStore();
@@ -129,6 +134,16 @@ async function handleClearCover(bookId: string) {
   await ws.setBookCover(bookId, null, true);
 }
 
+async function handleExportBook(book: BookSummary) {
+  try {
+    const meta =
+      ws.currentBook?.id === book.id ? ws.currentBook : await api.getBookTree(book.id);
+    emit("export-book", meta);
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  }
+}
+
 async function moveBookManual(bookId: string, delta: -1 | 1) {
   const list = [...(ws.workspace?.books ?? [])].sort((a, b) => a.order - b.order);
   const idx = list.findIndex((b) => b.id === bookId);
@@ -173,6 +188,12 @@ function buildBookMenuItems(book: BookSummary, idx: number): ContextMenuEntry[] 
       action: () => handleClearCover(book.id),
     });
   }
+  items.push({
+    id: "book-export",
+    label: "导出书籍",
+    icon: Upload,
+    action: () => handleExportBook(book),
+  });
   if (displayedBooks.value.length > 1) {
     items.push(
       { type: "divider" },

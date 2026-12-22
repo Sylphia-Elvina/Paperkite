@@ -245,7 +245,7 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     outlineSaveTimer = window.setTimeout(() => {
       outlineSaveTimer = null;
       void saveCurrentOutlineNow();
-    }, 1200);
+    }, 2000);
   }
 
   function syncChapterOutlineFromTab(chapterId: string, content: string) {

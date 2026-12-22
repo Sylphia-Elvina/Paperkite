@@ -1,0 +1,314 @@
+import { ref } from "vue";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useCatalogActions } from "./useCatalogActions";
+import type { BookMeta, TrashItem, WorkspaceIndex } from "@/types/models";
+import { DEFAULT_NUMBERING_CONFIG } from "@/utils/numbering";
+
+const { reorderCatalogMock } = vi.hoisted(() => ({
+  reorderCatalogMock: vi.fn(),
+}));
+
+vi.mock("@/api/tauri", () => ({
+  api: {
+    reorderCatalog: reorderCatalogMock,
+  },
+}));
+
+function makeBook(): BookMeta {
+  return {
+    schemaVersion: 1,
+    id: "bk_1",
+    title: "测试作品",
+    author: "",
+    summary: "",
+    status: "ongoing",
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+    volumes: [
+      { id: "vol_1", title: "第一卷", order: 0, collapsed: false },
+      { id: "vol_2", title: "第二卷", order: 1, collapsed: false },
+    ],
+    bookOutlines: [],
+    entityTagOrder: [],
+    noteTagOrder: [],
+    chapters: [
+      {
+        id: "ch_r1",
+        volumeId: null,
+        title: "序章甲",
+        order: 0,
+        format: "plain",
+        wordCount: 100,
+        updatedAt: "2026-12-20T00:00:00Z",
+        hasConflict: false,
+      },
+      {
+        id: "ch_r2",
+        volumeId: null,
+        title: "序章乙",
+        order: 1,
+        format: "plain",
+        wordCount: 120,
+        updatedAt: "2026-12-20T00:00:00Z",
+        hasConflict: false,
+      },
+      {
+        id: "ch_1",
+        volumeId: "vol_1",
+        title: "第一章",
+        order: 0,
+        format: "plain",
+        wordCount: 200,
+        updatedAt: "2026-12-20T00:00:00Z",
+        hasConflict: false,
+      },
+      {
+        id: "ch_2",
+        volumeId: "vol_1",
+        title: "第二章",
+        order: 1,
+        format: "plain",
+        wordCount: 220,
+        updatedAt: "2026-12-20T00:00:00Z",
+        hasConflict: false,
+      },
+      {
+        id: "ch_3",
+        volumeId: "vol_1",
+        title: "第三章",
+        order: 2,
+        format: "plain",
+        wordCount: 240,
+        updatedAt: "2026-12-20T00:00:00Z",
+        hasConflict: false,
+      },
+      {
+        id: "ch_4",
+        volumeId: "vol_2",
+        title: "第四章",
+        order: 0,
+        format: "plain",
+        wordCount: 260,
+        updatedAt: "2026-12-20T00:00:00Z",
+        hasConflict: false,
+      },
+    ],
+    extensions: {},
+  };
+}
+
+function createHarness(initialBook: BookMeta = makeBook()) {
+  const workspace = ref<WorkspaceIndex | null>(null);
+  const currentBook = ref<BookMeta | null>(initialBook);
+  const trashItems = ref<TrashItem[]>([]);
+  const showToast = vi.fn();
+  const notifyMutation = vi.fn();
+
+  reorderCatalogMock.mockImplementation(
+    async (payload: {
+      bookId: string;
+      volumes: Array<{ id: string; order: number }>;
+      chapters: Array<{ id: string; volumeId: string | null; order: number }>;
+    }) => {
+      const book = currentBook.value!;
+      const volOrder = new Map(payload.volumes.map((v) => [v.id, v.order]));
+      const chUpdate = new Map(payload.chapters.map((c) => [c.id, c]));
+      return {
+        ...book,
+        volumes: book.volumes.map((v) => ({
+          ...v,
+          order: volOrder.get(v.id) ?? v.order,
+        })),
+        chapters: book.chapters.map((c) => {
+          const next = chUpdate.get(c.id);
+          return next ? { ...c, volumeId: next.volumeId, order: next.order } : c;
+        }),
+      };
+    },
+  );
+
+  const actions = useCatalogActions({
+    workspace,
+    currentBook,
+    trashItems,
+    getGlobalNumbering: () => DEFAULT_NUMBERING_CONFIG,
+    flushPendingSaves: vi.fn(async () => {}),
+    refreshCurrentBookTree: vi.fn(async () => {}),
+    openChapterTab: vi.fn(async () => {}),
+    closeTab: vi.fn(async () => {}),
+    updateTabTitle: vi.fn(),
+    showToast,
+    notifyMutation,
+  });
+
+  return { currentBook, showToast, notifyMutation, actions };
+}
+
+describe("useCatalogActions reorder helpers", () => {
+  beforeEach(() => {
+    reorderCatalogMock.mockReset();
+  });
+
+  it("moveVolumeOrder swaps adjacent volumes and passes all chapters to reorderCatalog", async () => {
+    const { actions, currentBook, showToast, notifyMutation } = createHarness();
+
+    // 边界无操作
+    await actions.moveVolumeOrder("vol_1", -1);
+    await actions.moveVolumeOrder("vol_2", 1);
+    expect(reorderCatalogMock).not.toHaveBeenCalled();
+
+    await actions.moveVolumeOrder("vol_1", 1);
+    expect(reorderCatalogMock).toHaveBeenCalledTimes(1);
+    expect(reorderCatalogMock).toHaveBeenCalledWith({
+      bookId: "bk_1",
+      volumes: [
+        { id: "vol_2", order: 0 },
+        { id: "vol_1", order: 1 },
+      ],
+      chapters: currentBook.value!.chapters.map((c) => ({
+        id: c.id,
+        volumeId: c.volumeId,
+        order: c.order,
+      })),
+    });
+    expect(actions.orderedVolumes.value.map((v) => v.id)).toEqual(["vol_2", "vol_1"]);
+    expect(notifyMutation).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast.mock.calls[0][1]?.label).toBe("撤销");
+
+    // 撤销恢复
+    await showToast.mock.calls[0][1].onClick();
+    expect(actions.orderedVolumes.value.map((v) => v.id)).toEqual(["vol_1", "vol_2"]);
+  });
+
+  it("moveChapterOrder reorders sibling chapters in volumes and at root", async () => {
+    const { actions, showToast, notifyMutation } = createHarness();
+
+    // 边界无操作
+    await actions.moveChapterOrder("ch_1", -1);
+    await actions.moveChapterOrder("ch_3", 1);
+    await actions.moveChapterOrder("ch_r1", -1);
+    await actions.moveChapterOrder("ch_r2", 1);
+    expect(reorderCatalogMock).not.toHaveBeenCalled();
+
+    // 卷内移动
+    await actions.moveChapterOrder("ch_2", -1);
+    expect(reorderCatalogMock).toHaveBeenCalledTimes(1);
+    expect(reorderCatalogMock).toHaveBeenLastCalledWith({
+      bookId: "bk_1",
+      volumes: [
+        { id: "vol_1", order: 0 },
+        { id: "vol_2", order: 1 },
+      ],
+      chapters: [
+        { id: "ch_2", volumeId: "vol_1", order: 0 },
+        { id: "ch_1", volumeId: "vol_1", order: 1 },
+        { id: "ch_3", volumeId: "vol_1", order: 2 },
+      ],
+    });
+    expect(actions.chaptersInVolume("vol_1").map((c) => c.id)).toEqual(["ch_2", "ch_1", "ch_3"]);
+
+    // 根目录移动
+    await actions.moveChapterOrder("ch_r1", 1);
+    expect(reorderCatalogMock).toHaveBeenCalledTimes(2);
+    expect(reorderCatalogMock).toHaveBeenLastCalledWith({
+      bookId: "bk_1",
+      volumes: [
+        { id: "vol_1", order: 0 },
+        { id: "vol_2", order: 1 },
+      ],
+      chapters: [
+        { id: "ch_r2", volumeId: null, order: 0 },
+        { id: "ch_r1", volumeId: null, order: 1 },
+      ],
+    });
+    expect(actions.rootChapters.value.map((c) => c.id)).toEqual(["ch_r2", "ch_r1"]);
+    expect(notifyMutation).toHaveBeenCalledTimes(2);
+    expect(showToast).toHaveBeenCalledTimes(2);
+    expect(showToast.mock.calls[0][1]?.label).toBe("撤销");
+  });
+
+  it("moveChapterToVolume is a no-op when target volume matches current volume", async () => {
+    const { actions, showToast, notifyMutation } = createHarness();
+
+    await actions.moveChapterToVolume("ch_1", "vol_1");
+    await actions.moveChapterToVolume("ch_r1", null);
+    expect(reorderCatalogMock).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+    expect(notifyMutation).not.toHaveBeenCalled();
+  });
+
+  it("moveChapterToVolume appends to target volume and reindexes source volume via applyCatalogReorder", async () => {
+    const { actions, showToast, notifyMutation } = createHarness();
+
+    await actions.moveChapterToVolume("ch_2", "vol_2");
+    expect(reorderCatalogMock).toHaveBeenCalledTimes(1);
+    expect(reorderCatalogMock).toHaveBeenCalledWith({
+      bookId: "bk_1",
+      volumes: [
+        { id: "vol_1", order: 0 },
+        { id: "vol_2", order: 1 },
+      ],
+      chapters: [
+        { id: "ch_4", volumeId: "vol_2", order: 0 },
+        { id: "ch_2", volumeId: "vol_2", order: 1 },
+        { id: "ch_1", volumeId: "vol_1", order: 0 },
+        { id: "ch_3", volumeId: "vol_1", order: 1 },
+      ],
+    });
+    expect(actions.chaptersInVolume("vol_2").map((c) => [c.id, c.order])).toEqual([
+      ["ch_4", 0],
+      ["ch_2", 1],
+    ]);
+    expect(actions.chaptersInVolume("vol_1").map((c) => [c.id, c.order])).toEqual([
+      ["ch_1", 0],
+      ["ch_3", 1],
+    ]);
+    expect(notifyMutation).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast.mock.calls[0][0]).toBe("已调整目录顺序");
+    expect(showToast.mock.calls[0][1]?.label).toBe("撤销");
+
+    // 撤销恢复到来源与目标卷原顺序
+    await showToast.mock.calls[0][1].onClick();
+    expect(actions.chaptersInVolume("vol_1").map((c) => [c.id, c.order])).toEqual([
+      ["ch_1", 0],
+      ["ch_2", 1],
+      ["ch_3", 2],
+    ]);
+    expect(actions.chaptersInVolume("vol_2").map((c) => [c.id, c.order])).toEqual([["ch_4", 0]]);
+  });
+
+  it("moveChapterToVolume supports moving a chapter to root (null)", async () => {
+    const { actions, showToast, notifyMutation } = createHarness();
+
+    await actions.moveChapterToVolume("ch_1", null);
+    expect(reorderCatalogMock).toHaveBeenCalledTimes(1);
+    expect(reorderCatalogMock).toHaveBeenCalledWith({
+      bookId: "bk_1",
+      volumes: [
+        { id: "vol_1", order: 0 },
+        { id: "vol_2", order: 1 },
+      ],
+      chapters: [
+        { id: "ch_r1", volumeId: null, order: 0 },
+        { id: "ch_r2", volumeId: null, order: 1 },
+        { id: "ch_1", volumeId: null, order: 2 },
+        { id: "ch_2", volumeId: "vol_1", order: 0 },
+        { id: "ch_3", volumeId: "vol_1", order: 1 },
+      ],
+    });
+    expect(actions.rootChapters.value.map((c) => [c.id, c.order])).toEqual([
+      ["ch_r1", 0],
+      ["ch_r2", 1],
+      ["ch_1", 2],
+    ]);
+    expect(actions.chaptersInVolume("vol_1").map((c) => [c.id, c.order])).toEqual([
+      ["ch_2", 0],
+      ["ch_3", 1],
+    ]);
+    expect(notifyMutation).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast.mock.calls[0][1]?.label).toBe("撤销");
+  });
+});

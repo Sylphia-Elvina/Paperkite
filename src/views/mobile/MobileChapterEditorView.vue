@@ -352,9 +352,6 @@ function handleMobileConflictFromCatalog(chapterId: string) {
                 @click="ui.plotCardCollapsed = !ui.plotCardCollapsed"
               >
                 <span class="plot-title">章纲</span>
-                <span v-if="ws.outlineSaveState !== 'saved'" class="plot-sync-hint">
-                  {{ ws.outlineSaveState === "saving" ? "保存中…" : "编辑中" }}
-                </span>
               </button>
               <div class="plot-actions">
                 <button
@@ -768,14 +765,6 @@ function handleMobileConflictFromCatalog(chapterId: string) {
   font-weight: 600;
   color: var(--text-secondary);
   flex-shrink: 0;
-}
-
-.plot-sync-hint {
-  font-size: 11px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .plot-actions {

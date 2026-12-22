@@ -8,6 +8,7 @@ import StatsOverviewPanel from "@/components/lobby/StatsOverviewPanel.vue";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore, type LobbyTab } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
+import type { BookMeta } from "@/types/models";
 
 defineProps<{
   appInfo: AppInfo | null;
@@ -18,6 +19,7 @@ const emit = defineEmits<{
   (e: "open-conflicts"): void;
   (e: "open-trash"): void;
   (e: "open-global-search"): void;
+  (e: "open-book-export", book: BookMeta): void;
   (e: "trigger-sync"): void;
 }>();
 
@@ -115,7 +117,11 @@ function selectLobbyTab(tab: LobbyTab) {
     <!-- Right / Main Subview -->
     <main class="lobby-main">
       <Transition :name="ui.isMobileViewport ? 'pk-tab-fade' : ''" mode="out-in">
-        <BookshelfPanel v-if="ui.lobbyTab === 'books'" key="books" />
+        <BookshelfPanel
+          v-if="ui.lobbyTab === 'books'"
+          key="books"
+          @export-book="(book) => emit('open-book-export', book)"
+        />
         <StatsOverviewPanel v-else-if="ui.lobbyTab === 'stats'" key="stats" />
         <SettingsMePanel
           v-else

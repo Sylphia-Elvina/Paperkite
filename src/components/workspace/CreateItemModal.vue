@@ -3,15 +3,16 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { X } from "@lucide/vue";
 import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
-import { computeOrderedTags, joinDunhaoList, parseDunhaoList } from "@/utils/tags";
+import { computeOrderedTags, joinLineList, parseLineList } from "@/utils/tags";
 
-export type CreateModalKind = "volume" | "chapter" | "book-outline" | "note";
+export type CreateModalKind = "volume" | "chapter" | "book-outline" | "note" | "entity";
 
 export type CreateModalPayload =
   | { kind: "volume"; title: string }
   | { kind: "chapter"; title: string; volumeId: string | null }
   | { kind: "book-outline"; title: string }
-  | { kind: "note"; title: string; tags: string[] };
+  | { kind: "note"; title: string; tags: string[] }
+  | { kind: "entity"; title: string; tags: string[] };
 
 const props = defineProps<{
   kind: CreateModalKind;
@@ -43,6 +44,8 @@ const modalTitle = computed(() => {
       return "新建总纲";
     case "note":
       return "新建笔记";
+    case "entity":
+      return "新建设定";
   }
 });
 
@@ -56,6 +59,8 @@ const nameLabel = computed(() => {
       return "总纲名称";
     case "note":
       return "笔记名称";
+    case "entity":
+      return "设定名称";
   }
 });
 
@@ -69,12 +74,19 @@ const namePlaceholder = computed(() => {
       return "输入总纲名称";
     case "note":
       return "输入笔记名称";
+    case "entity":
+      return "输入设定名称";
   }
 });
 
-const existingNoteTags = computed(() =>
-  computeOrderedTags(ws.bookNotes, ws.currentBook?.noteTagOrder ?? []).map((t) => t.name),
-);
+const supportsTags = computed(() => props.kind === "note" || props.kind === "entity");
+
+const existingTags = computed(() => {
+  if (props.kind === "entity") {
+    return computeOrderedTags(ws.entities, ws.currentBook?.entityTagOrder ?? []).map((t) => t.name);
+  }
+  return computeOrderedTags(ws.bookNotes, ws.currentBook?.noteTagOrder ?? []).map((t) => t.name);
+});
 
 const volumeOptions = computed<AppSelectOption[]>(() => [
   { value: "__root__", label: "无" },
@@ -84,7 +96,7 @@ const volumeOptions = computed<AppSelectOption[]>(() => [
   })),
 ]);
 
-const currentTagSet = computed(() => new Set(parseDunhaoList(tagsText.value)));
+const currentTagSet = computed(() => new Set(parseLineList(tagsText.value)));
 
 function resolveVolumeIdValue(): string | null {
   return selectedVolumeId.value === "__root__" ? null : selectedVolumeId.value;
@@ -124,15 +136,15 @@ watch(selectedVolumeId, () => {
   lastAutoPrefix = nextPrefix;
 });
 
-function toggleNoteTag(tag: string) {
-  const list = parseDunhaoList(tagsText.value);
+function toggleTag(tag: string) {
+  const list = parseLineList(tagsText.value);
   const idx = list.indexOf(tag);
   if (idx >= 0) {
     list.splice(idx, 1);
   } else {
     list.push(tag);
   }
-  tagsText.value = joinDunhaoList(list);
+  tagsText.value = joinLineList(list);
 }
 
 function handleSubmit() {
@@ -144,8 +156,10 @@ function handleSubmit() {
     emit("submit", { kind: "chapter", title: trimmed, volumeId: resolveVolumeIdValue() });
   } else if (props.kind === "book-outline") {
     emit("submit", { kind: "book-outline", title: trimmed });
+  } else if (props.kind === "entity") {
+    emit("submit", { kind: "entity", title: trimmed, tags: parseLineList(tagsText.value) });
   } else {
-    emit("submit", { kind: "note", title: trimmed, tags: parseDunhaoList(tagsText.value) });
+    emit("submit", { kind: "note", title: trimmed, tags: parseLineList(tagsText.value) });
   }
 }
 
@@ -192,27 +206,27 @@ onMounted(async () => {
             />
           </label>
 
-          <template v-if="kind === 'note'">
+          <template v-if="supportsTags">
             <label class="field">
-              <span>标签（可选，多个用中文顿号「、」分隔）</span>
-              <input
+              <span>标签（可选，每行一个）</span>
+              <textarea
                 v-model="tagsText"
-                type="text"
-                placeholder="输入标签，多个用中文顿号「、」分隔"
-                @keyup.enter="handleSubmit"
+                class="tags-textarea"
+                rows="3"
+                placeholder="每行输入一个标签"
                 @keyup.esc="emit('close')"
               />
             </label>
 
-            <div v-if="existingNoteTags.length > 0" class="quick-tags">
+            <div v-if="existingTags.length > 0" class="quick-tags">
               <span class="qt-lbl">已有标签：</span>
               <button
-                v-for="tag in existingNoteTags"
+                v-for="tag in existingTags"
                 :key="tag"
                 type="button"
                 class="qt-chip"
                 :class="{ active: currentTagSet.has(tag) }"
-                @click="toggleNoteTag(tag)"
+                @click="toggleTag(tag)"
               >
                 {{ tag }}
               </button>
@@ -317,9 +331,23 @@ onMounted(async () => {
 }
 
 .field input:focus,
-.select-input:focus {
+.select-input:focus,
+.tags-textarea:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+.tags-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  min-height: 72px;
 }
 
 .quick-tags {

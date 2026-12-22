@@ -23,7 +23,7 @@ import { useDialogStore } from "@/stores/dialog";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { EntityCard, WorkspaceSearchMatch } from "@/types/models";
+import type { BookMeta, EntityCard, WorkspaceSearchMatch } from "@/types/models";
 import { buildEditableContextMenu } from "@/utils/editorContextMenu";
 import BookWorkspaceView from "@/views/BookWorkspaceView.vue";
 import LobbyView from "@/views/LobbyView.vue";
@@ -49,6 +49,8 @@ const showGlobalSearch = ref(false);
 const showSnapshotModal = ref(false);
 const showTrashModal = ref(false);
 const showTransferModal = ref(false);
+const transferTargetBook = ref<BookMeta | null>(null);
+const transferExportOnly = ref(false);
 const showSyncModal = ref(false);
 const showConflictModal = ref(false);
 const focusedConflictChapterId = ref<string | null>(null);
@@ -101,6 +103,24 @@ function openEntityFromPopover(entityId: string) {
 function openConflictMerger(chapterId: string | null = null) {
   focusedConflictChapterId.value = chapterId;
   showConflictModal.value = true;
+}
+
+function openWorkspaceTransferModal() {
+  transferTargetBook.value = null;
+  transferExportOnly.value = false;
+  showTransferModal.value = true;
+}
+
+function openBookExportModal(book: BookMeta) {
+  transferTargetBook.value = book;
+  transferExportOnly.value = true;
+  showTransferModal.value = true;
+}
+
+function closeTransferModal() {
+  showTransferModal.value = false;
+  transferTargetBook.value = null;
+  transferExportOnly.value = false;
 }
 
 async function handleStatusSyncClick() {
@@ -230,7 +250,7 @@ function handleAppBackNavigation(): boolean {
     return true;
   }
   if (showTransferModal.value) {
-    showTransferModal.value = false;
+    closeTransferModal();
     return true;
   }
 
@@ -303,7 +323,7 @@ async function handleGlobalKeydown(event: KeyboardEvent) {
     else if (showGlobalSearch.value) showGlobalSearch.value = false;
     else if (showSnapshotModal.value) showSnapshotModal.value = false;
     else if (showTrashModal.value) showTrashModal.value = false;
-    else if (showTransferModal.value) showTransferModal.value = false;
+    else if (showTransferModal.value) closeTransferModal();
     else if (ui.focusMode) ui.toggleFocusMode();
   }
 }
@@ -407,6 +427,7 @@ onBeforeUnmount(() => {
           @open-conflicts="openConflictMerger(null)"
           @open-trash="showTrashModal = true"
           @open-global-search="showGlobalSearch = true"
+          @open-book-export="openBookExportModal"
           @trigger-sync="handleStatusSyncClick"
         />
         <BookWorkspaceView
@@ -414,7 +435,7 @@ onBeforeUnmount(() => {
           ref="bookWorkspaceRef"
           key="book"
           @open-snapshots="showSnapshotModal = true"
-          @open-transfer="showTransferModal = true"
+          @open-transfer="openWorkspaceTransferModal"
           @open-trash="showTrashModal = true"
           @open-conflict="openConflictMerger"
           @trigger-sync="handleStatusSyncClick"
@@ -462,7 +483,12 @@ onBeforeUnmount(() => {
       <TrashModal v-if="showTrashModal" @close="showTrashModal = false" />
     </Transition>
     <Transition name="pk-modal">
-      <TransferModal v-if="showTransferModal" @close="showTransferModal = false" />
+      <TransferModal
+        v-if="showTransferModal"
+        :target-book="transferTargetBook"
+        :export-only="transferExportOnly"
+        @close="closeTransferModal"
+      />
     </Transition>
     <Transition name="pk-modal">
       <SyncSettingsModal

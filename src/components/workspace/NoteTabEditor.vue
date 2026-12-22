@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Trash2 } from "@lucide/vue";
+import ChipListEditor from "@/components/common/ChipListEditor.vue";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { formatErrorMessage } from "@/utils/error";
-import { computeOrderedTags, joinDunhaoList, parseDunhaoList } from "@/utils/tags";
+import { computeOrderedTags } from "@/utils/tags";
+
+const AUTO_SAVE_DELAY_MS = 2000;
 
 const props = defineProps<{
   noteId: string;
@@ -21,9 +24,9 @@ const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 
 const title = ref("");
-const tagsText = ref("");
+const tags = ref<string[]>([]);
 const content = ref("");
-const saveState = ref<"saved" | "saving" | "dirty">("saved");
+const dirty = ref(false);
 let saveTimer: number | null = null;
 const loadedId = ref<string | null>(null);
 let isDeleted = false;
@@ -38,32 +41,30 @@ const existingNoteTags = computed(() =>
   computeOrderedTags(ws.bookNotes, ws.currentBook?.noteTagOrder ?? []).map((t) => t.name),
 );
 
-const currentTagSet = computed(() => new Set(parseDunhaoList(tagsText.value)));
-
 function hydrate() {
   isDeleted = false;
   if (props.noteId === "new") {
     title.value = "";
-    tagsText.value = "";
+    tags.value = [];
     content.value = "";
-    saveState.value = "saved";
+    dirty.value = false;
     loadedId.value = "new";
     return;
   }
   const note = ws.bookNotes.find((n) => n.id === props.noteId);
   if (!note) return;
-  if (loadedId.value === note.id && saveState.value !== "saved") return;
+  if (loadedId.value === note.id && (dirty.value || saveTimer !== null)) return;
   title.value = note.title;
-  tagsText.value = joinDunhaoList(note.tags);
+  tags.value = [...note.tags];
   content.value = note.content;
-  saveState.value = "saved";
+  dirty.value = false;
   loadedId.value = note.id;
 }
 
 watch(
   () => {
     const note = ws.bookNotes.find((n) => n.id === props.noteId);
-    return [props.noteId, note?.updatedAt ?? "", note?.tags.join("、") ?? ""] as const;
+    return [props.noteId, note?.updatedAt ?? "", note?.tags.join("\n") ?? ""] as const;
   },
   () => hydrate(),
   { immediate: true },
@@ -76,45 +77,36 @@ async function saveNow(options?: { suppressEmitSaved?: boolean }) {
     saveTimer = null;
   }
   if (!title.value.trim() && !content.value.trim()) return;
-  saveState.value = "saving";
   try {
-    const tags = parseDunhaoList(tagsText.value);
     const saved = await ws.saveNote({
       id: activeNoteId.value,
       scope: "book",
       bookId: ws.currentBook.id,
       title: title.value.trim() || "无标题笔记",
-      tags,
+      tags: [...tags.value],
       content: content.value,
     });
     loadedId.value = saved.id;
-    saveState.value = "saved";
+    dirty.value = false;
     if (!options?.suppressEmitSaved) {
       emit("saved", saved.id);
     }
   } catch (err) {
-    saveState.value = "dirty";
+    dirty.value = true;
     ws.errorMessage = formatErrorMessage(err);
   }
 }
 
 function scheduleSave() {
-  saveState.value = "dirty";
+  dirty.value = true;
   if (saveTimer !== null) window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     void saveNow();
-  }, 1000);
+  }, AUTO_SAVE_DELAY_MS);
 }
 
-function toggleTagChip(tag: string) {
-  const list = parseDunhaoList(tagsText.value);
-  const idx = list.indexOf(tag);
-  if (idx >= 0) {
-    list.splice(idx, 1);
-  } else {
-    list.push(tag);
-  }
-  tagsText.value = joinDunhaoList(list);
+function handleTagsUpdate(next: string[]) {
+  tags.value = next;
   scheduleSave();
 }
 
@@ -185,36 +177,18 @@ onBeforeUnmount(() => {
           placeholder="输入笔记标题……"
           @input="scheduleSave"
         />
-        <div class="head-actions">
-          <span class="save-chip">
-            {{ saveState === "saving" ? "保存中…" : saveState === "dirty" ? "待保存" : "已保存" }}
-          </span>
-        </div>
       </div>
 
       <div class="tag-section">
-        <div class="tag-bar">
-          <input
-            v-model="tagsText"
-            class="tag-input"
-            type="text"
-            placeholder="输入标签，多个用中文顿号「、」分隔"
-            @input="scheduleSave"
-          />
-        </div>
-        <div v-if="existingNoteTags.length > 0" class="quick-tags">
-          <span class="qt-lbl">已有标签：</span>
-          <button
-            v-for="tag in existingNoteTags"
-            :key="tag"
-            type="button"
-            class="qt-chip"
-            :class="{ active: currentTagSet.has(tag) }"
-            @click="toggleTagChip(tag)"
-          >
-            {{ tag }}
-          </button>
-        </div>
+        <ChipListEditor
+          :model-value="tags"
+          variant="tag"
+          empty-placeholder="添加标签"
+          editor-placeholder="每行输入一个标签"
+          popover-title="编辑标签"
+          :suggestions="existingNoteTags"
+          @update:model-value="handleTagsUpdate"
+        />
       </div>
 
       <textarea
@@ -270,90 +244,9 @@ onBeforeUnmount(() => {
   outline: none;
 }
 
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.save-chip {
-  font-size: 12px;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.more-menu-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.more-menu-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .tag-section {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.tag-bar {
-  display: flex;
-}
-
-.tag-input {
-  width: 100%;
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
-  font-size: 12.5px;
-  color: var(--text-primary);
-}
-
-.tag-input:focus {
-  outline: none;
-  border-color: var(--accent);
-  background: var(--bg-canvas);
-}
-
-.quick-tags {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-}
-
-.qt-lbl {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.qt-chip {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  border: 1px solid transparent;
-}
-
-.qt-chip:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.qt-chip.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
 }
 
 .note-textarea {

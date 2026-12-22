@@ -5,6 +5,32 @@
 
 ---
 
+## 2026-12-22 — v1.1.2：软件图标焕新、标签别名交互升级、书架导出入口与 P1 架构重构
+
+### 缺陷修复
+- **修复版本更新说明不支持 Markdown 渲染**（`SettingsAboutPage.vue`）：将更新日志由 `<pre>` 纯文本展示切换为 `renderSafeMarkdown` 安全渲染，补齐标题、列表、粗体、代码与引用排版样式，并拦截内部 `http(s)` 链接点击以通过外部浏览器安全打开。
+
+### 新增与优化
+- **双端软件图标焕新与去黑底适配**（`src-tauri/icons/*`, `src/assets/app-icon.png`, `SettingsAboutPage.vue`）：
+  - 基于新纸鸢钢笔源图完成边缘去黑底与亚像素抗锯齿处理，生成全平台透明圆角图标（Windows `.ico` / 桌面 PNG / 软件内「关于」页）及暖米白 `#FCF8F1` 满铺无套娃 Android 自适应图标，并清理旧版紫色 SVG 源图。
+- **统一 2 秒无感自动保存、新建设定弹窗落盘与设定页零抖动**（`EntityTabEditor.vue`, `NoteTabEditor.vue`, `OutlineTabEditor.vue`, `useChapterDraft.ts`, `CreateItemModal.vue`, `EntityListSidebar.vue`, `DesktopBookWorkspace.vue`, `MobileChapterEditorView.vue`, `ui.ts`）：
+  - 设定、大纲、笔记及正文顶部内嵌「章纲」卡片停笔自动保存统一调整为与章节正文一致的 `2000ms`，并移除编辑页与内嵌章纲的保存状态提示（仅保留底栏章节正文保存状态）。
+  - 新建设定统一接入 `CreateItemModal` 弹窗输入名称与可选标签后立即落盘并自动进入编辑模式，消除未落盘草稿态。
+  - 设定页滚动容器启用 `scrollbar-gutter: stable` 消除切换预览/编辑时的水平抖动，编辑态顶栏与预览态统一显示「设定档案」并锁定顶栏高度消除分割线跳动。
+- **全局换行分隔胶囊/灰底圆角矩形标签别名体系、命中蓝底高亮与双端悬浮卡统一**（`tags.ts`, `ChipListEditor.vue`, `SingleLineTagRow.vue`, `NoteTabEditor.vue`, `EntityArchivePreview.vue`, `EntityEditForm.vue`, `EntityPopover.vue`, `MobileEntityPreviewSheet.vue`, `EntityListSidebar.vue`, `NoteListSidebar.vue`, `CreateItemModal.vue`, `TagManagerModal.vue`）：
+  - 移除常驻全宽标签栏与顿号分隔，封装通用 `ChipListEditor.vue`：默认展示标签胶囊或灰底微圆角矩形别名（0 项时展示极淡虚线占位块），点击弹出按行分隔的多行编辑浮层（标签附带已有标签点选）；新建弹窗内采用紧凑多行文本框。
+  - 设定编辑页、设定预览页、正文悬浮卡、移动端底部预览抽屉 4 处别名统一展示为灰底微圆角矩形块（避免外文间隔号歧义），悬浮卡与移动端预览命中别名时直接高亮对应矩形为半透明蓝底，移除冗余「当前命中」文本；设定预览页标签行补齐「标签」前缀与淡蓝强调色，高亮状态徽标另起独立一行；双端正文悬浮卡统一信息顺序为「主设定名 → 别名 → 标签（带「标签」前缀）→ 其他内容」；全站标签胶囊统一为淡蓝强调色。
+  - 设定列表副标题改为单行胶囊标签、笔记列表移除正文摘要仅保留单行胶囊标签（新增 `SingleLineTagRow.vue` 动态测宽并折叠溢出项为 `+N` 灰底提示胶囊，桌面悬停查看全部标签、移动端点击弹出轻气泡）。
+- **书架卡片新增「导出书籍」入口**（`BookshelfPanel.vue`, `TransferModal.vue`, `LobbyView.vue`, `App.vue`）：
+  - 在书架卡片操作菜单新增「导出书籍」项，通过只读 `get_book_tree` 复用现有 `TransferModal` 仅导出模式并由 `App.vue` 统一托管（完整支持 `Esc` 与 Android 返回键关闭）。
+
+### 架构重构与废弃清理
+- **拆分 `EntityTabEditor.vue` 与 `SettingsMePanel.vue`**：`EntityTabEditor.vue` 拆分为 `entity/EntityArchivePreview.vue`、`entity/EntityEditForm.vue` 与轻量外层容器；`SettingsMePanel.vue` 拆分为 `settings/Settings{Appearance,Editor,Numbering,Storage,About}Page.vue` 与共享样式，保持视觉与行为零回归。
+- **收敛目录与大纲调序/移卷重复逻辑**（`useCatalogActions.ts`, `useCatalogActions.test.ts`, `CatalogSidebar.vue`, `OutlineListSidebar.vue`）：将 `moveVolumeOrder`、`moveChapterOrder`、`moveChapterToVolume` 统一收口至 `applyCatalogReorder` 并补齐单测，移除两侧边栏重复实现及旧版漏排原卷顺序的问题。
+- **移除 `parseDunhaoList` / `joinDunhaoList`**（`src/utils/tags.ts`）：原因——标签与别名全面切换为无标点歧义的按行分隔（`parseLineList` / `joinLineList`），且持久化层已为字符串数组 `string[]`，无需保留顿号解析逻辑。
+
+---
+
 ## 2026-12-22 — v1.1.1：资料体系交互升级、长按排序联动与 Windows 升级确认页
 
 ### 缺陷修复
