@@ -36,6 +36,16 @@ export type QuickToolId =
 export type MobileBookTab = "book" | "entities" | "outlines" | "notes";
 export type MobileBookPage = "hub" | "chapter" | "detail" | "search";
 export type NavTransitionDirection = "forward" | "back" | "none";
+export type OutlineGroupTab = "book" | "volume" | "chapter";
+
+export interface BookSidebarViewState {
+  outlineGroup: OutlineGroupTab;
+  outlineCollapsedVolumeIds: string[];
+  entityTagGroup: string;
+  entityFilterText: string;
+  noteTagGroup: string;
+  noteFilterText: string;
+}
 
 export type MobileLeftDetail =
   | { kind: "entity"; id: string }
@@ -342,6 +352,82 @@ export const useUiStore = defineStore("ui", () => {
   const mobileLeftDetail = ref<MobileLeftDetail | null>(null);
   const mobileBottomSheetOpen = ref(false);
   const mobileEntityPreview = ref<MobileEntityPreview | null>(null);
+
+  // Persistent per-book sidebar view state (survives mobile page transitions & tab switches)
+  const bookSidebarStates = ref<Record<string, BookSidebarViewState>>({});
+
+  function ensureBookSidebarState(bookId: string): BookSidebarViewState {
+    let state = bookSidebarStates.value[bookId];
+    if (!state) {
+      state = {
+        outlineGroup: "book",
+        outlineCollapsedVolumeIds: [],
+        entityTagGroup: "__all__",
+        entityFilterText: "",
+        noteTagGroup: "__all__",
+        noteFilterText: "",
+      };
+      bookSidebarStates.value[bookId] = state;
+    }
+    return state;
+  }
+
+  function getBookSidebarState(bookId: string | null | undefined): BookSidebarViewState {
+    if (!bookId) {
+      return {
+        outlineGroup: "book",
+        outlineCollapsedVolumeIds: [],
+        entityTagGroup: "__all__",
+        entityFilterText: "",
+        noteTagGroup: "__all__",
+        noteFilterText: "",
+      };
+    }
+    return ensureBookSidebarState(bookId);
+  }
+
+  function setOutlineGroup(bookId: string, tab: OutlineGroupTab) {
+    ensureBookSidebarState(bookId).outlineGroup = tab;
+  }
+
+  function isOutlineVolumeCollapsed(bookId: string | null | undefined, volumeId: string): boolean {
+    if (!bookId) return false;
+    return ensureBookSidebarState(bookId).outlineCollapsedVolumeIds.includes(volumeId);
+  }
+
+  function toggleOutlineVolumeCollapse(bookId: string, volumeId: string) {
+    const list = ensureBookSidebarState(bookId).outlineCollapsedVolumeIds;
+    const idx = list.indexOf(volumeId);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    } else {
+      list.push(volumeId);
+    }
+  }
+
+  function expandOutlineVolume(bookId: string, volumeId: string) {
+    const list = ensureBookSidebarState(bookId).outlineCollapsedVolumeIds;
+    const idx = list.indexOf(volumeId);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+  }
+
+  function setEntityTagGroup(bookId: string, tag: string) {
+    ensureBookSidebarState(bookId).entityTagGroup = tag;
+  }
+
+  function setEntityFilterText(bookId: string, text: string) {
+    ensureBookSidebarState(bookId).entityFilterText = text;
+  }
+
+  function setNoteTagGroup(bookId: string, tag: string) {
+    ensureBookSidebarState(bookId).noteTagGroup = tag;
+  }
+
+  function setNoteFilterText(bookId: string, text: string) {
+    ensureBookSidebarState(bookId).noteFilterText = text;
+  }
 
   const isDark = computed(() => theme.value === "dark");
 
@@ -783,6 +869,16 @@ export const useUiStore = defineStore("ui", () => {
     backFromMobileDetail,
     openMobileLeftDrawer,
     closeMobileLeftDrawer,
+    bookSidebarStates,
+    getBookSidebarState,
+    setOutlineGroup,
+    isOutlineVolumeCollapsed,
+    toggleOutlineVolumeCollapse,
+    expandOutlineVolume,
+    setEntityTagGroup,
+    setEntityFilterText,
+    setNoteTagGroup,
+    setNoteFilterText,
     openMobileLeftDetail,
     backFromMobileLeftDetail,
     openMobileBottomSheet,

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  MoreHorizontal,
   NotebookPen,
   Pin,
   PinOff,
@@ -63,6 +64,32 @@ const mobilePreviewCard = computed<EntityCard | null>(() => {
   if (!ui.mobileEntityPreview) return null;
   return ws.entityById.get(ui.mobileEntityPreview.entityId) ?? null;
 });
+
+const drawerEntityEditorRef = ref<InstanceType<typeof EntityTabEditor> | null>(null);
+const drawerOutlineEditorRef = ref<InstanceType<typeof OutlineTabEditor> | null>(null);
+const drawerNoteEditorRef = ref<InstanceType<typeof NoteTabEditor> | null>(null);
+
+const canShowDrawerDetailMoreMenu = computed(() => {
+  const detail = ui.mobileLeftDetail;
+  if (!detail) return false;
+  if (detail.kind === "outline") return true;
+  if (detail.kind === "entity" || detail.kind === "note") {
+    return detail.id !== "new";
+  }
+  return false;
+});
+
+function openDrawerDetailMoreMenu(event: MouseEvent) {
+  const detail = ui.mobileLeftDetail;
+  if (!detail) return;
+  if (detail.kind === "entity") {
+    drawerEntityEditorRef.value?.openMoreMenu(event);
+  } else if (detail.kind === "outline") {
+    drawerOutlineEditorRef.value?.openMoreMenu(event);
+  } else if (detail.kind === "note") {
+    drawerNoteEditorRef.value?.openMoreMenu(event);
+  }
+}
 
 const mobileLeftDetailTitle = computed(() => {
   const detail = ui.mobileLeftDetail;
@@ -426,10 +453,20 @@ function handleMobileConflictFromCatalog(chapterId: string) {
                   <span>{{ ui.mobileLeftDetail.kind === "entity-appearances" ? "返回设定" : "返回列表" }}</span>
                 </button>
                 <span class="drawer-detail-title">{{ mobileLeftDetailTitle }}</span>
+                <button
+                  v-if="canShowDrawerDetailMoreMenu"
+                  type="button"
+                  class="drawer-more-btn"
+                  title="更多操作"
+                  @click.stop="openDrawerDetailMoreMenu"
+                >
+                  <MoreHorizontal :size="18" />
+                </button>
               </div>
               <div class="drawer-detail-body">
                 <EntityTabEditor
                   v-if="ui.mobileLeftDetail.kind === 'entity'"
+                  ref="drawerEntityEditorRef"
                   :entity-id="ui.mobileLeftDetail.id"
                   @saved="(id) => ui.openMobileLeftDetail({ kind: 'entity', id })"
                   @deleted="ui.mobileLeftDetail = null"
@@ -444,12 +481,14 @@ function handleMobileConflictFromCatalog(chapterId: string) {
                 />
                 <OutlineTabEditor
                   v-else-if="ui.mobileLeftDetail.kind === 'outline'"
+                  ref="drawerOutlineEditorRef"
                   :scope-key="ui.mobileLeftDetail.scopeKey"
                   :scope="ui.mobileLeftDetail.scope"
                   :title="ui.mobileLeftDetail.title"
                 />
                 <NoteTabEditor
                   v-else-if="ui.mobileLeftDetail.kind === 'note'"
+                  ref="drawerNoteEditorRef"
                   :note-id="ui.mobileLeftDetail.id"
                   @saved="(id) => ui.openMobileLeftDetail({ kind: 'note', id })"
                   @deleted="ui.mobileLeftDetail = null"
@@ -867,13 +906,28 @@ function handleMobileConflictFromCatalog(chapterId: string) {
 
 .drawer-detail-head {
   height: 46px;
-  padding: 0 10px;
+  padding: 0 8px 0 10px;
   display: flex;
   align-items: center;
   gap: 8px;
   background: var(--bg-chrome);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+.drawer-more-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.drawer-more-btn:active {
+  background: var(--bg-hover);
 }
 
 .drawer-back-btn {

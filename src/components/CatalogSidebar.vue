@@ -20,6 +20,7 @@ import CatalogContextMenu, {
 } from "@/components/catalog/CatalogContextMenu.vue";
 import CatalogNumberingPopover from "@/components/catalog/CatalogNumberingPopover.vue";
 import CatalogRenumberModal from "@/components/catalog/CatalogRenumberModal.vue";
+import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
 import CreateItemModal, {
   type CreateModalKind,
   type CreateModalPayload,
@@ -332,7 +333,7 @@ function openContextMenu(event: MouseEvent, kind: "volume" | "chapter", id: stri
   showNumberingPopover.value = false;
   showReorganizeMenu.value = false;
   const menuWidth = 168;
-  const menuHeight = ui.isMobileViewport ? 220 : kind === "volume" ? 112 : 80;
+  const menuHeight = ui.isMobileViewport ? 220 : kind === "volume" ? 132 : 124;
   const x = Math.min(event.clientX, window.innerWidth - menuWidth - 8);
   const y = Math.min(event.clientY, window.innerHeight - menuHeight - 8);
   contextMenu.value = { kind, id, x: Math.max(8, x), y: Math.max(8, y) };
@@ -369,6 +370,20 @@ async function moveChapterStep(ch: ChapterMeta, delta: -1 | 1) {
     ws.orderedVolumes.map((v, order) => ({ id: v.id, order })),
     siblings.map((c, order) => ({ id: c.id, volumeId: ch.volumeId, order })),
   );
+}
+
+const moveTargetChapter = ref<ChapterMeta | null>(null);
+
+function openMoveToVolumeModal(ch: ChapterMeta) {
+  closeContextMenu();
+  moveTargetChapter.value = ch;
+}
+
+async function handleSelectTargetVolume(targetVolumeId: string | null) {
+  const ch = moveTargetChapter.value;
+  moveTargetChapter.value = null;
+  if (!ch) return;
+  await moveChapterToVolume(ch, targetVolumeId);
 }
 
 async function moveChapterToVolume(ch: ChapterMeta, targetVolumeId: string | null) {
@@ -676,9 +691,18 @@ onBeforeUnmount(() => {
       @rename="startRename"
       @move-volume="moveVolumeStep"
       @move-chapter="moveChapterStep"
-      @move-chapter-to-volume="moveChapterToVolume"
+      @open-move-to-volume="openMoveToVolumeModal"
       @delete-volume="handleDeleteVolume"
       @delete-chapter="handleDeleteChapter"
+    />
+
+    <MoveToVolumeModal
+      v-if="moveTargetChapter"
+      :chapter-title="moveTargetChapter.title"
+      :current-volume-id="moveTargetChapter.volumeId"
+      :volumes="ws.orderedVolumes"
+      @close="moveTargetChapter = null"
+      @select="handleSelectTargetVolume"
     />
 
     <!-- Standalone Create Volume / Chapter Modal -->

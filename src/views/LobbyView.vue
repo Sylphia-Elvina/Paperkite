@@ -254,7 +254,7 @@ function selectLobbyTab(tab: LobbyTab) {
   border-radius: var(--radius-sm);
   font-size: 11px;
   color: var(--text-secondary);
-  transition: color 150ms ease, transform 130ms ease;
+  transition: color 90ms ease, transform 90ms ease;
 }
 
 .mb-nav-btn:active {

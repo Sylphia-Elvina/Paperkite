@@ -25,6 +25,8 @@ ManifestDPIAwareness PerMonitorV2
 {{/if}}
 
 !include MUI2.nsh
+!include nsDialogs.nsh
+!include WinMessages.nsh
 !include FileFunc.nsh
 !include x64.nsh
 !include WordFunc.nsh
@@ -240,7 +242,11 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
-; 4. Choose install directory page (skipped automatically on upgrade or passive mode)
+; 4. Read-only upgrade confirmation page (shown only on interactive overwrite installs)
+!include "${TAURIDIR}\windows\pages\upgrade-confirm.nsh"
+Page custom PageUpgradeConfirm
+
+; 5. Choose install directory page (skipped automatically on upgrade or passive mode)
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfUpgradeOrPassive
 !insertmacro MUI_PAGE_DIRECTORY
 
@@ -306,6 +312,23 @@ LangString choowHowToInstall 0 ""
   !include "{{this}}"
 {{/each}}
 
+!ifdef LANG_SIMPCHINESE
+  LangString upgradeConfirmHeader ${LANG_SIMPCHINESE} "确认更新安装"
+  LangString upgradeConfirmSubHeader ${LANG_SIMPCHINESE} "检测到已安装的 ${PRODUCTNAME}，将在原目录执行覆盖更新。"
+  LangString upgradeConfirmIntro ${LANG_SIMPCHINESE} "安装程序检测到当前系统已安装 ${PRODUCTNAME}。继续安装将在原有目录中覆盖更新程序文件，您的个人作品与本地数据将被完整保留。"
+  LangString upgradeConfirmVersion ${LANG_SIMPCHINESE} "当前版本：$ExistingVersion  →  更新版本：${VERSION}"
+  LangString upgradeConfirmPathLabel ${LANG_SIMPCHINESE} "当前安装路径（不可更改）："
+  LangString upgradeConfirmTip ${LANG_SIMPCHINESE} "请确认以上信息后点击“下一步”开始更新。如需更换安装路径，请先卸载现有版本。"
+!endif
+!ifdef LANG_ENGLISH
+  LangString upgradeConfirmHeader ${LANG_ENGLISH} "Confirm Update"
+  LangString upgradeConfirmSubHeader ${LANG_ENGLISH} "An existing installation of ${PRODUCTNAME} was detected."
+  LangString upgradeConfirmIntro ${LANG_ENGLISH} "Setup detected an existing installation of ${PRODUCTNAME}. Continuing will update the application files in the existing directory while preserving your local data."
+  LangString upgradeConfirmVersion ${LANG_ENGLISH} "Current version: $ExistingVersion  ->  New version: ${VERSION}"
+  LangString upgradeConfirmPathLabel ${LANG_ENGLISH} "Current installation location (read-only):"
+  LangString upgradeConfirmTip ${LANG_ENGLISH} "Click Next to proceed with the update. To change the installation directory, please uninstall the existing version first."
+!endif
+
 Function .onInit
   ${GetParameters} $InstallerArgs
   ${GetOptions} $InstallerArgs "/P" $PassiveMode
@@ -359,13 +382,14 @@ Function .onInit
     !insertmacro MULTIUSER_INIT
   !endif
 
+  ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
+
   ; Abort downgrades if they are disabled, in the modes that skip interactive choices:
   ; silent, passive and update
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
   ${OrIf} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
-    ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
     ${If} $ExistingVersion != ""
       nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion
       Pop $VersionCompareResult

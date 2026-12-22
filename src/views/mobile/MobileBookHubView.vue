@@ -705,7 +705,7 @@ defineExpose({
   border-radius: var(--radius-sm);
   font-size: 11px;
   color: var(--text-secondary);
-  transition: color 150ms ease, transform 140ms ease;
+  transition: color 90ms ease, transform 90ms ease;
 }
 
 .hub-nav-btn:active {
@@ -719,7 +719,7 @@ defineExpose({
 
 .hub-nav-btn.active .nav-icon {
   transform: translateY(-1px);
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .spin {

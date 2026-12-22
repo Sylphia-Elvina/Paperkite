@@ -11,28 +11,29 @@
 
 1. **离线优先与原子存盘**：本地文件系统为主数据源；所有写入采用「写临时文件 → `sync_all` → 原子重命名」防止断电或异常退出损坏稿件。
 2. **正文纯文本无侵入**：小说正文保持极致纯文本；自动词库高亮、角色悬浮卡、未来批注等功能通过动态装饰层或外挂独立文件实现，保持正文干净导出。
-3. **冲突永不静默覆盖**：双端离线修改同一文件时，保留较新版本并落盘冲突副本，由用户通过左右 Diff 视图合并；WebDAV 凭证仅使用系统安全存储，严禁写入工作区目录或上传云端。
+3. **冲突永不静默覆盖与敏感数据隔离**：双端离线修改同一文件时，保留较新版本并落盘冲突副本，由用户通过左右 Diff 视图合并；WebDAV 凭证仅使用系统安全存储，运行日志独立存放于 `<appDataDir>/logs/`，严禁写入工作区目录或上传云端。
 4. **可演进的数据与接口**：持久化 JSON 统一携带 `schemaVersion` 与 `extensions` 扩展字段；同步层（`SyncProvider`）、导出层（`Exporter`）、编辑器扩展均面向接口设计，保持插件化扩展能力。
 5. **WebDAV 防限流设计**：增量同步基于云端 `sync-manifest.json` 单次请求比对差异，配合防抖节流与 429 指数退避，兼容坚果云免费版等服务。
 6. **文案直白无冗余举例与严格脱敏**：所有界面文案、输入框占位符与操作说明均应优先使用清晰直接的功能描述，能把功能说清楚就不举例；确需示例数据（如自动化测试、格式预览、文档示意图）时必须彻底脱敏，仅使用中性通用占位词（如「测试作品」「角色甲」「标签一」），严禁包含任何涉及真实个人或特定创作项目的专有名词。
 
-## 发布与双端自动构建约定
+## Git 提交、发布与双端自动构建约定
 
-- **严禁发版时在本地构建安装包**：Windows（NSIS/MSI）与 Android（APK）双端安装包均已配置 GitHub Actions 云端流水线（`.github/workflows/release.yml`）。日常发版与“构建 X.Y.Z 版本安装包”类需求一律走云端自动构建，**不要**在本地执行 `npm run tauri build` / `tauri:build:win`（除非用户明确要求本地排查打包问题）。
+- **Git 提交信息（`commit -m`）规范**：提交标题与简明正文尽量使用中文描述，常见开发圈固定英文词汇（如 `feat`、`fix`、`docs`、`refactor`、`release`、`CI`、`IPC` 等）可保留。
+- **严禁发版时在本地构建安装包**：Windows（NSIS）与 Android（APK）双端安装包均已配置 GitHub Actions 云端流水线（`.github/workflows/release.yml`）。日常发版与“构建 X.Y.Z 版本安装包”类需求一律走云端自动构建，**不要**在本地执行 `npm run tauri build` / `tauri:build:win`（除非用户明确要求本地排查打包问题）。
 - **标准发版流程**：
-  1. 同步更新版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`，以及前端回退默认版本），确保 `Cargo.toml` 与 `package.json` 版本号严格一致。
-  2. 本地仅运行快速校验：`npm run typecheck`、`CI= npm run test`、`npm run build`、`cargo test --lib --manifest-path src-tauri/Cargo.toml`。
+  1. 若用户未明确指定版本号，发版前先确认目标版本号；再同步更新版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 及前端回退默认版本），确保 `Cargo.toml` 与 `package.json` 版本号严格一致。
+  2. 本地仅运行快速校验：`npm run typecheck`、`CI= npm run test`（Windows PowerShell 下为 `$env:CI=''; npm run test`）、`npm run build`、`cargo test --lib --manifest-path src-tauri/Cargo.toml`。
   3. 回写 `docs/changelog.md` 与 `docs/progress.md`，提交并推送 `main` 分支后，创建**附注标签（Annotated Tag）**并推送，自动触发 GitHub Actions 并行构建双端安装包并发布至 GitHub Releases。
-  4. **Release 中文说明自动注入**：`.github/workflows/release.yml` 会在发布时自动提取附注标签的注释正文作为 GitHub Release 说明（并同步展示于软件内「检查更新」弹窗）；若无正文才回退 GitHub 默认英文日志。因此发版打标签时务必使用 `git tag -a vX.Y.Z` 写入面向用户的简明中文更新日志（首行可写 `Paperkite vX.Y.Z`，流水线会自动去重首行标题；事后如需微调可通过本机已登录的 `gh release edit` 修正）。
+  4. **Release 中文说明自动注入**：`.github/workflows/release.yml` 会在发布时通过 GitHub API 自动提取附注标签的注释正文作为 GitHub Release 说明（并同步展示于软件内「检查更新」弹窗）；若无正文才回退 GitHub 默认英文日志。因此发版打标签时务必使用 `git tag -a --cleanup=verbatim vX.Y.Z` 写入面向用户的简明中文更新日志（`--cleanup=verbatim` 防止 Git 剥离 Markdown `###` 标题；首行可写 `Paperkite vX.Y.Z`，流水线会自动去重首行标题；事后如需微调可通过本机已登录的 `gh release edit` 修正）。
 
 ## 文档地图
 
 | 文件 | 定位与职责 |
 | :--- | :--- |
 | `docs/design.md` | 需求与架构设计总纲（项目真理源；架构调整时原地修订） |
-| `docs/progress.md` | 当前开发阶段、里程碑清单、下一步待办与已知问题 |
+| `docs/progress.md` | 当前版本、已完成的重大功能总览与后续计划 |
 | `docs/interfaces.md` | 现行 Tauri IPC 命令、核心数据 Schema 与后端 Trait 台账 |
-| `docs/changelog.md` | 功能演进、接口变更及废弃原因的历史记录 |
+| `docs/changelog.md` | 近期功能演进、接口变更及废弃原因记录（较早历史归档至 `docs/archive/`） |
 
 ## 跨对话协作与文档维护约定
 

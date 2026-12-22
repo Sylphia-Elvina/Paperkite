@@ -457,6 +457,36 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     notifyMutation();
   }
 
+  async function reorderBookOutlines(outlineIds: string[]) {
+    if (!currentBook.value) return;
+    const prev = [...(currentBook.value.bookOutlines ?? [])];
+    const byId = new Map(prev.map((o) => [o.id, o]));
+    const optimistic = [];
+    for (const id of outlineIds) {
+      const item = byId.get(id);
+      if (item) {
+        optimistic.push({ ...item, order: optimistic.length });
+        byId.delete(id);
+      }
+    }
+    for (const rest of byId.values()) {
+      optimistic.push({ ...rest, order: optimistic.length });
+    }
+    currentBook.value = { ...currentBook.value, bookOutlines: optimistic };
+    try {
+      const next = await api.reorderBookOutlines(currentBook.value.id, outlineIds);
+      if (currentBook.value) {
+        currentBook.value = { ...currentBook.value, bookOutlines: next };
+      }
+      notifyMutation();
+    } catch (err) {
+      if (currentBook.value) {
+        currentBook.value = { ...currentBook.value, bookOutlines: prev };
+      }
+      throw err;
+    }
+  }
+
   async function saveTagOrder(kind: "entity" | "note", order: string[]) {
     if (!currentBook.value) return;
     const updated = await api.updateBook(
@@ -499,7 +529,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
           bookId: bid,
           title: note.title,
           tags: note.tags.filter((t) => t !== tag),
-          pinned: note.pinned,
           content: note.content,
           extensions: note.extensions,
         });
@@ -671,6 +700,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     createBookOutline,
     renameBookOutline,
     deleteBookOutline,
+    reorderBookOutlines,
     saveTagOrder,
     deleteTagAcrossItems,
     createBook,
@@ -695,8 +725,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     moveVolumeOrder: catalog.moveVolumeOrder,
     deleteChapter: catalog.deleteChapter,
     saveEntity: contentActions.saveEntity,
+    reorderEntities: contentActions.reorderEntities,
     deleteEntity: contentActions.deleteEntity,
     saveNote: contentActions.saveNote,
+    reorderNotes: contentActions.reorderNotes,
     deleteNote: contentActions.deleteNote,
     createManualSnapshot: contentActions.createManualSnapshot,
     restoreSnapshot: contentActions.restoreSnapshot,

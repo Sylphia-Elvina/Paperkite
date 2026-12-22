@@ -59,12 +59,15 @@ pub fn run() {
             commands::create_book_outline,
             commands::update_book_outline,
             commands::delete_book_outline,
+            commands::reorder_book_outlines,
             commands::list_entities,
             commands::save_entity,
+            commands::reorder_entities,
             commands::delete_entity,
             commands::find_entity_appearances,
             commands::list_notes,
             commands::save_note,
+            commands::reorder_notes,
             commands::delete_note,
             commands::list_snapshots,
             commands::read_snapshot,
@@ -245,7 +248,6 @@ mod integration_tests {
                 book_id: Some(book_id.clone()),
                 title: "对话记录".into(),
                 tags: vec!["标签一".into()],
-                pinned: true,
                 content: "笔记测试正文".into(),
                 extensions: Extensions::new(),
             })
@@ -257,7 +259,6 @@ mod integration_tests {
                 book_id: None,
                 title: "跨书笔记".into(),
                 tags: vec![],
-                pinned: false,
                 content: "通用笔记正文".into(),
                 extensions: Extensions::new(),
             })
@@ -446,6 +447,153 @@ mod integration_tests {
         let overview = store.get_workspace_stats().unwrap();
         assert!(overview.today_active_seconds >= 120);
         assert!(overview.total_words >= 10);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reorder_entities_notes_and_book_outlines_with_legacy_compat() {
+        let root = std::env::temp_dir().join(format!("paperkite_reorder_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book_id = store
+            .create_book("排序测试书".into(), "".into(), "".into())
+            .unwrap()
+            .id;
+
+        // Legacy note JSON with `pinned: true` and no `order` should deserialize cleanly
+        let legacy_note_json = format!(
+            r#"{{
+                "schemaVersion": 1,
+                "id": "nt_legacy",
+                "scope": "book",
+                "bookId": "{book_id}",
+                "title": "旧版置顶笔记",
+                "tags": [],
+                "pinned": true,
+                "content": "旧正文",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "extensions": {{}}
+            }}"#
+        );
+        let note_dir = root.join("books").join(&book_id).join("notes");
+        fs::create_dir_all(&note_dir).unwrap();
+        fs::write(note_dir.join("nt_legacy.json"), legacy_note_json).unwrap();
+
+        let n1 = store
+            .save_note(SaveNoteInput {
+                id: None,
+                scope: NoteScope::Book,
+                book_id: Some(book_id.clone()),
+                title: "笔记一".into(),
+                tags: vec![],
+                content: "".into(),
+                extensions: Extensions::new(),
+            })
+            .unwrap();
+        let n2 = store
+            .save_note(SaveNoteInput {
+                id: None,
+                scope: NoteScope::Book,
+                book_id: Some(book_id.clone()),
+                title: "笔记二".into(),
+                tags: vec![],
+                content: "".into(),
+                extensions: Extensions::new(),
+            })
+            .unwrap();
+        let listed_notes = store.list_notes(NoteScope::Book, Some(&book_id)).unwrap();
+        assert_eq!(listed_notes[0].id, n2.id);
+        assert_eq!(listed_notes[1].id, n1.id);
+        assert_eq!(listed_notes[2].id, "nt_legacy");
+
+        let reordered_notes = store
+            .reorder_notes(
+                NoteScope::Book,
+                Some(&book_id),
+                &["nt_legacy".into(), n1.id.clone(), n2.id.clone()],
+            )
+            .unwrap();
+        assert_eq!(reordered_notes[0].id, "nt_legacy");
+        assert_eq!(reordered_notes[0].order, Some(0));
+        assert_eq!(reordered_notes[2].id, n2.id);
+        assert_eq!(reordered_notes[2].order, Some(2));
+
+        // Entities: newest created appears on top, reorder persists, edit preserves order
+        let e1 = store
+            .save_entity(
+                &book_id,
+                SaveEntityInput {
+                    id: None,
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "".into(),
+                    tags: vec!["标签一".into()],
+                    extensions: Extensions::new(),
+                },
+            )
+            .unwrap();
+        let e2 = store
+            .save_entity(
+                &book_id,
+                SaveEntityInput {
+                    id: None,
+                    name: "角色乙".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "".into(),
+                    tags: vec!["标签一".into()],
+                    extensions: Extensions::new(),
+                },
+            )
+            .unwrap();
+        let listed_entities = store.list_entities(&book_id).unwrap();
+        assert_eq!(listed_entities[0].id, e2.id);
+        assert_eq!(listed_entities[1].id, e1.id);
+
+        let reordered_entities = store
+            .reorder_entities(&book_id, &[e1.id.clone(), e2.id.clone()])
+            .unwrap();
+        assert_eq!(reordered_entities[0].id, e1.id);
+        assert_eq!(reordered_entities[0].order, Some(0));
+
+        let edited_e1 = store
+            .save_entity(
+                &book_id,
+                SaveEntityInput {
+                    id: Some(e1.id.clone()),
+                    name: "角色甲改".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "更新正文".into(),
+                    tags: vec!["标签一".into()],
+                    extensions: Extensions::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(edited_e1.order, Some(0));
+
+        // Book outlines reorder
+        let o1 = store.create_book_outline(&book_id, "总纲一".into()).unwrap();
+        let o2 = store.create_book_outline(&book_id, "总纲二".into()).unwrap();
+        let reordered_outlines = store
+            .reorder_book_outlines(&book_id, &[o2.id.clone(), o1.id.clone()])
+            .unwrap();
+        assert_eq!(reordered_outlines[0].id, o2.id);
+        assert_eq!(reordered_outlines[0].order, 0);
+        assert_eq!(reordered_outlines[1].id, o1.id);
+        assert_eq!(reordered_outlines[1].order, 1);
 
         let _ = fs::remove_dir_all(&root);
     }

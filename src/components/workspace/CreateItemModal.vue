@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { X } from "@lucide/vue";
+import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { computeOrderedTags, joinDunhaoList, parseDunhaoList } from "@/utils/tags";
 
@@ -12,17 +13,12 @@ export type CreateModalPayload =
   | { kind: "book-outline"; title: string }
   | { kind: "note"; title: string; tags: string[] };
 
-const props = withDefaults(
-  defineProps<{
-    kind: CreateModalKind;
-    defaultVolumeId?: string | null;
-    confirmLabel?: string;
-    subtitleHint?: string;
-  }>(),
-  {
-    defaultVolumeId: null,
-  },
-);
+const props = defineProps<{
+  kind: CreateModalKind;
+  defaultVolumeId?: string | null;
+  confirmLabel?: string;
+  subtitleHint?: string;
+}>();
 
 const emit = defineEmits<{
   (e: "close"): void;
@@ -79,6 +75,14 @@ const namePlaceholder = computed(() => {
 const existingNoteTags = computed(() =>
   computeOrderedTags(ws.bookNotes, ws.currentBook?.noteTagOrder ?? []).map((t) => t.name),
 );
+
+const volumeOptions = computed<AppSelectOption[]>(() => [
+  { value: "__root__", label: "无" },
+  ...ws.orderedVolumes.map((vol) => ({
+    value: vol.id,
+    label: vol.title,
+  })),
+]);
 
 const currentTagSet = computed(() => new Set(parseDunhaoList(tagsText.value)));
 
@@ -171,15 +175,10 @@ onMounted(async () => {
         <div class="dialog-body">
           <p v-if="subtitleHint" class="modal-hint">{{ subtitleHint }}</p>
 
-          <label v-if="kind === 'chapter'" class="field">
+          <div v-if="kind === 'chapter'" class="field">
             <span>所属分卷</span>
-            <select v-model="selectedVolumeId" class="select-input">
-              <option value="__root__">无</option>
-              <option v-for="(vol, idx) in ws.orderedVolumes" :key="vol.id" :value="vol.id">
-                第 {{ idx + 1 }} 卷 · {{ vol.title }}
-              </option>
-            </select>
-          </label>
+            <AppSelect v-model="selectedVolumeId" :options="volumeOptions" />
+          </div>
 
           <label class="field">
             <span>{{ nameLabel }}</span>

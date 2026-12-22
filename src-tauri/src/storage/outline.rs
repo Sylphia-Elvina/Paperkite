@@ -141,4 +141,38 @@ impl WorkspaceStore {
         self.save_book_tree(&book)?;
         Ok(book)
     }
+
+    pub fn reorder_book_outlines(
+        &self,
+        book_id: &str,
+        outline_ids: &[String],
+    ) -> PaperkiteResult<Vec<BookOutlineMeta>> {
+        let mut book = self.get_book_tree(book_id)?;
+        if book.book_outlines.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut by_id: std::collections::HashMap<String, BookOutlineMeta> = book
+            .book_outlines
+            .drain(..)
+            .map(|o| (o.id.clone(), o))
+            .collect();
+        let mut reordered = Vec::with_capacity(by_id.len());
+        for id in outline_ids {
+            if let Some(item) = by_id.remove(id) {
+                reordered.push(item);
+            }
+        }
+        let mut leftovers: Vec<BookOutlineMeta> = by_id.into_values().collect();
+        leftovers.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        reordered.extend(leftovers);
+
+        for (idx, item) in reordered.iter_mut().enumerate() {
+            item.order = idx as i32;
+        }
+        book.book_outlines = reordered.clone();
+        book.updated_at = Utc::now();
+        self.save_book_tree(&book)?;
+        Ok(reordered)
+    }
 }

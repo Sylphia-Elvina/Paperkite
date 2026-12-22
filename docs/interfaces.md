@@ -13,8 +13,8 @@
 | `books/<bookId>/book.json` | `BookMeta` (`src-tauri/src/models/book.rs`) | `schemaVersion`, `id`, `title`, `author`, `summary`, `status`, `volumes[]`, `bookOutlines[]`, `entityTagOrder[]`, `noteTagOrder[]`, `chapters[]` (`volumeId?`, `format`, `wordCount`, `hasConflict`), `extensions`（含可选单书 `numbering`） |
 | `books/<bookId>/chapters/<chapterId>.txt` | UTF-8 纯文本 (`LF`) | 无格式标记正文，支持真实全角空格（`\u3000\u3000`）首行缩进，经 `atomic_write_bytes` 原子写入 |
 | `books/<bookId>/outlines/{book_*,vol_*,chap_*}.md` | `OutlineScope` (`src-tauri/src/models/book.rs`) | 三级大纲（`Book { outlineId }` / `Volume { volumeId }` / `Chapter { chapterId }`）Markdown 文本 |
-| `books/<bookId>/entities/<entityId>.json` | `EntityCard` (`src-tauri/src/models/entity.rs`) | `schemaVersion`, `id`, `icon`, `name`, `aliases[]`, `highlightEnabled`, `colorToken`, `summaryFields[]`, `detailMarkdown`, `tags[]`, `extensions` |
-| `books/<bookId>/notes/<noteId>.json` | `NoteItem` (`src-tauri/src/models/note.rs`) | `schemaVersion`, `id`, `scope` (`Book`), `bookId`, `title`, `tags[]`, `pinned`, `content`, `extensions` |
+| `books/<bookId>/entities/<entityId>.json` | `EntityCard` (`src-tauri/src/models/entity.rs`) | `schemaVersion`, `id`, `icon`, `name`, `aliases[]`, `highlightEnabled`, `colorToken`, `summaryFields[]`, `detailMarkdown`, `tags[]`, `order?`, `extensions` |
+| `books/<bookId>/notes/<noteId>.json` | `NoteItem` (`src-tauri/src/models/note.rs`) | `schemaVersion`, `id`, `scope` (`Book`), `bookId`, `title`, `tags[]`, `order?`, `content`, `extensions` |
 | `books/<bookId>/stats/daily-stats.json` | `DailyStatsLog` (`src-tauri/src/models/stats.rs`) | `schemaVersion`, `entries[]` (`date`, `netWords`, `totalWords`, `activeSeconds`), `extensions` |
 | `.paperkite/snapshots/<bookId>/<chapterId>/<snapId>.json` | `SnapshotRecord` (`src-tauri/src/storage/snapshot.rs`) | `schemaVersion`, `id`, `bookId`, `chapterId`, `createdAt`, `wordCount`, `reason`, `content` |
 | `trash/<trashId>/meta.json` | `TrashItem` (`src-tauri/src/storage/trash.rs`) | `schemaVersion`, `id`, `kind` (`Book`/`Chapter`/`Entity`/`Note`), `title`, `bookId?`, `deletedAt` |
@@ -37,7 +37,7 @@
 
 ---
 
-## 3. Tauri IPC Commands 清单（66 个）
+## 3. Tauri IPC Commands 清单（69 个）
 
 > 前端统一经 `src/api/tauri.ts` 强类型调用；Rust 注册在 `src-tauri/src/lib.rs`，错误统一序列化为 `{ code, message }`。
 
@@ -46,9 +46,9 @@
 | **System & Logging** | `get_app_info`, `open_workspace_folder`, `save_export_file`, `check_app_update`, `download_and_install_update`, `open_external_url`, `write_client_log`, `get_log_info`, `clear_logs`, `open_logs_folder` | 应用信息、目录打开、导出落盘、GitHub 检查更新与 Windows 覆盖安装、外部链接打开、前端错误上报与本地日志查询/清空/打开 |
 | **Workspace & Profile** | `get_workspace`, `create_book`, `update_book`, `delete_book`, `reorder_books`, `set_book_cover`, `read_asset_data_url`, `get_author_profile`, `save_author_profile`, `get_workspace_stats` | 工作区与书籍 CRUD/排序、封面与作者资料资产读写、全书库字数统计 |
 | **Catalog & Chapter** | `get_book_tree`, `create_volume`, `update_volume`, `delete_volume`, `create_chapter`, `update_chapter_meta`, `reorder_catalog`, `delete_chapter`, `read_chapter`, `save_chapter`, `get_daily_stats` | 卷章目录树管理、正文原子读写、自动条件快照与每日字数流水 |
-| **Outline** | `create_book_outline`, `update_book_outline`, `delete_book_outline`, `read_outline`, `save_outline` | 多总纲 CRUD 及总纲 / 卷纲 / 章纲正文读写 |
-| **Entity** | `list_entities`, `save_entity`, `delete_entity`, `find_entity_appearances` | 设定卡 CRUD 及基于 `aho-corasick` 的全书出场章节反查 |
-| **Note** | `list_notes`, `save_note`, `delete_note` | 本书独立笔记 CRUD（支持置顶与标签分组） |
+| **Outline** | `create_book_outline`, `update_book_outline`, `delete_book_outline`, `reorder_book_outlines`, `read_outline`, `save_outline` | 多总纲 CRUD/排序及总纲 / 卷纲 / 章纲正文读写 |
+| **Entity** | `list_entities`, `save_entity`, `reorder_entities`, `delete_entity`, `find_entity_appearances` | 设定卡 CRUD/排序及基于 `aho-corasick` 的全书出场章节反查 |
+| **Note** | `list_notes`, `save_note`, `reorder_notes`, `delete_note` | 本书独立笔记 CRUD（支持全局排序与标签分组） |
 | **Snapshot** | `list_snapshots`, `read_snapshot`, `create_manual_snapshot`, `restore_snapshot` | 章节快照查看、手动留档与恢复前兜底留档 |
 | **Trash** | `list_trash`, `restore_trash_item`, `purge_trash_item`, `empty_trash`, `get_trash_config`, `set_trash_config` | 软删除回收站查看/还原/清理与本地自动清理保留天数配置 |
 | **Search & Transfer** | `search_workspace`, `search_book`, `replace_in_book`, `preview_import_txt`, `execute_import_txt`, `export_book` | 全库检索、书内多命中检索与按勾选文档批量替换、正则分章导入与格式化导出 |

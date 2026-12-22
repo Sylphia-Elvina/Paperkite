@@ -29,7 +29,7 @@ const emit = defineEmits<{
   (e: "rename", kind: "volume" | "chapter", id: string, title: string): void;
   (e: "moveVolume", volume: VolumeMeta, delta: -1 | 1): void;
   (e: "moveChapter", chapter: ChapterMeta, delta: -1 | 1): void;
-  (e: "moveChapterToVolume", chapter: ChapterMeta, targetVolumeId: string | null): void;
+  (e: "openMoveToVolume", chapter: ChapterMeta): void;
   (e: "deleteVolume", volume: VolumeMeta): void;
   (e: "deleteChapter", chapter: ChapterMeta): void;
 }>();
@@ -70,6 +70,14 @@ const emit = defineEmits<{
           <Pencil :size="13" />
           <span>重命名章节</span>
         </button>
+        <button
+          v-if="orderedVolumes.length > 0 || chapter.volumeId !== null"
+          class="ctx-item"
+          @click="emit('openMoveToVolume', chapter)"
+        >
+          <FolderInput :size="13" />
+          <span>移至分卷</span>
+        </button>
         <template v-if="isMobile">
           <div class="ctx-divider" />
           <button class="ctx-item" @click="emit('moveChapter', chapter, -1)">
@@ -79,23 +87,6 @@ const emit = defineEmits<{
           <button class="ctx-item" @click="emit('moveChapter', chapter, 1)">
             <ArrowDown :size="13" />
             <span>下移一章</span>
-          </button>
-          <button
-            v-if="chapter.volumeId !== null"
-            class="ctx-item"
-            @click="emit('moveChapterToVolume', chapter, null)"
-          >
-            <FolderInput :size="13" />
-            <span>移出分卷（无卷）</span>
-          </button>
-          <button
-            v-for="v in orderedVolumes.filter((vol) => vol.id !== chapter?.volumeId)"
-            :key="v.id"
-            class="ctx-item"
-            @click="emit('moveChapterToVolume', chapter, v.id)"
-          >
-            <FolderInput :size="13" />
-            <span>移至「{{ v.title }}」</span>
           </button>
         </template>
         <div class="ctx-divider" />

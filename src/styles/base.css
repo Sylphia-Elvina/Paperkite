@@ -221,17 +221,20 @@ textarea {
   transform: scale(0.95) translateY(8px);
 }
 
-/* 5. Bottom Tab & Inline Switch Fade (150ms crisp) */
-.pk-tab-fade-enter-active,
-.pk-tab-fade-leave-active {
+/* 5. Bottom Tab & Inline Switch Fade (85ms crisp) */
+.pk-tab-fade-enter-active {
   transition:
-    opacity 150ms ease,
-    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 85ms ease,
+    transform 85ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-tab-fade-leave-active {
+  transition: opacity 60ms ease;
 }
 
 .pk-tab-fade-enter-from {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(3px);
 }
 
 .pk-tab-fade-leave-to {

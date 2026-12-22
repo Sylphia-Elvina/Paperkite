@@ -1,6 +1,6 @@
 # 纸鸢 (Paperkite)
 
-面向长篇小说创作的 **Windows + Android** 离线优先跨端写作工作台。
+自用面向长篇小说创作的 **Windows + Android** 离线优先跨端写作工作台。
 
 ## 主要特性
 

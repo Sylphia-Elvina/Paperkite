@@ -149,6 +149,7 @@ export interface EntityCard {
   summaryFields: SummaryField[];
   detailMarkdown: string;
   tags: string[];
+  order?: number | null;
   createdAt: string;
   updatedAt: string;
   extensions: Record<string, unknown>;
@@ -182,7 +183,7 @@ export interface NoteItem {
   bookId: string | null;
   title: string;
   tags: string[];
-  pinned: boolean;
+  order?: number | null;
   content: string;
   createdAt: string;
   updatedAt: string;
@@ -195,7 +196,6 @@ export interface SaveNoteInput {
   bookId: string | null;
   title: string;
   tags: string[];
-  pinned: boolean;
   content: string;
   extensions?: Record<string, unknown>;
 }

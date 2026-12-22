@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { Eraser, Trash2 } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import { formatErrorMessage } from "@/utils/error";
 import NovelEditor from "@/components/NovelEditor.vue";
 import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
+import { useContextMenuStore } from "@/stores/contextMenu";
+import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { OutlineScope } from "@/types/models";
@@ -21,10 +24,15 @@ const emit = defineEmits<{
 
 const ui = useUiStore();
 const ws = useWorkspaceStore();
+const dialog = useDialogStore();
+const ctxMenu = useContextMenuStore();
 
 const content = ref("");
 const saveState = ref<"saved" | "saving" | "dirty">("saved");
 let saveTimer: number | null = null;
+let loadedBookId: string | null = null;
+let loadedScope: OutlineScope | null = null;
+let isDeleted = false;
 
 const scopeSubtitle = computed(() => {
   if ("book" in props.scope) {
@@ -48,8 +56,13 @@ const scopePlaceholder = computed(() => {
 
 async function loadDoc() {
   if (!ws.currentBook) return;
+  const bookId = ws.currentBook.id;
+  const scope = props.scope;
+  isDeleted = false;
   try {
-    const doc = await api.readOutline(ws.currentBook.id, props.scope);
+    const doc = await api.readOutline(bookId, scope);
+    loadedBookId = bookId;
+    loadedScope = scope;
     content.value = doc.content;
     saveState.value = "saved";
   } catch (err) {
@@ -58,17 +71,19 @@ async function loadDoc() {
 }
 
 async function saveNow() {
-  if (!ws.currentBook) return;
+  const bookId = loadedBookId ?? ws.currentBook?.id ?? null;
+  const scope = loadedScope ?? props.scope;
+  if (!bookId || isDeleted) return;
   if (saveTimer !== null) {
     window.clearTimeout(saveTimer);
     saveTimer = null;
   }
   saveState.value = "saving";
   try {
-    await api.saveOutline(ws.currentBook.id, props.scope, content.value);
+    await api.saveOutline(bookId, scope, content.value);
     saveState.value = "saved";
-    if ("chapter" in props.scope) {
-      ws.syncChapterOutlineFromTab(props.scope.chapter.chapterId, content.value);
+    if ("chapter" in scope) {
+      ws.syncChapterOutlineFromTab(scope.chapter.chapterId, content.value);
     }
     ws.notifyMutation("typing");
   } catch (err) {
@@ -78,10 +93,12 @@ async function saveNow() {
 }
 
 function handleInput(val: string) {
+  if (isDeleted) return;
   content.value = val;
   saveState.value = "dirty";
-  if ("chapter" in props.scope) {
-    if (ws.currentChapterId === props.scope.chapter.chapterId) {
+  const scope = loadedScope ?? props.scope;
+  if ("chapter" in scope) {
+    if (ws.currentChapterId === scope.chapter.chapterId) {
       ws.chapterOutline = val;
     }
   }
@@ -91,10 +108,97 @@ function handleInput(val: string) {
   }, 1000);
 }
 
+async function handleDeleteBookOutline(outlineId: string) {
+  const ok = await dialog.confirm({
+    title: "删除总纲",
+    message: `确定删除「${props.title}」吗？此操作无法撤销。`,
+    confirmText: "删除总纲",
+    danger: true,
+  });
+  if (!ok) return;
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  isDeleted = true;
+  try {
+    await ws.deleteBookOutline(outlineId);
+    if (
+      ui.mobileBookDetail?.kind === "outline" &&
+      "book" in ui.mobileBookDetail.scope &&
+      ui.mobileBookDetail.scope.book.outlineId === outlineId
+    ) {
+      ui.backToMobileBookHub();
+    }
+    if (
+      ui.mobileLeftDetail?.kind === "outline" &&
+      "book" in ui.mobileLeftDetail.scope &&
+      ui.mobileLeftDetail.scope.book.outlineId === outlineId
+    ) {
+      ui.mobileLeftDetail = null;
+    }
+  } catch (err) {
+    isDeleted = false;
+    ws.errorMessage = formatErrorMessage(err);
+  }
+}
+
+async function handleClearOutline() {
+  if (!content.value.trim()) return;
+  const ok = await dialog.confirm({
+    title: "清空大纲内容",
+    message: "确认清空当前大纲内容？此操作不会删除对应分卷或章节。",
+    confirmText: "清空内容",
+    danger: true,
+  });
+  if (!ok) return;
+  content.value = "";
+  const scope = loadedScope ?? props.scope;
+  if ("chapter" in scope && ws.currentChapterId === scope.chapter.chapterId) {
+    ws.chapterOutline = "";
+  }
+  await saveNow();
+}
+
+function openMoreMenu(event: MouseEvent) {
+  const el = event.currentTarget as HTMLElement | null;
+  const items =
+    "book" in props.scope
+      ? [
+          {
+            id: "outline-delete-book",
+            label: "删除总纲",
+            icon: Trash2,
+            danger: true,
+            action: () => {
+              if ("book" in props.scope) {
+                return handleDeleteBookOutline(props.scope.book.outlineId);
+              }
+            },
+          },
+        ]
+      : [
+          {
+            id: "outline-clear",
+            label: "清空大纲内容",
+            icon: Eraser,
+            danger: true,
+            disabled: !content.value.trim(),
+            action: () => handleClearOutline(),
+          },
+        ];
+
+  ctxMenu.toggleNearElement(el, items, { align: "right", menuWidth: 168 });
+}
+
+defineExpose({
+  openMoreMenu,
+});
+
 watch(
   () => [ws.currentBook?.id, props.scopeKey] as const,
   async () => {
-    if (saveTimer !== null) {
+    if (!isDeleted && saveTimer !== null) {
       await saveNow();
     }
     await loadDoc();
@@ -103,8 +207,11 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  if (saveTimer !== null) {
+  if (!isDeleted && saveTimer !== null) {
     void saveNow();
+  } else if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
   }
 });
 </script>
@@ -117,9 +224,11 @@ onBeforeUnmount(() => {
           <h2>{{ title }}</h2>
           <p class="outline-desc">{{ scopeSubtitle }}</p>
         </div>
-        <span class="save-chip">
-          {{ saveState === "saving" ? "保存中…" : saveState === "dirty" ? "待保存" : "已自动保存" }}
-        </span>
+        <div class="head-actions">
+          <span class="save-chip">
+            {{ saveState === "saving" ? "保存中…" : saveState === "dirty" ? "待保存" : "已自动保存" }}
+          </span>
+        </div>
       </div>
 
       <NovelEditor
@@ -187,11 +296,32 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
 }
 
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .save-chip {
   font-size: 12px;
   color: var(--text-muted);
-  flex-shrink: 0;
-  padding-top: 3px;
+  white-space: nowrap;
+}
+
+.more-menu-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.more-menu-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 @media (max-width: 767px) {

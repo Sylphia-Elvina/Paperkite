@@ -241,6 +241,15 @@ pub fn delete_book_outline(
 }
 
 #[tauri::command]
+pub fn reorder_book_outlines(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    outline_ids: Vec<String>,
+) -> PaperkiteResult<Vec<BookOutlineMeta>> {
+    store.reorder_book_outlines(&book_id, &outline_ids)
+}
+
+#[tauri::command]
 pub fn list_entities(
     store: State<'_, WorkspaceStore>,
     book_id: String,
@@ -255,6 +264,15 @@ pub fn save_entity(
     input: SaveEntityInput,
 ) -> PaperkiteResult<EntityCard> {
     store.save_entity(&book_id, input)
+}
+
+#[tauri::command]
+pub fn reorder_entities(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    ordered_ids: Vec<String>,
+) -> PaperkiteResult<Vec<EntityCard>> {
+    store.reorder_entities(&book_id, &ordered_ids)
 }
 
 #[tauri::command]
@@ -287,6 +305,16 @@ pub fn list_notes(
 #[tauri::command]
 pub fn save_note(store: State<'_, WorkspaceStore>, input: SaveNoteInput) -> PaperkiteResult<NoteItem> {
     store.save_note(input)
+}
+
+#[tauri::command]
+pub fn reorder_notes(
+    store: State<'_, WorkspaceStore>,
+    scope: NoteScope,
+    book_id: Option<String>,
+    ordered_ids: Vec<String>,
+) -> PaperkiteResult<Vec<NoteItem>> {
+    store.reorder_notes(scope, book_id.as_deref(), &ordered_ids)
 }
 
 #[tauri::command]

@@ -117,7 +117,14 @@ export function useListDragReorder<T extends string = string>(
     window.addEventListener("pointermove", onWindowPointerMove);
     window.addEventListener("pointerup", onWindowPointerUp);
     window.addEventListener("pointercancel", cancelDrag);
+    window.addEventListener("touchmove", onWindowTouchMove, { passive: false });
     window.addEventListener("keydown", onDragKeydown);
+  }
+
+  function onWindowTouchMove(event: TouchEvent) {
+    if (dragSession.value?.active) {
+      event.preventDefault();
+    }
   }
 
   function activateDrag() {
@@ -126,6 +133,11 @@ export function useListDragReorder<T extends string = string>(
     suppressNextClick = true;
     document.body.style.userSelect = "none";
     document.body.style.cursor = "grabbing";
+    try {
+      navigator.vibrate?.(12);
+    } catch {
+      // Ignore if vibration API is unavailable
+    }
     updateDropTarget(dragSession.value.x, dragSession.value.y);
     startAutoScrollLoop();
   }
@@ -263,6 +275,7 @@ export function useListDragReorder<T extends string = string>(
     window.removeEventListener("pointermove", onWindowPointerMove);
     window.removeEventListener("pointerup", onWindowPointerUp);
     window.removeEventListener("pointercancel", cancelDrag);
+    window.removeEventListener("touchmove", onWindowTouchMove);
     window.removeEventListener("keydown", onDragKeydown);
   }
 

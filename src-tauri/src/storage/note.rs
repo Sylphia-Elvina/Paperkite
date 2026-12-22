@@ -18,8 +18,6 @@ pub struct SaveNoteInput {
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
-    pub pinned: bool,
-    #[serde(default)]
     pub content: String,
     #[serde(default)]
     pub extensions: Extensions,
@@ -55,11 +53,7 @@ impl WorkspaceStore {
                 }
             }
         }
-        notes.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-        });
+        notes.sort_by(cmp_note_order);
         Ok(notes)
     }
 
@@ -81,12 +75,24 @@ impl WorkspaceStore {
             _ => (new_prefixed_id("nt"), None),
         };
 
-        let created_at = existing_path
+        let existing_note = existing_path
             .as_ref()
             .filter(|p| p.exists())
-            .and_then(|p| read_json_file::<NoteItem>(p).ok())
-            .map(|n| n.created_at)
-            .unwrap_or(now);
+            .and_then(|p| read_json_file::<NoteItem>(p).ok());
+
+        let (created_at, order) = match existing_note {
+            Some(existing) => (existing.created_at, existing.order),
+            None => {
+                let next_top = self
+                    .list_notes(input.scope.clone(), input.book_id.as_deref())?
+                    .iter()
+                    .filter_map(|n| n.order)
+                    .min()
+                    .map(|m| m - 1)
+                    .unwrap_or(-1);
+                (now, Some(next_top))
+            }
+        };
 
         let path = match input.scope {
             NoteScope::Global => self.global_note_path(&id)?,
@@ -112,7 +118,7 @@ impl WorkspaceStore {
             book_id: input.book_id,
             title: input.title.trim().to_string(),
             tags,
-            pinned: input.pinned,
+            order,
             content: normalize_line_endings(&input.content),
             created_at,
             updated_at: now,
@@ -121,5 +127,63 @@ impl WorkspaceStore {
 
         atomic_write_json(&path, &note)?;
         Ok(note)
+    }
+
+    pub fn reorder_notes(
+        &self,
+        scope: NoteScope,
+        book_id: Option<&str>,
+        ordered_ids: &[String],
+    ) -> PaperkiteResult<Vec<NoteItem>> {
+        let current = self.list_notes(scope.clone(), book_id)?;
+        if current.is_empty() {
+            return Ok(current);
+        }
+
+        let mut by_id: std::collections::HashMap<String, NoteItem> =
+            current.into_iter().map(|n| (n.id.clone(), n)).collect();
+        let mut reordered = Vec::with_capacity(by_id.len());
+        for id in ordered_ids {
+            if let Some(note) = by_id.remove(id) {
+                reordered.push(note);
+            }
+        }
+        let mut leftovers: Vec<NoteItem> = by_id.into_values().collect();
+        leftovers.sort_by(cmp_note_order);
+        reordered.extend(leftovers);
+
+        for (idx, note) in reordered.iter_mut().enumerate() {
+            let next_order = Some(idx as i32);
+            if note.order != next_order {
+                note.order = next_order;
+                let path = match scope {
+                    NoteScope::Global => self.global_note_path(&note.id)?,
+                    NoteScope::Book => {
+                        let bid = book_id.ok_or_else(|| {
+                            PaperkiteError::InvalidInput("重排本书笔记需要提供 bookId".into())
+                        })?;
+                        self.book_note_path(bid, &note.id)?
+                    }
+                };
+                atomic_write_json(&path, note)?;
+            }
+        }
+
+        Ok(reordered)
+    }
+}
+
+fn cmp_note_order(a: &NoteItem, b: &NoteItem) -> std::cmp::Ordering {
+    match (a.order, b.order) {
+        (Some(oa), Some(ob)) => oa
+            .cmp(&ob)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.id.cmp(&b.id)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => b
+            .updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.id.cmp(&b.id)),
     }
 }

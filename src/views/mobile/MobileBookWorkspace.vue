@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ArrowLeft } from "@lucide/vue";
+import { ArrowLeft, MoreHorizontal } from "@lucide/vue";
 import BookSearchSidebar from "@/components/workspace/BookSearchSidebar.vue";
 import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
 import EntityTabEditor from "@/components/workspace/EntityTabEditor.vue";
@@ -25,6 +25,31 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 
 const hubRef = ref<InstanceType<typeof MobileBookHubView> | null>(null);
+const entityEditorRef = ref<InstanceType<typeof EntityTabEditor> | null>(null);
+const outlineEditorRef = ref<InstanceType<typeof OutlineTabEditor> | null>(null);
+const noteEditorRef = ref<InstanceType<typeof NoteTabEditor> | null>(null);
+
+const canShowDetailMoreMenu = computed(() => {
+  const detail = ui.mobileBookDetail;
+  if (!detail) return false;
+  if (detail.kind === "outline") return true;
+  if (detail.kind === "entity" || detail.kind === "note") {
+    return detail.id !== "new";
+  }
+  return false;
+});
+
+function openDetailMoreMenu(event: MouseEvent) {
+  const detail = ui.mobileBookDetail;
+  if (!detail) return;
+  if (detail.kind === "entity") {
+    entityEditorRef.value?.openMoreMenu(event);
+  } else if (detail.kind === "outline") {
+    outlineEditorRef.value?.openMoreMenu(event);
+  } else if (detail.kind === "note") {
+    noteEditorRef.value?.openMoreMenu(event);
+  }
+}
 
 const pageTransitionName = computed(() => {
   if (ui.mobileBookPageDirection === "forward") return "pk-page-forward";
@@ -142,10 +167,20 @@ defineExpose({
             <ArrowLeft :size="20" />
           </button>
           <span class="sub-title">{{ detailTitle }}</span>
+          <button
+            v-if="canShowDetailMoreMenu"
+            type="button"
+            class="sub-more-btn"
+            title="更多操作"
+            @click.stop="openDetailMoreMenu"
+          >
+            <MoreHorizontal :size="19" />
+          </button>
         </header>
         <div class="subpage-body">
           <EntityTabEditor
             v-if="ui.mobileBookDetail.kind === 'entity'"
+            ref="entityEditorRef"
             :entity-id="ui.mobileBookDetail.id"
             @saved="(id) => handleDetailSaved('entity', id)"
             @deleted="handleDetailDeleted"
@@ -160,12 +195,14 @@ defineExpose({
           />
           <OutlineTabEditor
             v-else-if="ui.mobileBookDetail.kind === 'outline'"
+            ref="outlineEditorRef"
             :scope-key="ui.mobileBookDetail.scopeKey"
             :scope="ui.mobileBookDetail.scope"
             :title="ui.mobileBookDetail.title"
           />
           <NoteTabEditor
             v-else
+            ref="noteEditorRef"
             :note-id="ui.mobileBookDetail.id"
             @saved="(id) => handleDetailSaved('note', id)"
             @deleted="handleDetailDeleted"
@@ -227,7 +264,8 @@ defineExpose({
   user-select: none;
 }
 
-.sub-back-btn {
+.sub-back-btn,
+.sub-more-btn {
   width: 38px;
   height: 38px;
   border-radius: var(--radius-sm);
@@ -239,7 +277,8 @@ defineExpose({
   transition: background 140ms ease, transform 120ms ease;
 }
 
-.sub-back-btn:active {
+.sub-back-btn:active,
+.sub-more-btn:active {
   background: var(--bg-hover);
   transform: scale(0.94);
 }

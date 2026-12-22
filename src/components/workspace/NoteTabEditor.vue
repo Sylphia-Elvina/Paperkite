@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { formatErrorMessage } from "@/utils/error";
-import { Pin, Trash2 } from "@lucide/vue";
+import { Trash2 } from "@lucide/vue";
+import { useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { formatErrorMessage } from "@/utils/error";
 import { computeOrderedTags, joinDunhaoList, parseDunhaoList } from "@/utils/tags";
 
 const props = defineProps<{
@@ -17,14 +18,21 @@ const emit = defineEmits<{
 
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
+const ctxMenu = useContextMenuStore();
 
 const title = ref("");
 const tagsText = ref("");
-const pinned = ref(false);
 const content = ref("");
 const saveState = ref<"saved" | "saving" | "dirty">("saved");
 let saveTimer: number | null = null;
-let loadedId: string | null = null;
+const loadedId = ref<string | null>(null);
+let isDeleted = false;
+
+const activeNoteId = computed<string | null>(() => {
+  if (props.noteId !== "new") return props.noteId;
+  if (loadedId.value && loadedId.value !== "new") return loadedId.value;
+  return null;
+});
 
 const existingNoteTags = computed(() =>
   computeOrderedTags(ws.bookNotes, ws.currentBook?.noteTagOrder ?? []).map((t) => t.name),
@@ -33,24 +41,23 @@ const existingNoteTags = computed(() =>
 const currentTagSet = computed(() => new Set(parseDunhaoList(tagsText.value)));
 
 function hydrate() {
+  isDeleted = false;
   if (props.noteId === "new") {
     title.value = "";
     tagsText.value = "";
-    pinned.value = false;
     content.value = "";
     saveState.value = "saved";
-    loadedId = "new";
+    loadedId.value = "new";
     return;
   }
   const note = ws.bookNotes.find((n) => n.id === props.noteId);
   if (!note) return;
-  if (loadedId === note.id && saveState.value !== "saved") return;
+  if (loadedId.value === note.id && saveState.value !== "saved") return;
   title.value = note.title;
   tagsText.value = joinDunhaoList(note.tags);
-  pinned.value = note.pinned;
   content.value = note.content;
   saveState.value = "saved";
-  loadedId = note.id;
+  loadedId.value = note.id;
 }
 
 watch(
@@ -62,8 +69,8 @@ watch(
   { immediate: true },
 );
 
-async function saveNow() {
-  if (!ws.currentBook) return;
+async function saveNow(options?: { suppressEmitSaved?: boolean }) {
+  if (!ws.currentBook || isDeleted) return;
   if (saveTimer !== null) {
     window.clearTimeout(saveTimer);
     saveTimer = null;
@@ -73,17 +80,18 @@ async function saveNow() {
   try {
     const tags = parseDunhaoList(tagsText.value);
     const saved = await ws.saveNote({
-      id: props.noteId === "new" ? null : props.noteId,
+      id: activeNoteId.value,
       scope: "book",
       bookId: ws.currentBook.id,
       title: title.value.trim() || "无标题笔记",
       tags,
-      pinned: pinned.value,
       content: content.value,
     });
-    loadedId = saved.id;
+    loadedId.value = saved.id;
     saveState.value = "saved";
-    emit("saved", saved.id);
+    if (!options?.suppressEmitSaved) {
+      emit("saved", saved.id);
+    }
   } catch (err) {
     saveState.value = "dirty";
     ws.errorMessage = formatErrorMessage(err);
@@ -110,27 +118,58 @@ function toggleTagChip(tag: string) {
   scheduleSave();
 }
 
-function togglePin() {
-  pinned.value = !pinned.value;
-  void saveNow();
+function openMoreMenu(event: MouseEvent) {
+  if (!activeNoteId.value) return;
+  const el = event.currentTarget as HTMLElement | null;
+  ctxMenu.toggleNearElement(
+    el,
+    [
+      {
+        id: "note-delete",
+        label: "删除笔记",
+        icon: Trash2,
+        danger: true,
+        action: () => handleDelete(),
+      },
+    ],
+    { align: "right", menuWidth: 168 },
+  );
 }
 
+defineExpose({
+  openMoreMenu,
+});
+
 async function handleDelete() {
-  if (props.noteId === "new") return;
+  const targetId = activeNoteId.value;
+  if (!targetId) return;
   const ok = await dialog.confirm({
     title: "移入回收站",
-    message: `确定将笔记「${title.value || "无标题笔记"}」移入回收站吗？`,
+    message: `确定将笔记「${title.value.trim() || "无标题笔记"}」移入回收站吗？`,
     confirmText: "移入回收站",
     danger: true,
   });
   if (!ok) return;
-  await ws.deleteNote(props.noteId);
-  emit("deleted");
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  isDeleted = true;
+  try {
+    await ws.deleteNote(targetId);
+    emit("deleted");
+  } catch (err) {
+    isDeleted = false;
+    ws.errorMessage = formatErrorMessage(err);
+  }
 }
 
 onBeforeUnmount(() => {
-  if (saveTimer !== null) {
-    void saveNow();
+  if (!isDeleted && saveTimer !== null) {
+    void saveNow({ suppressEmitSaved: true });
+  } else if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
   }
 });
 </script>
@@ -150,22 +189,6 @@ onBeforeUnmount(() => {
           <span class="save-chip">
             {{ saveState === "saving" ? "保存中…" : saveState === "dirty" ? "待保存" : "已保存" }}
           </span>
-          <button
-            class="icon-action"
-            :class="{ active: pinned }"
-            title="置顶笔记"
-            @click="togglePin"
-          >
-            <Pin :size="14" />
-          </button>
-          <button
-            v-if="noteId !== 'new'"
-            class="icon-action danger"
-            title="移入回收站"
-            @click="handleDelete"
-          >
-            <Trash2 :size="14" />
-          </button>
         </div>
       </div>
 
@@ -256,10 +279,10 @@ onBeforeUnmount(() => {
 .save-chip {
   font-size: 12px;
   color: var(--text-muted);
-  margin-right: 4px;
+  white-space: nowrap;
 }
 
-.icon-action {
+.more-menu-btn {
   width: 28px;
   height: 28px;
   border-radius: var(--radius-sm);
@@ -269,18 +292,9 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
-.icon-action:hover {
+.more-menu-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.icon-action.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.icon-action.danger:hover {
-  color: var(--status-danger);
 }
 
 .tag-section {

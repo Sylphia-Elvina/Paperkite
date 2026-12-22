@@ -62,7 +62,7 @@ export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
       name: "Paperkite",
-      version: "1.1.0",
+      version: "1.1.1",
       platform: "web-preview",
       schemaVersion: 1,
       rustBackendReady: false,
@@ -140,10 +140,14 @@ export const api = {
     invoke<BookOutlineMeta>("update_book_outline", { bookId, outlineId, title }),
   deleteBookOutline: (bookId: string, outlineId: string) =>
     invoke<BookMeta>("delete_book_outline", { bookId, outlineId }),
+  reorderBookOutlines: (bookId: string, outlineIds: string[]) =>
+    invoke<BookOutlineMeta[]>("reorder_book_outlines", { bookId, outlineIds }),
 
   listEntities: (bookId: string) => invoke<EntityCard[]>("list_entities", { bookId }),
   saveEntity: (bookId: string, input: SaveEntityInput) =>
     invoke<EntityCard>("save_entity", { bookId, input }),
+  reorderEntities: (bookId: string, orderedIds: string[]) =>
+    invoke<EntityCard[]>("reorder_entities", { bookId, orderedIds }),
   deleteEntity: (bookId: string, entityId: string) =>
     invoke<TrashItem>("delete_entity", { bookId, entityId }),
   findEntityAppearances: (bookId: string, entityId: string) =>
@@ -152,6 +156,8 @@ export const api = {
   listNotes: (scope: NoteScope, bookId?: string | null) =>
     invoke<NoteItem[]>("list_notes", { scope, bookId: bookId ?? null }),
   saveNote: (input: SaveNoteInput) => invoke<NoteItem>("save_note", { input }),
+  reorderNotes: (scope: NoteScope, bookId: string | null, orderedIds: string[]) =>
+    invoke<NoteItem[]>("reorder_notes", { scope, bookId, orderedIds }),
   deleteNote: (scope: NoteScope, bookId: string | null, noteId: string) =>
     invoke<TrashItem>("delete_note", { scope, bookId, noteId }),
 

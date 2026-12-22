@@ -1,27 +1,31 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   ChevronRight,
   Eye,
   Pencil,
   Plus,
-  Save,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from "@lucide/vue";
 import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
+import { useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { SummaryField } from "@/types/models";
+import type { EntityCard, SummaryField } from "@/types/models";
 import {
   ENTITY_ICON_OPTIONS,
   HIGHLIGHT_COLOR_OPTIONS,
   resolveEntityIcon,
 } from "@/utils/entityIcons";
+import { formatErrorMessage } from "@/utils/error";
 import { renderSafeMarkdown } from "@/utils/markdown";
 import { computeOrderedTags, joinDunhaoList, parseDunhaoList } from "@/utils/tags";
+
+type SaveState = "saved" | "saving" | "dirty" | "need-name";
 
 const props = defineProps<{
   entityId: string;
@@ -36,6 +40,12 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
+const ctxMenu = useContextMenuStore();
+
+const activeEntityId = ref<string | null>(null);
+const isEditing = ref(false);
+const saveState = ref<SaveState>("saved");
+const dirty = ref(false);
 
 const name = ref("");
 const icon = ref("sparkles");
@@ -45,55 +55,60 @@ const highlightEnabled = ref(true);
 const colorToken = ref("character");
 const summaryFields = ref<SummaryField[]>([{ label: "", value: "" }]);
 const detailMarkdown = ref("");
-const saving = ref(false);
 
 const showIconPicker = ref(false);
-const isEditingMarkdown = ref(false);
 const showInlineAppearances = ref(false);
 const detailTextareaRef = ref<HTMLTextAreaElement | null>(null);
+
+let saveTimer: number | null = null;
+let inFlightSave: Promise<void> | null = null;
+let queuedSave = false;
+let savingNewCount = 0;
+let lastHydratedUpdatedAt = "";
+let hasHydratedCurrent = false;
+let isDeleted = false;
+let switchSeq = 0;
 
 const availableBookTags = computed(() =>
   computeOrderedTags(ws.entities, ws.currentBook?.entityTagOrder ?? []).map((t) => t.name),
 );
 
-const parsedCurrentTags = computed(() => new Set(parseDunhaoList(tagsText.value)));
+const displayAliases = computed(() => parseDunhaoList(aliasesText.value));
+const displayTags = computed(() => parseDunhaoList(tagsText.value));
+const parsedCurrentTags = computed(() => new Set(displayTags.value));
+
+const displaySummaryFields = computed(() =>
+  summaryFields.value
+    .map((f) => ({ label: f.label.trim(), value: f.value.trim() }))
+    .filter((f) => f.label || f.value),
+);
 
 const renderedDetailHtml = computed(() => renderSafeMarkdown(detailMarkdown.value));
+
+const saveChipText = computed(() => {
+  if (saveState.value === "saving") return "保存中…";
+  if (saveState.value === "need-name") return "填写名称后保存";
+  if (saveState.value === "dirty") return "待保存";
+  return "已自动保存";
+});
+
+const canPreview = computed(() => Boolean(name.value.trim()));
+
+function clearSaveTimer() {
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+}
 
 function autoResizeDetailTextarea() {
   const el = detailTextareaRef.value;
   if (!el) return;
   el.style.height = "auto";
-  el.style.height = `${Math.max(120, el.scrollHeight)}px`;
+  el.style.height = `${Math.max(140, el.scrollHeight)}px`;
 }
 
-async function enterMarkdownEdit() {
-  isEditingMarkdown.value = true;
-  await nextTick();
-  autoResizeDetailTextarea();
-  detailTextareaRef.value?.focus();
-}
-
-function hydrate() {
-  showIconPicker.value = false;
-  showInlineAppearances.value = false;
-
-  if (props.entityId === "new") {
-    name.value = "";
-    icon.value = "sparkles";
-    aliasesText.value = "";
-    tagsText.value = "";
-    highlightEnabled.value = true;
-    colorToken.value = "character";
-    summaryFields.value = [{ label: "", value: "" }];
-    detailMarkdown.value = "";
-    isEditingMarkdown.value = true;
-    void nextTick(() => autoResizeDetailTextarea());
-    return;
-  }
-
-  const card = ws.entityById.get(props.entityId);
-  if (!card) return;
+function applyCardToForm(card: EntityCard) {
   name.value = card.name;
   icon.value = card.icon || "sparkles";
   aliasesText.value = joinDunhaoList(card.aliases);
@@ -105,20 +120,223 @@ function hydrate() {
       ? card.summaryFields.map((f) => ({ ...f }))
       : [{ label: "", value: "" }];
   detailMarkdown.value = card.detailMarkdown;
-  isEditingMarkdown.value = false;
+  lastHydratedUpdatedAt = card.updatedAt;
+  hasHydratedCurrent = true;
+}
+
+function resetNewForm() {
+  activeEntityId.value = null;
+  name.value = "";
+  icon.value = "sparkles";
+  aliasesText.value = "";
+  tagsText.value = "";
+  highlightEnabled.value = true;
+  colorToken.value = "character";
+  summaryFields.value = [{ label: "", value: "" }];
+  detailMarkdown.value = "";
+  dirty.value = false;
+  saveState.value = "need-name";
+  isEditing.value = true;
+  lastHydratedUpdatedAt = "";
+  hasHydratedCurrent = true;
+  void nextTick(() => autoResizeDetailTextarea());
+}
+
+function hydrateForTargetId(targetId: string) {
+  showIconPicker.value = false;
+  showInlineAppearances.value = false;
+  isDeleted = false;
+
+  if (targetId === "new") {
+    resetNewForm();
+    return;
+  }
+
+  activeEntityId.value = targetId;
+  isEditing.value = false;
+  dirty.value = false;
+  saveState.value = "saved";
+  hasHydratedCurrent = false;
+  lastHydratedUpdatedAt = "";
+
+  const card = ws.entityById.get(targetId);
+  if (card) {
+    applyCardToForm(card);
+  }
+}
+
+async function saveNow(options?: { suppressEmitSaved?: boolean }): Promise<boolean> {
+  clearSaveTimer();
+  if (isDeleted) return false;
+
+  if (inFlightSave) {
+    if (dirty.value) {
+      queuedSave = true;
+    }
+    await inFlightSave;
+    return !dirty.value;
+  }
+
+  if (!dirty.value) {
+    return true;
+  }
+
+  if (!name.value.trim()) {
+    saveState.value = "need-name";
+    return false;
+  }
+
+  const run = async () => {
+    do {
+      queuedSave = false;
+      if (isDeleted) return;
+
+      const trimmedName = name.value.trim();
+      if (!trimmedName) {
+        saveState.value = "need-name";
+        return;
+      }
+
+      const targetId = activeEntityId.value;
+      const wasNew = targetId === null;
+      const payload = {
+        id: targetId,
+        name: trimmedName,
+        icon: icon.value || "sparkles",
+        aliases: parseDunhaoList(aliasesText.value),
+        highlightEnabled: highlightEnabled.value,
+        colorToken: colorToken.value,
+        summaryFields: summaryFields.value
+          .map((f) => ({ label: f.label.trim(), value: f.value.trim() }))
+          .filter((f) => f.label || f.value),
+        detailMarkdown: detailMarkdown.value,
+        tags: parseDunhaoList(tagsText.value),
+      };
+
+      dirty.value = false;
+      saveState.value = "saving";
+      if (wasNew) {
+        savingNewCount += 1;
+      }
+
+      try {
+        const saved = await ws.saveEntity(payload, { silent: true });
+        if (saved) {
+          activeEntityId.value = saved.id;
+          lastHydratedUpdatedAt = saved.updatedAt;
+          hasHydratedCurrent = true;
+          if (!options?.suppressEmitSaved && (wasNew || props.entityId === "new")) {
+            emit("saved", saved.id);
+          }
+        }
+        if (!dirty.value && !queuedSave) {
+          saveState.value = "saved";
+        }
+      } catch (err) {
+        dirty.value = true;
+        saveState.value = name.value.trim() ? "dirty" : "need-name";
+        ws.errorMessage = formatErrorMessage(err);
+        return;
+      } finally {
+        if (wasNew) {
+          savingNewCount = Math.max(0, savingNewCount - 1);
+        }
+      }
+    } while (queuedSave);
+  };
+
+  inFlightSave = run();
+  try {
+    await inFlightSave;
+  } finally {
+    inFlightSave = null;
+  }
+
+  return !dirty.value;
+}
+
+function scheduleSave() {
+  if (isDeleted) return;
+  dirty.value = true;
+  clearSaveTimer();
+
+  if (!name.value.trim()) {
+    saveState.value = "need-name";
+    return;
+  }
+
+  saveState.value = "dirty";
+  saveTimer = window.setTimeout(() => {
+    void saveNow();
+  }, 1000);
 }
 
 watch(
-  () => [props.entityId, ws.entities.length] as const,
-  () => hydrate(),
+  () => props.entityId,
+  async (newId, oldId) => {
+    // Initial mount
+    if (oldId === undefined) {
+      hydrateForTargetId(newId);
+      return;
+    }
+
+    // Ignore prop sync triggered by auto-saving the currently edited entity
+    if (newId === activeEntityId.value) {
+      return;
+    }
+
+    // Ignore tab-key replacement ("new" -> saved.id) while creating a new entity
+    if (savingNewCount > 0 && oldId === "new" && newId !== "new") {
+      activeEntityId.value = newId;
+      return;
+    }
+
+    const seq = ++switchSeq;
+    if (dirty.value || saveTimer !== null || inFlightSave) {
+      await saveNow({ suppressEmitSaved: true });
+      if (seq !== switchSeq) return;
+    }
+
+    hydrateForTargetId(newId);
+  },
   { immediate: true },
 );
 
+watch(
+  () => {
+    if (!activeEntityId.value) return null;
+    const card = ws.entityById.get(activeEntityId.value);
+    return card ? card.updatedAt : null;
+  },
+  (updatedAt) => {
+    if (!updatedAt || !activeEntityId.value) return;
+    if (activeEntityId.value !== props.entityId) return;
+    if (isEditing.value || dirty.value || inFlightSave || saveTimer !== null) return;
+    if (hasHydratedCurrent && updatedAt === lastHydratedUpdatedAt) return;
+    const card = ws.entityById.get(activeEntityId.value);
+    if (card) {
+      applyCardToForm(card);
+    }
+  },
+);
+
 watch(detailMarkdown, () => {
-  if (isEditingMarkdown.value) {
+  if (isEditing.value) {
     void nextTick(() => autoResizeDetailTextarea());
   }
 });
+
+function selectIcon(nextIcon: string) {
+  if (icon.value === nextIcon) return;
+  icon.value = nextIcon;
+  scheduleSave();
+}
+
+function selectColor(nextColor: string) {
+  if (colorToken.value === nextColor) return;
+  colorToken.value = nextColor;
+  scheduleSave();
+}
 
 function toggleQuickTag(tag: string) {
   const list = parseDunhaoList(tagsText.value);
@@ -129,6 +347,7 @@ function toggleQuickTag(tag: string) {
     list.push(tag);
   }
   tagsText.value = joinDunhaoList(list);
+  scheduleSave();
 }
 
 function addSummaryField() {
@@ -136,61 +355,94 @@ function addSummaryField() {
 }
 
 function removeSummaryField(idx: number) {
+  const removed = summaryFields.value[idx];
+  const hadContent = Boolean(removed?.label.trim() || removed?.value.trim());
   summaryFields.value.splice(idx, 1);
   if (summaryFields.value.length === 0) {
     summaryFields.value.push({ label: "", value: "" });
   }
-}
-
-async function handleSave() {
-  const trimmedName = name.value.trim();
-  if (!trimmedName || saving.value) return;
-  saving.value = true;
-  try {
-    const aliases = parseDunhaoList(aliasesText.value);
-    const tags = parseDunhaoList(tagsText.value);
-    const cleanFields = summaryFields.value
-      .map((f) => ({ label: f.label.trim(), value: f.value.trim() }))
-      .filter((f) => f.label || f.value);
-
-    const saved = await ws.saveEntity({
-      id: props.entityId === "new" ? null : props.entityId,
-      name: trimmedName,
-      icon: icon.value || "sparkles",
-      aliases,
-      highlightEnabled: highlightEnabled.value,
-      colorToken: colorToken.value,
-      summaryFields: cleanFields,
-      detailMarkdown: detailMarkdown.value,
-      tags,
-    });
-    if (saved) {
-      isEditingMarkdown.value = false;
-      emit("saved", saved.id);
-    }
-  } finally {
-    saving.value = false;
+  if (hadContent) {
+    scheduleSave();
   }
 }
 
+async function enterEditMode() {
+  showIconPicker.value = false;
+  isEditing.value = true;
+  if (!name.value.trim()) {
+    saveState.value = "need-name";
+  } else if (saveState.value === "need-name") {
+    saveState.value = dirty.value ? "dirty" : "saved";
+  }
+  await nextTick();
+  autoResizeDetailTextarea();
+}
+
+async function enterPreviewMode() {
+  showIconPicker.value = false;
+  if (!name.value.trim()) {
+    saveState.value = "need-name";
+    return;
+  }
+  if (dirty.value || saveTimer !== null || inFlightSave) {
+    const ok = await saveNow();
+    if (!ok) return;
+  }
+  isEditing.value = false;
+}
+
+function openMoreMenu(event: MouseEvent) {
+  showIconPicker.value = false;
+  const targetId = activeEntityId.value;
+  if (!targetId) return;
+  const el = event.currentTarget as HTMLElement | null;
+  ctxMenu.toggleNearElement(
+    el,
+    [
+      {
+        id: "entity-delete",
+        label: "删除设定",
+        icon: Trash2,
+        danger: true,
+        action: () => handleDelete(),
+      },
+    ],
+    { align: "right", menuWidth: 168 },
+  );
+}
+
+defineExpose({
+  openMoreMenu,
+});
+
 async function handleDelete() {
-  if (props.entityId === "new") return;
+  const targetId = activeEntityId.value;
+  if (!targetId) return;
   const ok = await dialog.confirm({
     title: "移入回收站",
-    message: `确定将设定「${name.value}」移入回收站吗？`,
+    message: `确定将设定「${name.value.trim() || "未命名设定"}」移入回收站吗？`,
     confirmText: "移入回收站",
     danger: true,
   });
   if (!ok) return;
-  await ws.deleteEntity(props.entityId);
-  emit("deleted");
+  clearSaveTimer();
+  isDeleted = true;
+  dirty.value = false;
+  try {
+    await ws.deleteEntity(targetId);
+    emit("deleted");
+  } catch (err) {
+    isDeleted = false;
+    ws.errorMessage = formatErrorMessage(err);
+  }
 }
 
 function openAppearancesEntry() {
-  if (props.entityId === "new") return;
+  const targetId = activeEntityId.value;
+  if (!targetId) return;
   const title = name.value.trim() || "未命名设定";
   if (ui.isMobileViewport) {
-    emit("open-appearances", { id: props.entityId, name: title });
+    emit("open-appearances", { id: targetId, name: title });
   } else {
     showInlineAppearances.value = true;
   }
@@ -199,13 +451,21 @@ function openAppearancesEntry() {
 async function handleOpenAppearanceChapter(chapterId: string) {
   await ws.openChapterTab(chapterId);
 }
+
+onBeforeUnmount(() => {
+  if (!isDeleted && (dirty.value || saveTimer !== null) && name.value.trim()) {
+    void saveNow({ suppressEmitSaved: true });
+  } else {
+    clearSaveTimer();
+  }
+});
 </script>
 
 <template>
   <!-- Desktop Embedded Full-Book Appearances Subview -->
   <EntityAppearancesView
-    v-if="showInlineAppearances && entityId !== 'new'"
-    :entity-id="entityId"
+    v-if="showInlineAppearances && activeEntityId"
+    :entity-id="activeEntityId"
     :entity-name="name || '设定'"
     @back="showInlineAppearances = false"
     @open-chapter="handleOpenAppearanceChapter"
@@ -216,192 +476,267 @@ async function handleOpenAppearanceChapter(chapterId: string) {
       <!-- Top Action Bar -->
       <div class="editor-head">
         <div class="head-title-block">
-          <div class="head-icon-badge" :class="`tone-${colorToken || 'character'}`">
-            <component :is="resolveEntityIcon(icon)" :size="17" />
-          </div>
-          <h2>{{ entityId === "new" ? "新建设定" : name.trim() || "编辑设定" }}</h2>
+          <template v-if="isEditing">
+            <div class="head-icon-badge" :class="`tone-${colorToken || 'character'}`">
+              <component :is="resolveEntityIcon(icon)" :size="17" />
+            </div>
+            <h2>{{ activeEntityId ? name.trim() || "编辑设定" : "新建设定" }}</h2>
+          </template>
+          <span v-else class="preview-head-label">设定档案</span>
         </div>
 
         <div class="head-actions">
+          <span v-if="isEditing" class="save-chip" :class="{ warn: saveState === 'need-name' }">
+            {{ saveChipText }}
+          </span>
+
           <button
-            v-if="entityId !== 'new'"
-            class="btn-danger-ghost"
-            title="移入回收站"
-            @click="handleDelete"
+            v-if="isEditing"
+            type="button"
+            class="btn-mode-toggle is-preview-btn"
+            :disabled="!canPreview"
+            :title="canPreview ? '保存并切换到预览' : '填写名称后可预览'"
+            @click="enterPreviewMode"
           >
-            <Trash2 :size="14" />
-            <span>删除</span>
+            <Eye :size="14" />
+            <span>预览</span>
           </button>
-          <button class="btn-primary" :disabled="!name.trim() || saving" @click="handleSave">
-            <Save :size="14" />
-            <span>{{ saving ? "保存中…" : "保存设定" }}</span>
+          <button
+            v-else
+            type="button"
+            class="btn-mode-toggle is-edit-btn"
+            title="进入编辑模式"
+            @click="enterEditMode"
+          >
+            <Pencil :size="14" />
+            <span>编辑</span>
           </button>
         </div>
       </div>
 
-      <!-- Clean Basic Information Card -->
-      <section class="section-box">
-        <div class="section-head">
-          <span>基本信息</span>
-        </div>
+      <!-- Read-Only Archive Preview Mode -->
+      <template v-if="!isEditing">
+        <section class="archive-hero">
+          <div class="archive-icon-badge" :class="`tone-${colorToken || 'character'}`">
+            <component :is="resolveEntityIcon(icon)" :size="24" />
+          </div>
 
-        <div class="name-icon-row">
-          <div class="icon-picker-wrap" @click.stop>
-            <span class="field-lbl">图标</span>
-            <button
-              type="button"
-              class="icon-trigger-btn"
-              :class="`tone-${colorToken || 'character'}`"
-              title="选择设定图标与配色"
-              @click="showIconPicker = !showIconPicker"
-            >
-              <component :is="resolveEntityIcon(icon)" :size="18" />
-            </button>
+          <div class="archive-hero-body">
+            <h1 class="archive-title">{{ name.trim() || "未命名设定" }}</h1>
 
-            <div v-if="showIconPicker" class="icon-popover">
-              <div class="pop-sub-title">选择图标</div>
-              <div class="icon-grid">
-                <button
-                  v-for="opt in ENTITY_ICON_OPTIONS"
-                  :key="opt.id"
-                  type="button"
-                  class="icon-opt"
-                  :class="{ active: icon === opt.id }"
-                  :title="opt.label"
-                  @click="icon = opt.id"
-                >
-                  <component :is="opt.component" :size="16" />
-                </button>
-              </div>
-              <div class="pop-sub-title color-title">高亮色调</div>
-              <div class="color-row">
-                <button
-                  v-for="c in HIGHLIGHT_COLOR_OPTIONS"
-                  :key="c.token"
-                  type="button"
-                  class="color-dot-btn"
-                  :class="{ active: colorToken === c.token }"
-                  :title="c.label"
-                  @click="colorToken = c.token"
-                >
-                  <span class="c-dot" :style="{ background: c.swatch }" />
-                  <span>{{ c.label }}</span>
-                </button>
-              </div>
+            <p v-if="displayAliases.length > 0" class="archive-aliases">
+              <span class="alias-label">别名</span>
+              <span>{{ displayAliases.join(" · ") }}</span>
+            </p>
+
+            <div class="archive-meta-row">
+              <span
+                v-for="tag in displayTags"
+                :key="tag"
+                class="archive-tag-chip"
+              >
+                {{ tag }}
+              </span>
+
+              <span
+                v-if="highlightEnabled"
+                class="highlight-badge is-on"
+                :class="`tone-${colorToken || 'character'}`"
+              >
+                <Sparkles :size="12" />
+                <span>正文与大纲高亮已开启</span>
+              </span>
+              <span v-else class="highlight-badge is-off">
+                <span>未开启高亮</span>
+              </span>
             </div>
           </div>
+        </section>
 
-          <label class="field flex-1">
-            <span>主设定名</span>
-            <input
-              v-model="name"
-              type="text"
-              placeholder="输入主设定名称"
-            />
-          </label>
-        </div>
-
-        <div class="meta-grid">
-          <label class="field">
-            <span>别名（多个用中文顿号「、」分隔）</span>
-            <input v-model="aliasesText" type="text" placeholder="输入其他称呼或简称，多个用中文顿号「、」分隔" />
-          </label>
-
-          <label class="field">
-            <span>标签（多个用中文顿号「、」分隔）</span>
-            <input v-model="tagsText" type="text" placeholder="输入分组标签，多个用中文顿号「、」分隔" />
-          </label>
-        </div>
-
-        <!-- Existing Book Tags Quick Selector (vertical wrap, no horizontal scroll, no #) -->
-        <div v-if="availableBookTags.length > 0" class="quick-tags-row">
-          <span class="qt-label">已有标签：</span>
-          <button
-            v-for="t in availableBookTags"
-            :key="t"
-            type="button"
-            class="qt-chip"
-            :class="{ active: parsedCurrentTags.has(t) }"
-            @click="toggleQuickTag(t)"
+        <section v-if="displaySummaryFields.length > 0" class="archive-summary-card">
+          <div
+            v-for="(field, idx) in displaySummaryFields"
+            :key="`${field.label}-${idx}`"
+            class="summary-cell"
           >
-            {{ t }}
-          </button>
-        </div>
-
-        <label class="check-field">
-          <input v-model="highlightEnabled" type="checkbox" />
-          <span>在正文和大纲中高亮</span>
-        </label>
-      </section>
-
-      <!-- Hover Card Summary Fields -->
-      <section class="section-box">
-        <div class="section-head">
-          <span>悬浮卡摘要字段</span>
-          <button type="button" class="btn-text" @click="addSummaryField">
-            <Plus :size="13" />
-            <span>添加字段</span>
-          </button>
-        </div>
-        <div class="kv-list">
-          <div v-for="(field, idx) in summaryFields" :key="idx" class="kv-row">
-            <input v-model="field.label" class="kv-k" type="text" placeholder="字段名" />
-            <input v-model="field.value" class="kv-v" type="text" placeholder="内容摘要" />
-            <button type="button" class="kv-del" title="移除字段" @click="removeSummaryField(idx)">
-              <X :size="13" />
-            </button>
+            <span class="summary-label">{{ field.label || "字段" }}</span>
+            <span class="summary-value">{{ field.value || "—" }}</span>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- Detail Markdown (Default Rendered View + Auto-Growing Edit Mode) -->
-      <section class="section-box">
-        <div class="section-head">
-          <span>详细设定（支持 Markdown）</span>
-          <button
-            v-if="isEditingMarkdown"
-            type="button"
-            class="btn-text"
-            @click="isEditingMarkdown = false"
-          >
-            <Eye :size="13" />
-            <span>预览</span>
-          </button>
-          <button v-else type="button" class="btn-text" @click="enterMarkdownEdit">
-            <Pencil :size="13" />
-            <span>编辑</span>
-          </button>
-        </div>
-
-        <textarea
-          v-if="isEditingMarkdown"
-          ref="detailTextareaRef"
-          v-model="detailMarkdown"
-          class="detail-area"
-          placeholder="使用 Markdown 撰写详细设定内容……"
-          @input="autoResizeDetailTextarea"
-        />
-
-        <div
-          v-else
-          class="detail-preview"
-          title="点击进入编辑"
-          @click="enterMarkdownEdit"
-        >
+        <section class="archive-detail-section">
+          <div class="archive-detail-head">详细设定</div>
           <div
             v-if="detailMarkdown.trim()"
-            class="pk-markdown"
+            class="pk-markdown archive-markdown"
             v-html="renderedDetailHtml"
           />
-          <div v-else class="detail-empty-hint">
-            暂无详细设定内容，点击此处开始使用 Markdown 撰写……
+          <p v-else class="archive-empty-hint">暂无详细设定</p>
+        </section>
+      </template>
+
+      <!-- Edit Mode -->
+      <template v-else>
+        <!-- Clean Basic Information Card -->
+        <section class="section-box">
+          <div class="section-head">
+            <span>基本信息</span>
           </div>
-        </div>
-      </section>
+
+          <div class="name-icon-row">
+            <div class="icon-picker-wrap" @click.stop>
+              <span class="field-lbl">图标</span>
+              <button
+                type="button"
+                class="icon-trigger-btn"
+                :class="`tone-${colorToken || 'character'}`"
+                title="选择设定图标与配色"
+                @click="showIconPicker = !showIconPicker"
+              >
+                <component :is="resolveEntityIcon(icon)" :size="18" />
+              </button>
+
+              <div v-if="showIconPicker" class="icon-popover">
+                <div class="pop-sub-title">选择图标</div>
+                <div class="icon-grid">
+                  <button
+                    v-for="opt in ENTITY_ICON_OPTIONS"
+                    :key="opt.id"
+                    type="button"
+                    class="icon-opt"
+                    :class="{ active: icon === opt.id }"
+                    :title="opt.label"
+                    @click="selectIcon(opt.id)"
+                  >
+                    <component :is="opt.component" :size="16" />
+                  </button>
+                </div>
+                <div class="pop-sub-title color-title">高亮色调</div>
+                <div class="color-row">
+                  <button
+                    v-for="c in HIGHLIGHT_COLOR_OPTIONS"
+                    :key="c.token"
+                    type="button"
+                    class="color-dot-btn"
+                    :class="{ active: colorToken === c.token }"
+                    :title="c.label"
+                    @click="selectColor(c.token)"
+                  >
+                    <span class="c-dot" :style="{ background: c.swatch }" />
+                    <span>{{ c.label }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <label class="field flex-1">
+              <span>主设定名</span>
+              <input
+                v-model="name"
+                type="text"
+                placeholder="输入主设定名称"
+                @input="scheduleSave"
+              />
+            </label>
+          </div>
+
+          <div class="meta-grid">
+            <label class="field">
+              <span>别名（多个用中文顿号「、」分隔）</span>
+              <input
+                v-model="aliasesText"
+                type="text"
+                placeholder="输入其他称呼或简称，多个用中文顿号「、」分隔"
+                @input="scheduleSave"
+              />
+            </label>
+
+            <label class="field">
+              <span>标签（多个用中文顿号「、」分隔）</span>
+              <input
+                v-model="tagsText"
+                type="text"
+                placeholder="输入分组标签，多个用中文顿号「、」分隔"
+                @input="scheduleSave"
+              />
+            </label>
+          </div>
+
+          <!-- Existing Book Tags Quick Selector -->
+          <div v-if="availableBookTags.length > 0" class="quick-tags-row">
+            <span class="qt-label">已有标签：</span>
+            <button
+              v-for="t in availableBookTags"
+              :key="t"
+              type="button"
+              class="qt-chip"
+              :class="{ active: parsedCurrentTags.has(t) }"
+              @click="toggleQuickTag(t)"
+            >
+              {{ t }}
+            </button>
+          </div>
+
+          <label class="check-field">
+            <input v-model="highlightEnabled" type="checkbox" @change="scheduleSave" />
+            <span>在正文和大纲中高亮</span>
+          </label>
+        </section>
+
+        <!-- Hover Card Summary Fields -->
+        <section class="section-box">
+          <div class="section-head">
+            <span>悬浮卡摘要字段</span>
+            <button type="button" class="btn-text" @click="addSummaryField">
+              <Plus :size="13" />
+              <span>添加字段</span>
+            </button>
+          </div>
+          <div class="kv-list">
+            <div v-for="(field, idx) in summaryFields" :key="idx" class="kv-row">
+              <input
+                v-model="field.label"
+                class="kv-k"
+                type="text"
+                placeholder="字段名"
+                @input="scheduleSave"
+              />
+              <input
+                v-model="field.value"
+                class="kv-v"
+                type="text"
+                placeholder="内容摘要"
+                @input="scheduleSave"
+              />
+              <button type="button" class="kv-del" title="移除字段" @click="removeSummaryField(idx)">
+                <X :size="13" />
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Detail Markdown Editor -->
+        <section class="section-box">
+          <div class="section-head">
+            <span>详细设定（支持 Markdown）</span>
+          </div>
+
+          <textarea
+            ref="detailTextareaRef"
+            v-model="detailMarkdown"
+            class="detail-area"
+            placeholder="使用 Markdown 撰写详细设定内容……"
+            @input="
+              autoResizeDetailTextarea();
+              scheduleSave();
+            "
+          />
+        </section>
+      </template>
 
       <!-- Lazy Entry for Full-Book Appearances -->
       <button
-        v-if="entityId !== 'new'"
+        v-if="activeEntityId"
         type="button"
         class="entry-card-btn"
         @click="openAppearancesEntry"
@@ -410,7 +745,7 @@ async function handleOpenAppearanceChapter(chapterId: string) {
           <Search :size="15" class="entry-icon" />
           <div class="entry-texts">
             <strong>全书出场章节</strong>
-            <span>点击进入并扫描该设定在全书正文中的所有出场记录</span>
+            <span>查看该设定在全书正文中的所有出场记录</span>
           </div>
         </div>
         <ChevronRight :size="16" class="entry-arrow" />
@@ -451,6 +786,13 @@ async function handleOpenAppearanceChapter(chapterId: string) {
   min-width: 0;
 }
 
+.preview-head-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
 .head-icon-badge {
   width: 32px;
   height: 32px;
@@ -458,24 +800,9 @@ async function handleOpenAppearanceChapter(chapterId: string) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
+  background: var(--entity-character-bg);
   color: var(--accent);
   flex-shrink: 0;
-}
-
-.head-icon-badge.tone-location {
-  background: var(--entity-location-bg);
-  color: #0284c7;
-}
-
-.head-icon-badge.tone-faction {
-  background: var(--entity-faction-bg);
-  color: #059669;
-}
-
-.head-icon-badge.tone-artifact {
-  background: var(--entity-artifact-bg);
-  color: #d97706;
 }
 
 .editor-head h2 {
@@ -495,39 +822,266 @@ async function handleOpenAppearanceChapter(chapterId: string) {
   flex-shrink: 0;
 }
 
-.btn-primary,
-.btn-danger-ghost {
+.save-chip {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.save-chip.warn {
+  color: var(--status-warn);
+}
+
+.btn-mode-toggle {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 13px;
+  height: 30px;
+  padding: 0 12px;
   border-radius: var(--radius-sm);
   font-size: 12.5px;
   font-weight: 500;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
-.btn-primary {
+.btn-mode-toggle.is-edit-btn {
   background: var(--accent);
   color: #fff;
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-mode-toggle.is-edit-btn:hover {
   background: var(--accent-hover);
 }
 
-.btn-primary:disabled {
+.btn-mode-toggle.is-preview-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
+.btn-mode-toggle.is-preview-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.btn-mode-toggle:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.btn-danger-ghost {
-  color: var(--status-danger);
+.more-menu-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
 }
 
-.btn-danger-ghost:hover {
-  background: rgba(220, 38, 38, 0.1);
+.more-menu-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
+/* Color tone helpers adapted to light / paper / dark themes */
+.tone-character {
+  background: var(--entity-character-bg);
+  color: var(--accent);
+}
+
+.tone-location {
+  background: var(--entity-location-bg);
+  color: #0284c7;
+}
+
+.tone-faction {
+  background: var(--entity-faction-bg);
+  color: #059669;
+}
+
+.tone-artifact {
+  background: var(--entity-artifact-bg);
+  color: #d97706;
+}
+
+:global([data-theme="dark"]) .tone-location {
+  color: #38bdf8;
+}
+
+:global([data-theme="dark"]) .tone-faction {
+  color: #34d399;
+}
+
+:global([data-theme="dark"]) .tone-artifact {
+  color: #fbbf24;
+}
+
+/* Read-Only Archive Preview */
+.archive-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 6px 2px 4px;
+}
+
+.archive-icon-badge {
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+}
+
+.archive-icon-badge.tone-character {
+  border-color: var(--entity-character-line);
+}
+
+.archive-icon-badge.tone-location {
+  border-color: var(--entity-location-line);
+}
+
+.archive-icon-badge.tone-faction {
+  border-color: var(--entity-faction-line);
+}
+
+.archive-icon-badge.tone-artifact {
+  border-color: var(--entity-artifact-line);
+}
+
+.archive-hero-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.archive-title {
+  margin: 0;
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.archive-aliases {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.alias-label {
+  color: var(--text-muted);
+  margin-right: 8px;
+  font-size: 12.5px;
+}
+
+.archive-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.archive-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.highlight-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.highlight-badge.is-on {
+  border: 1px solid transparent;
+}
+
+.highlight-badge.is-off {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.archive-summary-card {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 24px;
+  padding: 15px 18px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.summary-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.summary-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.summary-value {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.archive-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.archive-detail-head {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.archive-markdown {
+  font-family: var(--editor-font-family);
+  font-size: 15px;
+  line-height: 1.85;
+  color: var(--text-primary);
+}
+
+.archive-empty-hint {
+  margin: 0;
+  padding: 10px 0 6px;
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
+
+/* Edit Mode Cards */
 .section-box {
   display: flex;
   flex-direction: column;
@@ -571,23 +1125,9 @@ async function handleOpenAppearanceChapter(chapterId: string) {
   height: 36px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  color: var(--accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-
-.icon-trigger-btn.tone-location {
-  color: #0284c7;
-}
-
-.icon-trigger-btn.tone-faction {
-  color: #059669;
-}
-
-.icon-trigger-btn.tone-artifact {
-  color: #d97706;
 }
 
 .icon-trigger-btn:hover {
@@ -817,13 +1357,13 @@ async function handleOpenAppearanceChapter(chapterId: string) {
 
 .detail-area {
   width: 100%;
-  min-height: 120px;
+  min-height: 140px;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.75;
   resize: none;
   overflow: hidden;
@@ -834,26 +1374,7 @@ async function handleOpenAppearanceChapter(chapterId: string) {
   border-color: var(--accent);
 }
 
-.detail-preview {
-  min-height: 88px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px dashed transparent;
-  background: var(--bg-canvas);
-  cursor: text;
-  transition: border-color var(--transition-fast);
-}
-
-.detail-preview:hover {
-  border-color: var(--border-strong);
-}
-
-.detail-empty-hint {
-  font-size: 13px;
-  color: var(--text-muted);
-  padding: 12px 0;
-}
-
+/* Safe Markdown Rendering */
 .pk-markdown {
   font-size: 14px;
   line-height: 1.75;
@@ -893,17 +1414,17 @@ async function handleOpenAppearanceChapter(chapterId: string) {
 }
 
 .pk-markdown :deep(p) {
-  margin: 0.5em 0;
+  margin: 0.55em 0;
 }
 
 .pk-markdown :deep(ul),
 .pk-markdown :deep(ol) {
-  margin: 0.5em 0;
+  margin: 0.55em 0;
   padding-left: 1.5em;
 }
 
 .pk-markdown :deep(blockquote) {
-  margin: 0.6em 0;
+  margin: 0.65em 0;
   padding: 6px 12px;
   border-left: 3px solid var(--accent);
   background: var(--bg-subtle);
@@ -934,7 +1455,7 @@ async function handleOpenAppearanceChapter(chapterId: string) {
 .pk-markdown :deep(hr) {
   border: none;
   border-top: 1px solid var(--border-subtle);
-  margin: 12px 0;
+  margin: 14px 0;
 }
 
 .pk-markdown :deep(table) {
@@ -956,11 +1477,13 @@ async function handleOpenAppearanceChapter(chapterId: string) {
   font-weight: 600;
 }
 
+/* Appearances Entry Card */
 .entry-card-btn {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin-top: 4px;
   padding: 13px 16px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
@@ -1010,7 +1533,34 @@ async function handleOpenAppearanceChapter(chapterId: string) {
 
 @media (max-width: 767px) {
   .tab-editor-scroll {
-    padding: 14px 14px 36px;
+    padding: 14px 16px 36px;
+  }
+
+  .archive-hero {
+    gap: 12px;
+  }
+
+  .archive-icon-badge {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+  }
+
+  .archive-title {
+    font-size: 20px;
+  }
+
+  .archive-summary-card {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    padding: 13px 14px;
+  }
+
+  .summary-cell {
+    display: grid;
+    grid-template-columns: minmax(68px, 30%) minmax(0, 1fr);
+    align-items: baseline;
+    gap: 10px;
   }
 
   .meta-grid {

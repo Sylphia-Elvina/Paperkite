@@ -519,7 +519,6 @@ pub fn replace_in_book(
                     book_id: note.book_id,
                     title: next_title,
                     tags: note.tags,
-                    pinned: note.pinned,
                     content: next_content,
                     extensions: note.extensions,
                 })?;

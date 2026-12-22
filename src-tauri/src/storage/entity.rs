@@ -61,7 +61,7 @@ impl WorkspaceStore {
                 }
             }
         }
-        cards.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        cards.sort_by(cmp_entity_order);
         Ok(cards)
     }
 
@@ -76,19 +76,35 @@ impl WorkspaceStore {
         }
 
         let now = Utc::now();
-        let (id, created_at) = match input.id {
+        let (id, created_at, order) = match input.id {
             Some(existing_id) if !existing_id.trim().is_empty() => {
                 let path = self.entity_path(book_id, &existing_id)?;
-                let existing_created = if path.exists() {
-                    read_json_file::<EntityCard>(&path)
-                        .map(|c| c.created_at)
-                        .unwrap_or(now)
+                if path.exists() {
+                    let existing = read_json_file::<EntityCard>(&path).ok();
+                    let created = existing.as_ref().map(|c| c.created_at).unwrap_or(now);
+                    let ord = existing.and_then(|c| c.order);
+                    (existing_id, created, ord)
                 } else {
-                    now
-                };
-                (existing_id, existing_created)
+                    let next_top = self
+                        .list_entities(book_id)?
+                        .iter()
+                        .filter_map(|c| c.order)
+                        .min()
+                        .map(|m| m - 1)
+                        .unwrap_or(-1);
+                    (existing_id, now, Some(next_top))
+                }
             }
-            _ => (new_prefixed_id("ent"), now),
+            _ => {
+                let next_top = self
+                    .list_entities(book_id)?
+                    .iter()
+                    .filter_map(|c| c.order)
+                    .min()
+                    .map(|m| m - 1)
+                    .unwrap_or(-1);
+                (new_prefixed_id("ent"), now, Some(next_top))
+            }
         };
 
         let aliases: Vec<String> = input
@@ -128,6 +144,7 @@ impl WorkspaceStore {
             summary_fields: input.summary_fields,
             detail_markdown: input.detail_markdown,
             tags,
+            order,
             created_at,
             updated_at: now,
             extensions: input.extensions,
@@ -136,6 +153,40 @@ impl WorkspaceStore {
         let path = self.entity_path(book_id, &id)?;
         atomic_write_json(&path, &card)?;
         Ok(card)
+    }
+
+    pub fn reorder_entities(
+        &self,
+        book_id: &str,
+        ordered_ids: &[String],
+    ) -> PaperkiteResult<Vec<EntityCard>> {
+        let current = self.list_entities(book_id)?;
+        if current.is_empty() {
+            return Ok(current);
+        }
+
+        let mut by_id: std::collections::HashMap<String, EntityCard> =
+            current.into_iter().map(|c| (c.id.clone(), c)).collect();
+        let mut reordered = Vec::with_capacity(by_id.len());
+        for id in ordered_ids {
+            if let Some(card) = by_id.remove(id) {
+                reordered.push(card);
+            }
+        }
+        let mut leftovers: Vec<EntityCard> = by_id.into_values().collect();
+        leftovers.sort_by(cmp_entity_order);
+        reordered.extend(leftovers);
+
+        for (idx, card) in reordered.iter_mut().enumerate() {
+            let next_order = Some(idx as i32);
+            if card.order != next_order {
+                card.order = next_order;
+                let path = self.entity_path(book_id, &card.id)?;
+                atomic_write_json(&path, card)?;
+            }
+        }
+
+        Ok(reordered)
     }
 
     pub fn find_entity_appearances(
@@ -206,4 +257,19 @@ pub fn extract_excerpt(text: &str, byte_start: usize, byte_end: usize, radius_ch
     let after: String = suffix.chars().take(radius_chars).collect();
 
     format!("{before}{matched}{after}").replace('\n', " ")
+}
+
+fn cmp_entity_order(a: &EntityCard, b: &EntityCard) -> std::cmp::Ordering {
+    match (a.order, b.order) {
+        (Some(oa), Some(ob)) => oa
+            .cmp(&ob)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.id.cmp(&b.id)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => b
+            .updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.id.cmp(&b.id)),
+    }
 }

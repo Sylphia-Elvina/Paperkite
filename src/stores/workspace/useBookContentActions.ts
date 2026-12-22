@@ -59,7 +59,10 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     return items;
   });
 
-  async function saveEntity(input: SaveEntityInput): Promise<EntityCard | null> {
+  async function saveEntity(
+    input: SaveEntityInput,
+    options?: { silent?: boolean },
+  ): Promise<EntityCard | null> {
     if (!deps.currentBook.value) return null;
     const wasNew = !input.id;
     const saved = await api.saveEntity(deps.currentBook.value.id, input);
@@ -74,9 +77,36 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     } else {
       deps.updateTabTitle(`entity:${saved.id}`, saved.name);
     }
-    deps.showToast(`已保存设定「${saved.name}」`);
+    if (!options?.silent) {
+      deps.showToast(`已保存设定「${saved.name}」`);
+    }
     deps.notifyMutation();
     return saved;
+  }
+
+  async function reorderEntities(orderedIds: string[]): Promise<void> {
+    if (!deps.currentBook.value) return;
+    const prev = [...deps.entities.value];
+    const byId = new Map(prev.map((e) => [e.id, e]));
+    const optimistic: EntityCard[] = [];
+    for (const id of orderedIds) {
+      const card = byId.get(id);
+      if (card) {
+        optimistic.push({ ...card, order: optimistic.length });
+        byId.delete(id);
+      }
+    }
+    for (const rest of byId.values()) {
+      optimistic.push({ ...rest, order: optimistic.length });
+    }
+    deps.entities.value = optimistic;
+    try {
+      deps.entities.value = await api.reorderEntities(deps.currentBook.value.id, orderedIds);
+      deps.notifyMutation();
+    } catch (err) {
+      deps.entities.value = prev;
+      throw err;
+    }
   }
 
   async function deleteEntity(entityId: string) {
@@ -121,6 +151,31 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     await deps.closeTab(`note:${noteId}`);
     deps.showToast("笔记已移入回收站");
     deps.notifyMutation();
+  }
+
+  async function reorderNotes(orderedIds: string[]): Promise<void> {
+    if (!deps.currentBook.value) return;
+    const prev = [...deps.bookNotes.value];
+    const byId = new Map(prev.map((n) => [n.id, n]));
+    const optimistic: NoteItem[] = [];
+    for (const id of orderedIds) {
+      const note = byId.get(id);
+      if (note) {
+        optimistic.push({ ...note, order: optimistic.length });
+        byId.delete(id);
+      }
+    }
+    for (const rest of byId.values()) {
+      optimistic.push({ ...rest, order: optimistic.length });
+    }
+    deps.bookNotes.value = optimistic;
+    try {
+      deps.bookNotes.value = await api.reorderNotes("book", deps.currentBook.value.id, orderedIds);
+      deps.notifyMutation();
+    } catch (err) {
+      deps.bookNotes.value = prev;
+      throw err;
+    }
   }
 
   async function createManualSnapshot() {
@@ -199,8 +254,10 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     entityById,
     mentionedEntitiesInCurrentChapter,
     saveEntity,
+    reorderEntities,
     deleteEntity,
     saveNote,
+    reorderNotes,
     deleteNote,
     createManualSnapshot,
     restoreSnapshot,
