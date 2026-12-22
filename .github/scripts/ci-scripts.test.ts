@@ -144,7 +144,7 @@ describe("verify-version CI script", () => {
         path.join(dir, "src-tauri/tauri.conf.json"),
         JSON.stringify({ productName: "纸鸢" }),
       );
-      expect(() => verifyWorkspaceVersions({ rootDir: dir })).toThrow(
+      expect(() => verifyWorkspaceVersions({ rootDir: dir, githubRef: "" })).toThrow(
         /package-lock\.json[\s\S]*tauri\.conf\.json missing required "version"/,
       );
     } finally {
@@ -169,7 +169,7 @@ describe("bump-version CI script", () => {
       expect(dry.toVersion).toBe("1.1.3");
       expect(dry.updatedFiles).toHaveLength(5);
       // Dry run must leave disk untouched
-      expect(verifyWorkspaceVersions({ rootDir: dir }).version).toBe("1.1.2");
+      expect(verifyWorkspaceVersions({ rootDir: dir, githubRef: "" }).version).toBe("1.1.2");
 
       const res = bumpWorkspaceVersion({ rootDir: dir, target: "patch" });
       expect(res.fromVersion).toBe("1.1.2");
