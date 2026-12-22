@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, type Component } from "vue";
+import { computed, ref, watch, type Component } from "vue";
 import { copyTextToClipboard } from "@/utils/clipboard";
 import { formatErrorMessage } from "@/utils/error";
 import {
@@ -16,12 +16,15 @@ import {
   PanelTopOpen,
   Pencil,
   RotateCcw,
+  Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
+import PrivacyModePanel from "@/components/workspace/PrivacyModePanel.vue";
 import QuickToolsConfigModal, {
   type QuickToolMeta,
 } from "@/components/workspace/QuickToolsConfigModal.vue";
@@ -56,8 +59,141 @@ const fontOptions: Array<{ value: FontPreset; label: string }> = [
   { value: "kai", label: "文楷" },
 ];
 
+const MIN_HEIGHT_VH = 34;
+const MAX_HEIGHT_VH = 80;
+const CLOSE_OVERSHOOT_PX = 64;
+const FLING_VELOCITY_PX_MS = 0.65;
+
+function clampHeightVh(vh: number): number {
+  return Math.max(MIN_HEIGHT_VH, Math.min(MAX_HEIGHT_VH, vh));
+}
+
 const todayMinutes = computed(() => Math.floor(ws.todayActiveSeconds / 60));
 const showToolsConfig = ref(false);
+const isPrivacySubpage = computed(() => ui.mobileBottomSheetSubpage === "privacy");
+
+// Directional tab transition state
+const activeTabIndex = computed(() =>
+  Math.max(
+    0,
+    tabs.findIndex((t) => t.id === ui.bookRightTab),
+  ),
+);
+const tabTransitionName = ref<"pk-sheet-tab-left" | "pk-sheet-tab-right">("pk-sheet-tab-left");
+
+function selectTab(nextTab: BookRightTab) {
+  if (nextTab === ui.bookRightTab) return;
+  const prevIdx = activeTabIndex.value;
+  const nextIdx = tabs.findIndex((t) => t.id === nextTab);
+  tabTransitionName.value = nextIdx >= prevIdx ? "pk-sheet-tab-left" : "pk-sheet-tab-right";
+  ui.bookRightTab = nextTab;
+}
+
+watch(
+  () => ui.bookRightTab,
+  (nextTab, prevTab) => {
+    if (!prevTab || nextTab === prevTab) return;
+    const prevIdx = tabs.findIndex((t) => t.id === prevTab);
+    const nextIdx = tabs.findIndex((t) => t.id === nextTab);
+    if (prevIdx >= 0 && nextIdx >= 0) {
+      tabTransitionName.value = nextIdx >= prevIdx ? "pk-sheet-tab-left" : "pk-sheet-tab-right";
+    }
+  },
+);
+
+// Unified resizable height + drag-below-minimum-to-dismiss gesture
+const panelHeightVh = ref(clampHeightVh(ui.mobileBottomSheetHeightVh));
+const dragDismissOffsetY = ref(0);
+const isDraggingSheet = ref(false);
+
+let touchTracking = false;
+let dragStartY = 0;
+let dragStartHeightPx = 0;
+let lastTouchY = 0;
+let lastTouchTime = 0;
+let lastVelocityY = 0;
+
+const sheetPanelStyle = computed(() => {
+  const style: Record<string, string> = {
+    height: `${panelHeightVh.value}vh`,
+  };
+  if (dragDismissOffsetY.value > 0) {
+    style.transform = `translate3d(0, ${dragDismissOffsetY.value}px, 0)`;
+  }
+  return style;
+});
+
+function onResizeTouchStart(e: TouchEvent) {
+  if (e.touches.length !== 1) return;
+  const viewportH = Math.max(window.innerHeight || 0, 320);
+  touchTracking = true;
+  isDraggingSheet.value = false;
+  dragStartY = e.touches[0].clientY;
+  dragStartHeightPx = (panelHeightVh.value / 100) * viewportH;
+  lastTouchY = dragStartY;
+  lastTouchTime = performance.now();
+  lastVelocityY = 0;
+  dragDismissOffsetY.value = 0;
+}
+
+function onResizeTouchMove(e: TouchEvent) {
+  if (!touchTracking || e.touches.length !== 1) return;
+  const now = performance.now();
+  const y = e.touches[0].clientY;
+  const dy = y - dragStartY;
+
+  if (!isDraggingSheet.value) {
+    if (Math.abs(dy) < 5) return;
+    isDraggingSheet.value = true;
+  }
+
+  const dt = Math.max(1, now - lastTouchTime);
+  lastVelocityY = (y - lastTouchY) / dt;
+  lastTouchY = y;
+  lastTouchTime = now;
+
+  const viewportH = Math.max(window.innerHeight || 0, 320);
+  const minPx = (viewportH * MIN_HEIGHT_VH) / 100;
+  const maxPx = (viewportH * MAX_HEIGHT_VH) / 100;
+  const targetPx = dragStartHeightPx - dy;
+
+  if (targetPx >= minPx) {
+    const clampedPx = Math.min(maxPx, targetPx);
+    panelHeightVh.value = (clampedPx / viewportH) * 100;
+    dragDismissOffsetY.value = 0;
+  } else {
+    panelHeightVh.value = MIN_HEIGHT_VH;
+    dragDismissOffsetY.value = minPx - targetPx;
+  }
+}
+
+function onResizeTouchEnd() {
+  if (!touchTracking) return;
+  touchTracking = false;
+
+  if (!isDraggingSheet.value) {
+    dragDismissOffsetY.value = 0;
+    return;
+  }
+
+  const totalDy = lastTouchY - dragStartY;
+  const shouldClose =
+    dragDismissOffsetY.value >= CLOSE_OVERSHOOT_PX ||
+    (dragDismissOffsetY.value > 12 && lastVelocityY >= FLING_VELOCITY_PX_MS) ||
+    (totalDy > 90 && lastVelocityY >= 1.05);
+
+  isDraggingSheet.value = false;
+  dragDismissOffsetY.value = 0;
+
+  if (shouldClose) {
+    emit("close");
+    return;
+  }
+
+  const snappedVh = Math.round(clampHeightVh(panelHeightVh.value) * 10) / 10;
+  panelHeightVh.value = snappedVh;
+  ui.mobileBottomSheetHeightVh = snappedVh;
+}
 
 interface MobileQuickToolItem extends QuickToolMeta {
   disabled?: boolean;
@@ -65,37 +201,6 @@ interface MobileQuickToolItem extends QuickToolMeta {
   displayLabel?: string;
   displayIcon?: Component;
   onClick: () => void;
-}
-
-// Drag-down-to-close gesture on sheet header / handle
-const dragOffsetY = ref(0);
-let dragStartY = 0;
-let isDraggingSheet = false;
-
-function onHeaderTouchStart(e: TouchEvent) {
-  if (e.touches.length !== 1) return;
-  dragStartY = e.touches[0].clientY;
-  dragOffsetY.value = 0;
-  isDraggingSheet = true;
-}
-
-function onHeaderTouchMove(e: TouchEvent) {
-  if (!isDraggingSheet || e.touches.length !== 1) return;
-  const dy = e.touches[0].clientY - dragStartY;
-  if (dy > 0) {
-    dragOffsetY.value = dy;
-  }
-}
-
-function onHeaderTouchEnd() {
-  if (!isDraggingSheet) return;
-  isDraggingSheet = false;
-  if (dragOffsetY.value > 68) {
-    dragOffsetY.value = 0;
-    emit("close");
-  } else {
-    dragOffsetY.value = 0;
-  }
 }
 
 async function handleQuickCopyChapter() {
@@ -179,6 +284,17 @@ const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | un
       ui.pureMode = !ui.pureMode;
     },
   },
+  privacy: {
+    id: "privacy",
+    label: "隐私模式",
+    displayLabel: ui.isPrivacyActive ? "隐私已开" : "隐私模式",
+    icon: Shield,
+    displayIcon: ui.isPrivacyActive ? ShieldCheck : Shield,
+    active: ui.isPrivacyActive,
+    onClick: () => {
+      ui.mobileBottomSheetSubpage = "privacy";
+    },
+  },
   plot: {
     id: "plot",
     label: "章纲",
@@ -239,227 +355,286 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
 </script>
 
 <template>
-  <div class="sheet-mask" v-backdrop-close="() => emit('close')">
+  <div
+    class="sheet-mask"
+    :class="{ 'preview-clear': isPrivacySubpage }"
+    v-backdrop-close="() => emit('close')"
+  >
     <div
       class="sheet-panel"
-      :style="dragOffsetY > 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined"
+      :class="{ dragging: isDraggingSheet, 'preview-elevated': isPrivacySubpage }"
+      :style="sheetPanelStyle"
     >
-      <!-- Swipe-down handle & segmented tabs -->
+      <!-- Persistent drag handle strip for height resizing & pull-down dismiss -->
       <div
-        class="sheet-head"
-        @touchstart="onHeaderTouchStart"
-        @touchmove="onHeaderTouchMove"
-        @touchend="onHeaderTouchEnd"
+        class="sheet-handle-bar"
+        @touchstart="onResizeTouchStart"
+        @touchmove="onResizeTouchMove"
+        @touchend="onResizeTouchEnd"
+        @touchcancel="onResizeTouchEnd"
       >
         <div class="sheet-handle" />
-        <div class="sheet-tabs" role="tablist">
-          <button
-            v-for="t in tabs"
-            :key="t.id"
-            class="sheet-tab"
-            :class="{ active: ui.bookRightTab === t.id }"
-            role="tab"
-            @click="ui.bookRightTab = t.id"
-          >
-            <component :is="t.icon" :size="15" />
-            <span>{{ t.label }}</span>
-            <span
-              v-if="t.id === 'appearances' && ws.mentionedEntitiesInCurrentChapter.length > 0"
-              class="tab-cnt"
+      </div>
+
+      <div class="sheet-view-stage">
+        <Transition
+          :name="isPrivacySubpage ? 'pk-subslide' : 'pk-subslide-back'"
+          mode="out-in"
+        >
+          <!-- Subpage: Privacy Mode Settings (transparent backdrop for live preview) -->
+          <div v-if="isPrivacySubpage" key="privacy" class="sheet-view-pane">
+            <PrivacyModePanel @back="ui.mobileBottomSheetSubpage = 'root'" />
+          </div>
+
+          <!-- Root: 3-tab drawer with sliding indicator & directional tab transitions -->
+          <div v-else key="root" class="sheet-view-pane">
+            <div
+              class="sheet-head"
+              @touchstart="onResizeTouchStart"
+              @touchmove="onResizeTouchMove"
+              @touchend="onResizeTouchEnd"
+              @touchcancel="onResizeTouchEnd"
             >
-              {{ ws.mentionedEntitiesInCurrentChapter.length }}
-            </span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Tab 1: General (Stats + Tools) -->
-      <div v-if="ui.bookRightTab === 'general'" class="sheet-body">
-        <div class="stats-2x2">
-          <div class="mini-stat">
-            <div class="ms-val">
-              {{ ws.todayNetWords >= 0 ? ws.todayNetWords.toLocaleString() : ws.todayNetWords }}
-              <span>字</span>
-            </div>
-            <div class="ms-lbl">今日字数</div>
-          </div>
-          <div class="mini-stat">
-            <div class="ms-val">
-              {{ ws.currentChapterWords.toLocaleString() }}
-              <span>字</span>
-            </div>
-            <div class="ms-lbl">本章字数</div>
-          </div>
-          <div class="mini-stat">
-            <div class="ms-val">
-              {{ todayMinutes }}
-              <span>分钟</span>
-            </div>
-            <div class="ms-lbl">今日时长</div>
-          </div>
-          <div class="mini-stat">
-            <div class="ms-val">
-              {{ ws.todaySpeed }}
-              <span>字/分</span>
-            </div>
-            <div class="ms-lbl">今日速度</div>
-          </div>
-        </div>
-
-        <div class="tools-head">
-          <span>常用功能</span>
-          <button class="reset-link" @click="showToolsConfig = true">
-            <SlidersHorizontal :size="12" />
-            <span>自定义</span>
-          </button>
-        </div>
-
-        <div v-if="visibleMobileTools.length === 0" class="muted-note">
-          已隐藏全部常用功能，点击右上角「自定义」重新开启。
-        </div>
-        <div v-else class="tools-grid">
-          <button
-            v-for="tool in visibleMobileTools"
-            :key="tool.id"
-            class="tool-tile"
-            :class="{ active: tool.active }"
-            :disabled="tool.disabled"
-            @click="tool.onClick()"
-          >
-            <component :is="tool.displayIcon ?? tool.icon" :size="18" />
-            <span>{{ tool.displayLabel ?? tool.label }}</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Tab 2: Current Chapter Appearances -->
-      <div v-else-if="ui.bookRightTab === 'appearances'" class="sheet-body">
-        <div v-if="!ws.currentChapter" class="muted-note">当前未打开章节正文。</div>
-        <div v-else-if="ws.mentionedEntitiesInCurrentChapter.length === 0" class="muted-note">
-          本章正文中暂未命中已开启高亮的设定词。可在左抽屉「设定」中添加角色与别名。
-        </div>
-        <div v-else class="mention-list">
-          <div
-            v-for="item in ws.mentionedEntitiesInCurrentChapter"
-            :key="item.card.id"
-            class="mention-row"
-            @click="previewEntity(item.card.id, item.card.name)"
-          >
-            <div class="m-info">
-              <div class="m-top">
-                <span class="m-name">{{ item.card.name }}</span>
-                <span class="m-cnt">{{ item.count }} 次</span>
-              </div>
-              <div v-if="item.card.summaryFields[0]" class="m-sub">
-                {{ item.card.summaryFields[0].label }}：{{ item.card.summaryFields[0].value }}
+              <div class="sheet-tabs" role="tablist">
+                <div
+                  class="sheet-tab-indicator"
+                  aria-hidden="true"
+                  :style="{ transform: `translate3d(${activeTabIndex * 100}%, 0, 0)` }"
+                />
+                <button
+                  v-for="t in tabs"
+                  :key="t.id"
+                  class="sheet-tab"
+                  :class="{ active: ui.bookRightTab === t.id }"
+                  role="tab"
+                  :aria-selected="ui.bookRightTab === t.id"
+                  @click="selectTab(t.id)"
+                >
+                  <component :is="t.icon" :size="15" />
+                  <span>{{ t.label }}</span>
+                  <span
+                    v-if="t.id === 'appearances' && ws.mentionedEntitiesInCurrentChapter.length > 0"
+                    class="tab-cnt"
+                  >
+                    {{ ws.mentionedEntitiesInCurrentChapter.length }}
+                  </span>
+                </button>
               </div>
             </div>
-            <button
-              class="m-edit-btn"
-              title="在左抽屉中编辑设定"
-              @click.stop="editEntity(item.card.id)"
-            >
-              <Pencil :size="15" />
-            </button>
-          </div>
-        </div>
-      </div>
 
-      <!-- Tab 3: Appearance & Typography -->
-      <div v-else class="sheet-body">
-        <div class="ctrl-group">
-          <div class="ctrl-head">
-            <span>主题</span>
-            <button class="reset-link" @click="ui.resetTypography()">
-              <RotateCcw :size="12" />
-              <span>恢复默认</span>
-            </button>
-          </div>
-          <div class="seg-row">
-            <button
-              class="seg-btn"
-              :class="{ active: ui.theme === 'light' }"
-              @click="ui.setTheme('light')"
-            >
-              极简纯白
-            </button>
-            <button
-              class="seg-btn"
-              :class="{ active: ui.theme === 'paper' }"
-              @click="ui.setTheme('paper')"
-            >
-              护眼暖纸
-            </button>
-            <button
-              class="seg-btn"
-              :class="{ active: ui.theme === 'dark' }"
-              @click="ui.setTheme('dark')"
-            >
-              深灰暗黑
-            </button>
-          </div>
-        </div>
+            <div class="sheet-body-stage">
+              <Transition :name="tabTransitionName">
+                <!-- Tab 1: General (Stats + Tools) -->
+                <div v-if="ui.bookRightTab === 'general'" key="general" class="sheet-body">
+                  <div class="stats-2x2">
+                    <div class="mini-stat">
+                      <div class="ms-val">
+                        {{
+                          ws.todayNetWords >= 0
+                            ? ws.todayNetWords.toLocaleString()
+                            : ws.todayNetWords
+                        }}
+                        <span>字</span>
+                      </div>
+                      <div class="ms-lbl">今日字数</div>
+                    </div>
+                    <div class="mini-stat">
+                      <div class="ms-val">
+                        {{ ws.currentChapterWords.toLocaleString() }}
+                        <span>字</span>
+                      </div>
+                      <div class="ms-lbl">本章字数</div>
+                    </div>
+                    <div class="mini-stat">
+                      <div class="ms-val">
+                        {{ todayMinutes }}
+                        <span>分钟</span>
+                      </div>
+                      <div class="ms-lbl">今日时长</div>
+                    </div>
+                    <div class="mini-stat">
+                      <div class="ms-val">
+                        {{ ws.todaySpeed }}
+                        <span>字/分</span>
+                      </div>
+                      <div class="ms-lbl">今日速度</div>
+                    </div>
+                  </div>
 
-        <div class="ctrl-group">
-          <span class="ctrl-lbl">正文字体</span>
-          <div class="seg-row">
-            <button
-              v-for="opt in fontOptions"
-              :key="opt.value"
-              class="seg-btn"
-              :class="{ active: ui.typography.fontPreset === opt.value }"
-              @click="ui.typography.fontPreset = opt.value"
-            >
-              {{ opt.label }}
-            </button>
+                  <div class="tools-head">
+                    <span>常用功能</span>
+                    <button class="reset-link" @click="showToolsConfig = true">
+                      <SlidersHorizontal :size="12" />
+                      <span>自定义</span>
+                    </button>
+                  </div>
+
+                  <div v-if="visibleMobileTools.length === 0" class="muted-note">
+                    已隐藏全部常用功能，点击右上角「自定义」重新开启。
+                  </div>
+                  <div v-else class="tools-grid">
+                    <button
+                      v-for="tool in visibleMobileTools"
+                      :key="tool.id"
+                      class="tool-tile"
+                      :class="{ active: tool.active }"
+                      :disabled="tool.disabled"
+                      @click="tool.onClick()"
+                    >
+                      <component :is="tool.displayIcon ?? tool.icon" :size="18" />
+                      <span>{{ tool.displayLabel ?? tool.label }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Tab 2: Current Chapter Appearances -->
+                <div
+                  v-else-if="ui.bookRightTab === 'appearances'"
+                  key="appearances"
+                  class="sheet-body"
+                >
+                  <div v-if="!ws.currentChapter" class="muted-note">当前未打开章节正文。</div>
+                  <div
+                    v-else-if="ws.mentionedEntitiesInCurrentChapter.length === 0"
+                    class="muted-note"
+                  >
+                    本章正文中暂未命中已开启高亮的设定词。可在左抽屉「设定」中添加角色与别名。
+                  </div>
+                  <div v-else class="mention-list">
+                    <div
+                      v-for="item in ws.mentionedEntitiesInCurrentChapter"
+                      :key="item.card.id"
+                      class="mention-row"
+                      @click="previewEntity(item.card.id, item.card.name)"
+                    >
+                      <div class="m-info">
+                        <div class="m-top">
+                          <span class="m-name">{{ item.card.name }}</span>
+                          <span class="m-cnt">{{ item.count }} 次</span>
+                        </div>
+                        <div v-if="item.card.summaryFields[0]" class="m-sub">
+                          {{ item.card.summaryFields[0].label }}：{{
+                            item.card.summaryFields[0].value
+                          }}
+                        </div>
+                      </div>
+                      <button
+                        class="m-edit-btn"
+                        title="在左抽屉中编辑设定"
+                        @click.stop="editEntity(item.card.id)"
+                      >
+                        <Pencil :size="15" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Tab 3: Appearance & Typography -->
+                <div v-else key="appearance" class="sheet-body">
+                  <div class="ctrl-group">
+                    <div class="ctrl-head">
+                      <span>主题</span>
+                      <button class="reset-link" @click="ui.resetTypography()">
+                        <RotateCcw :size="12" />
+                        <span>恢复默认</span>
+                      </button>
+                    </div>
+                    <div class="seg-row">
+                      <button
+                        class="seg-btn"
+                        :class="{ active: ui.theme === 'light' }"
+                        @click="ui.setTheme('light')"
+                      >
+                        极简纯白
+                      </button>
+                      <button
+                        class="seg-btn"
+                        :class="{ active: ui.theme === 'paper' }"
+                        @click="ui.setTheme('paper')"
+                      >
+                        护眼暖纸
+                      </button>
+                      <button
+                        class="seg-btn"
+                        :class="{ active: ui.theme === 'dark' }"
+                        @click="ui.setTheme('dark')"
+                      >
+                        深灰暗黑
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="ctrl-group">
+                    <span class="ctrl-lbl">正文字体</span>
+                    <div class="seg-row">
+                      <button
+                        v-for="opt in fontOptions"
+                        :key="opt.value"
+                        class="seg-btn"
+                        :class="{ active: ui.typography.fontPreset === opt.value }"
+                        @click="ui.typography.fontPreset = opt.value"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <label class="ctrl-group">
+                    <div class="ctrl-head">
+                      <span>字号</span>
+                      <strong>{{ ui.typography.fontSize }}px</strong>
+                    </div>
+                    <input
+                      v-model.number="ui.typography.fontSize"
+                      type="range"
+                      min="13"
+                      max="24"
+                      step="1"
+                    />
+                  </label>
+
+                  <label class="ctrl-group">
+                    <div class="ctrl-head">
+                      <span>行距</span>
+                      <strong>{{ ui.typography.lineHeight.toFixed(2) }}</strong>
+                    </div>
+                    <input
+                      v-model.number="ui.typography.lineHeight"
+                      type="range"
+                      min="1.4"
+                      max="2.4"
+                      step="0.05"
+                    />
+                  </label>
+
+                  <label class="ctrl-group">
+                    <div class="ctrl-head">
+                      <span>段距</span>
+                      <strong>{{ ui.typography.paragraphSpacing.toFixed(1) }}em</strong>
+                    </div>
+                    <input
+                      v-model.number="ui.typography.paragraphSpacing"
+                      type="range"
+                      min="0"
+                      max="2.0"
+                      step="0.1"
+                    />
+                  </label>
+
+                  <label class="check-row">
+                    <input v-model="ui.typography.firstLineIndent" type="checkbox" />
+                    <span>首行缩进</span>
+                  </label>
+
+                  <label class="check-row">
+                    <input v-model="ui.typography.paragraphBlankLine" type="checkbox" />
+                    <span>段间空行</span>
+                  </label>
+                </div>
+              </Transition>
+            </div>
           </div>
-        </div>
-
-        <label class="ctrl-group">
-          <div class="ctrl-head">
-            <span>字号</span>
-            <strong>{{ ui.typography.fontSize }}px</strong>
-          </div>
-          <input v-model.number="ui.typography.fontSize" type="range" min="13" max="24" step="1" />
-        </label>
-
-        <label class="ctrl-group">
-          <div class="ctrl-head">
-            <span>行距</span>
-            <strong>{{ ui.typography.lineHeight.toFixed(2) }}</strong>
-          </div>
-          <input
-            v-model.number="ui.typography.lineHeight"
-            type="range"
-            min="1.4"
-            max="2.4"
-            step="0.05"
-          />
-        </label>
-
-        <label class="ctrl-group">
-          <div class="ctrl-head">
-            <span>段距</span>
-            <strong>{{ ui.typography.paragraphSpacing.toFixed(1) }}em</strong>
-          </div>
-          <input
-            v-model.number="ui.typography.paragraphSpacing"
-            type="range"
-            min="0"
-            max="2.0"
-            step="0.1"
-          />
-        </label>
-
-        <label class="check-row">
-          <input v-model="ui.typography.firstLineIndent" type="checkbox" />
-          <span>首行缩进</span>
-        </label>
-
-        <label class="check-row">
-          <input v-model="ui.typography.paragraphBlankLine" type="checkbox" />
-          <span>段间空行</span>
-        </label>
+        </Transition>
       </div>
     </div>
 
@@ -480,50 +655,110 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  transition: background-color 220ms ease;
+}
+
+.sheet-mask.preview-clear {
+  background: rgba(15, 23, 42, 0);
 }
 
 .sheet-panel {
   width: 100%;
-  max-height: 74vh;
+  min-height: 34vh;
+  max-height: 80vh;
   background: var(--bg-elevated);
   border-radius: 16px 16px 0 0;
   border-top: 1px solid var(--border-subtle);
   box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.16);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   padding-bottom: env(safe-area-inset-bottom);
-  transition: transform 140ms ease;
+  transition:
+    height 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease;
 }
 
-.sheet-head {
-  padding: 10px 14px 10px;
-  border-bottom: 1px solid var(--border-subtle);
+.sheet-panel.preview-elevated {
+  border-top-color: var(--border-strong);
+  box-shadow: 0 -12px 34px rgba(15, 23, 42, 0.2);
+}
+
+.sheet-panel.dragging {
+  transition: none;
+}
+
+.sheet-handle-bar {
+  padding: 10px 0 6px;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
   flex-shrink: 0;
   touch-action: none;
+  cursor: ns-resize;
 }
 
 .sheet-handle {
-  width: 38px;
+  width: 40px;
   height: 4px;
   border-radius: 999px;
   background: var(--border-strong);
 }
 
+.sheet-view-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sheet-view-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sheet-head {
+  padding: 4px 14px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  touch-action: none;
+}
+
 .sheet-tabs {
+  position: relative;
   width: 100%;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
   padding: 3px;
   border-radius: var(--radius-md);
   background: var(--bg-card);
 }
 
+.sheet-tab-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  will-change: transform;
+}
+
 .sheet-tab {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -532,13 +767,12 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
   border-radius: 7px;
   font-size: 13px;
   color: var(--text-secondary);
+  transition: color 180ms ease;
 }
 
 .sheet-tab.active {
-  background: var(--bg-elevated);
   color: var(--accent);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
 .tab-cnt {
@@ -549,8 +783,15 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
   color: var(--accent);
 }
 
-.sheet-body {
+.sheet-body-stage {
+  position: relative;
   flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sheet-body {
+  height: 100%;
   overflow-y: auto;
   padding: 14px 16px 20px;
   display: flex;
@@ -764,5 +1005,11 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
   font-size: 13px;
   color: var(--text-primary);
   padding-top: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet-tab-indicator {
+    transition-duration: 1ms !important;
+  }
 }
 </style>

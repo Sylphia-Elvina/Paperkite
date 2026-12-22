@@ -1,10 +1,13 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
+import type { PrivacyFocusScope } from "@/editor/privacyMode";
 import type { OutlineScope } from "@/types/models";
 import {
   DEFAULT_NUMBERING_CONFIG,
   type CatalogNumberingConfig,
 } from "@/utils/numbering";
+
+export type { PrivacyFocusScope };
 
 export type DayThemeMode = "light" | "paper";
 export type ThemeMode = DayThemeMode | "dark";
@@ -26,6 +29,7 @@ export type QuickToolId =
   | "copy"
   | "snapshots"
   | "pure"
+  | "privacy"
   | "plot"
   | "transfer"
   | "focus"
@@ -33,6 +37,7 @@ export type QuickToolId =
   | "format"
   | "theme"
   | "trash";
+export type MobileBottomSheetSubpage = "root" | "privacy";
 export type MobileBookTab = "book" | "entities" | "outlines" | "notes";
 export type MobileBookPage = "hub" | "chapter" | "detail" | "search";
 export type NavTransitionDirection = "forward" | "back" | "none";
@@ -92,10 +97,29 @@ export interface TypographySettings {
   paragraphBlankLine: boolean;
 }
 
+export interface PrivacyModeSettings {
+  enabled: boolean;
+  fadeEnabled: boolean;
+  fadeIntensity: number;
+  blurEnabled: boolean;
+  blurIntensity: number;
+  focusScope: PrivacyFocusScope;
+}
+
+export const DEFAULT_PRIVACY_SETTINGS: PrivacyModeSettings = {
+  enabled: false,
+  fadeEnabled: true,
+  fadeIntensity: 75,
+  blurEnabled: false,
+  blurIntensity: 55,
+  focusScope: "visual-line",
+};
+
 export const DEFAULT_QUICK_TOOL_ORDER: QuickToolId[] = [
   "copy",
   "snapshots",
   "pure",
+  "privacy",
   "plot",
   "transfer",
   "focus",
@@ -120,6 +144,8 @@ const STORAGE_NUMBERING_KEY = "paperkite.ui.numbering";
 const STORAGE_PUNCTUATIONS_KEY = "paperkite.ui.mobilePunctuations";
 const STORAGE_QUICK_TOOLS_ORDER_KEY = "paperkite.ui.quickToolsOrder";
 const STORAGE_QUICK_TOOLS_HIDDEN_KEY = "paperkite.ui.quickToolsHidden";
+const STORAGE_PURE_MODE_KEY = "paperkite.ui.pureMode";
+const STORAGE_PRIVACY_KEY = "paperkite.ui.privacyMode";
 
 const DEFAULT_TYPOGRAPHY: TypographySettings = {
   fontPreset: "sans",
@@ -280,6 +306,107 @@ function loadPunctuations(): string[] {
   return [...DEFAULT_MOBILE_PUNCTUATIONS];
 }
 
+function clampPrivacyIntensity(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(1, Math.min(100, Math.round(num)));
+}
+
+const VALID_PRIVACY_SCOPES = new Set<PrivacyFocusScope>([
+  "visual-line",
+  "visual-line-prev",
+  "sentence",
+  "paragraph",
+]);
+
+function loadPrivacySettings(): PrivacyModeSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_PRIVACY_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PrivacyModeSettings>;
+      const fadeEnabled =
+        typeof parsed.fadeEnabled === "boolean"
+          ? parsed.fadeEnabled
+          : DEFAULT_PRIVACY_SETTINGS.fadeEnabled;
+      const blurEnabled =
+        typeof parsed.blurEnabled === "boolean"
+          ? parsed.blurEnabled
+          : DEFAULT_PRIVACY_SETTINGS.blurEnabled;
+      const enabled = Boolean(parsed.enabled) && (fadeEnabled || blurEnabled);
+      const focusScope = VALID_PRIVACY_SCOPES.has(parsed.focusScope as PrivacyFocusScope)
+        ? (parsed.focusScope as PrivacyFocusScope)
+        : DEFAULT_PRIVACY_SETTINGS.focusScope;
+      return {
+        enabled,
+        fadeEnabled,
+        fadeIntensity: clampPrivacyIntensity(
+          parsed.fadeIntensity,
+          DEFAULT_PRIVACY_SETTINGS.fadeIntensity,
+        ),
+        blurEnabled,
+        blurIntensity: clampPrivacyIntensity(
+          parsed.blurIntensity,
+          DEFAULT_PRIVACY_SETTINGS.blurIntensity,
+        ),
+        focusScope,
+      };
+    }
+  } catch {
+    // Ignore malformed saved settings
+  }
+  return { ...DEFAULT_PRIVACY_SETTINGS };
+}
+
+function applyPrivacyToDom(settings: PrivacyModeSettings) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement.style;
+  const fadeT = clampPrivacyIntensity(settings.fadeIntensity, 75) / 100;
+  const blurT = clampPrivacyIntensity(settings.blurIntensity, 55) / 100;
+
+  const dimMix = Math.round((34 - fadeT * 29) * 10) / 10;
+  const focusMix = Math.round((78 - fadeT * 48) * 10) / 10;
+  const caretMix = Math.max(18, Math.round(focusMix * 0.85));
+
+  root.setProperty("--privacy-dim-mix", `${dimMix}%`);
+  root.setProperty("--privacy-focus-mix", `${focusMix}%`);
+  root.setProperty(
+    "--privacy-dim-color",
+    settings.fadeEnabled
+      ? `color-mix(in srgb, var(--text-primary) ${dimMix}%, var(--bg-canvas))`
+      : "var(--text-primary)",
+  );
+  root.setProperty(
+    "--privacy-focus-color",
+    settings.fadeEnabled
+      ? `color-mix(in srgb, var(--text-primary) ${focusMix}%, var(--bg-canvas))`
+      : "var(--text-primary)",
+  );
+  root.setProperty(
+    "--privacy-caret-color",
+    settings.fadeEnabled
+      ? `color-mix(in srgb, var(--accent) ${caretMix}%, var(--bg-canvas))`
+      : "var(--accent)",
+  );
+  root.setProperty(
+    "--privacy-selection-bg",
+    settings.fadeEnabled
+      ? "color-mix(in srgb, var(--accent) 12%, var(--bg-canvas))"
+      : "var(--accent-soft)",
+  );
+  root.setProperty(
+    "--privacy-dim-blur",
+    settings.blurEnabled ? `${(1.2 + blurT * 5.3).toFixed(2)}px` : "0px",
+  );
+  root.setProperty(
+    "--privacy-dim-opacity",
+    settings.blurEnabled && !settings.fadeEnabled ? (0.82 - blurT * 0.26).toFixed(2) : "1",
+  );
+  root.setProperty(
+    "--privacy-dim-fallback-opacity",
+    settings.fadeEnabled ? (dimMix / 100).toFixed(2) : "1",
+  );
+}
+
 function applyThemeToDom(mode: ThemeMode) {
   document.documentElement.dataset.theme = mode;
 }
@@ -315,7 +442,11 @@ export const useUiStore = defineStore("ui", () => {
   const bookSortMode = ref<BookSortMode>(loadBookSort());
 
   const focusMode = ref(false);
-  const pureMode = ref(false);
+  const pureMode = ref(loadBool(STORAGE_PURE_MODE_KEY, false));
+  const privacy = ref<PrivacyModeSettings>(loadPrivacySettings());
+  const isPrivacyActive = computed(
+    () => privacy.value.enabled && (privacy.value.fadeEnabled || privacy.value.blurEnabled),
+  );
   const typography = ref<TypographySettings>(loadTypography());
   const numbering = ref<CatalogNumberingConfig>(loadNumbering());
   const mobilePunctuations = ref<string[]>(loadPunctuations());
@@ -351,6 +482,8 @@ export const useUiStore = defineStore("ui", () => {
   const mobileLeftDrawerOpen = ref(false);
   const mobileLeftDetail = ref<MobileLeftDetail | null>(null);
   const mobileBottomSheetOpen = ref(false);
+  const mobileBottomSheetSubpage = ref<MobileBottomSheetSubpage>("root");
+  const mobileBottomSheetHeightVh = ref(54);
   const mobileEntityPreview = ref<MobileEntityPreview | null>(null);
 
   // Persistent per-book sidebar view state (survives mobile page transitions & tab switches)
@@ -433,6 +566,7 @@ export const useUiStore = defineStore("ui", () => {
 
   applyThemeToDom(theme.value);
   applyTypographyToDom(typography.value);
+  applyPrivacyToDom(privacy.value);
 
   watch(theme, (next) => {
     applyThemeToDom(next);
@@ -485,6 +619,27 @@ export const useUiStore = defineStore("ui", () => {
       // Ignore
     }
   });
+
+  watch(pureMode, (next) => {
+    try {
+      localStorage.setItem(STORAGE_PURE_MODE_KEY, String(next));
+    } catch {
+      // Ignore storage failures
+    }
+  });
+
+  watch(
+    privacy,
+    (next) => {
+      applyPrivacyToDom(next);
+      try {
+        localStorage.setItem(STORAGE_PRIVACY_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage failures
+      }
+    },
+    { deep: true },
+  );
 
   watch(
     typography,
@@ -607,6 +762,35 @@ export const useUiStore = defineStore("ui", () => {
 
   function toggleFocusMode() {
     focusMode.value = !focusMode.value;
+  }
+
+  function setPrivacyEnabled(enabled: boolean) {
+    if (enabled && !privacy.value.fadeEnabled && !privacy.value.blurEnabled) {
+      privacy.value.fadeEnabled = true;
+    }
+    privacy.value.enabled = enabled;
+  }
+
+  function setPrivacyFadeEnabled(enabled: boolean) {
+    privacy.value.fadeEnabled = enabled;
+    if (!enabled && !privacy.value.blurEnabled && privacy.value.enabled) {
+      privacy.value.enabled = false;
+    }
+  }
+
+  function setPrivacyBlurEnabled(enabled: boolean) {
+    privacy.value.blurEnabled = enabled;
+    if (!enabled && !privacy.value.fadeEnabled && privacy.value.enabled) {
+      privacy.value.enabled = false;
+    }
+  }
+
+  function resetPrivacySettings() {
+    const keepEnabled = privacy.value.enabled;
+    privacy.value = {
+      ...DEFAULT_PRIVACY_SETTINGS,
+      enabled: keepEnabled,
+    };
   }
 
   function resetTypography() {
@@ -795,6 +979,7 @@ export const useUiStore = defineStore("ui", () => {
     if (tab) {
       bookRightTab.value = tab;
     }
+    mobileBottomSheetSubpage.value = "root";
     mobileLeftDrawerOpen.value = false;
     mobileEntityPreview.value = null;
     mobileBottomSheetOpen.value = true;
@@ -802,6 +987,7 @@ export const useUiStore = defineStore("ui", () => {
 
   function closeMobileBottomSheet() {
     mobileBottomSheetOpen.value = false;
+    mobileBottomSheetSubpage.value = "root";
   }
 
   function openMobileEntityPreview(payload: MobileEntityPreview) {
@@ -847,6 +1033,8 @@ export const useUiStore = defineStore("ui", () => {
     bookSortMode,
     focusMode,
     pureMode,
+    privacy,
+    isPrivacyActive,
     typography,
     numbering,
     mobilePunctuations,
@@ -860,6 +1048,8 @@ export const useUiStore = defineStore("ui", () => {
     mobileLeftDrawerOpen,
     mobileLeftDetail,
     mobileBottomSheetOpen,
+    mobileBottomSheetSubpage,
+    mobileBottomSheetHeightVh,
     mobileEntityPreview,
     toggleTheme,
     setDayTheme,
@@ -868,6 +1058,10 @@ export const useUiStore = defineStore("ui", () => {
     selectRightTab,
     goBackMeSubpage,
     toggleFocusMode,
+    setPrivacyEnabled,
+    setPrivacyFadeEnabled,
+    setPrivacyBlurEnabled,
+    resetPrivacySettings,
     resetTypography,
     resetMobilePunctuations,
     toggleQuickToolVisibility,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   BookOpen,
   ChevronDown,
@@ -28,6 +28,7 @@ import OutlineListSidebar from "@/components/workspace/OutlineListSidebar.vue";
 import OutlineTabEditor from "@/components/workspace/OutlineTabEditor.vue";
 import RightAssistPanel from "@/components/workspace/RightAssistPanel.vue";
 import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
+import type { PrivacyEditorConfig } from "@/editor/privacyMode";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useUiStore, type BookLeftTool } from "@/stores/ui";
 import { useWorkspaceStore, type EditorTab } from "@/stores/workspace";
@@ -51,6 +52,42 @@ const docTabsRef = ref<HTMLElement | null>(null);
 const canScrollTabsLeft = ref(false);
 const canScrollTabsRight = ref(false);
 let tabsResizeObserver: ResizeObserver | null = null;
+const privacyFocusTarget = ref<"body" | "title" | "plot">("body");
+
+const bodyPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
+  active: ui.isPrivacyActive,
+  fadeEnabled: ui.privacy.fadeEnabled,
+  blurEnabled: ui.privacy.blurEnabled,
+  focusScope: ui.privacy.focusScope,
+  dimWhenUnfocused: false,
+  forceDimAll: privacyFocusTarget.value !== "body",
+}));
+
+const plotPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
+  active: ui.isPrivacyActive,
+  fadeEnabled: ui.privacy.fadeEnabled,
+  blurEnabled: ui.privacy.blurEnabled,
+  focusScope: ui.privacy.focusScope,
+  dimWhenUnfocused: true,
+  forceDimAll: false,
+}));
+
+function handleChapterTitleBlur() {
+  if (privacyFocusTarget.value === "title") {
+    privacyFocusTarget.value = "body";
+  }
+  void commitChapterTitle();
+}
+
+function handlePlotFocusOut(event: FocusEvent) {
+  const host = event.currentTarget as HTMLElement | null;
+  const next = event.relatedTarget as Node | null;
+  if (!host || !next || !host.contains(next)) {
+    if (privacyFocusTarget.value === "plot") {
+      privacyFocusTarget.value = "body";
+    }
+  }
+}
 
 const leftTools: Array<{ id: BookLeftTool; label: string; icon: typeof FileText }> = [
   { id: "catalog", label: "章节", icon: FileText },
@@ -274,7 +311,12 @@ onBeforeUnmount(() => {
             @contextmenu="handleDocTabContextMenu($event, tab.key)"
           >
             <component :is="tabIcon(tab.kind)" :size="13" class="tab-icon" />
-            <span class="tab-title">{{ tab.title }}</span>
+            <span
+              class="tab-title"
+              :class="{ 'pk-privacy-surface-dim': ui.isPrivacyActive && tab.kind === 'chapter' }"
+            >
+              {{ tab.title }}
+            </span>
             <span
               v-if="tab.kind === 'chapter' && ws.currentChapterId === tab.id && ws.saveState === 'dirty'"
               class="dirty-dot"
@@ -305,9 +347,11 @@ onBeforeUnmount(() => {
             <input
               v-model="chapterTitleDraft"
               class="chapter-title-input"
+              :class="{ 'pk-privacy-editable-title': ui.isPrivacyActive }"
               type="text"
               placeholder="输入章节标题"
-              @blur="commitChapterTitle"
+              @focus="privacyFocusTarget = 'title'"
+              @blur="handleChapterTitleBlur"
               @keyup.enter="commitChapterTitle"
             />
           </div>
@@ -357,12 +401,18 @@ onBeforeUnmount(() => {
               </div>
 
               <Transition name="pk-collapse">
-                <div v-show="!ui.plotCardCollapsed" class="plot-card-body">
+                <div
+                  v-show="!ui.plotCardCollapsed"
+                  class="plot-card-body"
+                  @focusin="privacyFocusTarget = 'plot'"
+                  @focusout="handlePlotFocusOut"
+                >
                   <NovelEditor
                     :model-value="ws.chapterOutline"
                     variant="compact"
                     placeholder="记录本章大纲要点……"
-                    :pure-mode="ui.pureMode"
+                    :pure-mode="ui.pureMode || ui.isPrivacyActive"
+                    :privacy-config="plotPrivacyConfig"
                     :entity-matcher="ws.entityMatcher"
                     @update:model-value="ws.updateChapterOutlineDraft"
                     @entity-hover="(p) => emit('entity-hover', p)"
@@ -377,10 +427,12 @@ onBeforeUnmount(() => {
             ref="chapterEditorRef"
             :model-value="ws.chapterContent"
             variant="novel"
-            :pure-mode="ui.pureMode"
+            :pure-mode="ui.pureMode || ui.isPrivacyActive"
+            :privacy-config="bodyPrivacyConfig"
             :first-line-indent="ui.typography.firstLineIndent"
             :paragraph-blank-line="ui.typography.paragraphBlankLine"
             :entity-matcher="ws.entityMatcher"
+            @focusin="privacyFocusTarget = 'body'"
             @update:model-value="ws.updateChapterDraft"
             @entity-hover="(p) => emit('entity-hover', p)"
             @entity-cursor-hit="(p) => emit('entity-cursor-hit', p)"

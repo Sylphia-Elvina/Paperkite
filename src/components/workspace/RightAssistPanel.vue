@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, type Component } from "vue";
+import { computed, ref, watch, type Component } from "vue";
 import { copyTextToClipboard } from "@/utils/clipboard";
 import { formatErrorMessage } from "@/utils/error";
 import {
@@ -16,10 +16,13 @@ import {
   PanelTopOpen,
   RotateCcw,
   Search,
+  Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
+import PrivacyModePanel from "@/components/workspace/PrivacyModePanel.vue";
 import QuickToolsConfigModal, {
   type QuickToolMeta,
 } from "@/components/workspace/QuickToolsConfigModal.vue";
@@ -54,6 +57,16 @@ const fontOptions: Array<{ value: FontPreset; label: string }> = [
 
 const todayMinutes = computed(() => Math.floor(ws.todayActiveSeconds / 60));
 const showToolsConfig = ref(false);
+const generalSubpage = ref<"root" | "privacy">("root");
+
+watch(
+  () => [ui.bookRightTab, ui.rightSidebarOpen] as const,
+  ([tab, open]) => {
+    if (!open || tab !== "general") {
+      generalSubpage.value = "root";
+    }
+  },
+);
 
 interface DesktopQuickToolItem extends QuickToolMeta {
   title: string;
@@ -124,6 +137,18 @@ const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | 
       ui.pureMode = !ui.pureMode;
     },
   },
+  privacy: {
+    id: "privacy",
+    label: "隐私模式",
+    displayLabel: ui.isPrivacyActive ? "隐私已开" : "隐私模式",
+    icon: Shield,
+    displayIcon: ui.isPrivacyActive ? ShieldCheck : Shield,
+    active: ui.isPrivacyActive,
+    title: "隐私模式：配置淡色隐身、景深模糊与焦点范围",
+    onClick: () => {
+      generalSubpage.value = "privacy";
+    },
+  },
   plot: {
     id: "plot",
     label: "章纲",
@@ -190,79 +215,93 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
   <div class="right-dock">
     <!-- Collapsible Content Drawer -->
     <aside v-if="ui.rightSidebarOpen" class="right-panel">
-      <!-- Tab 1: General (Minimal 2x2 stats + Quick Tools grid) -->
-      <div v-if="ui.bookRightTab === 'general'" class="panel-scroll">
-        <div class="block-head">
-          <span>码字数据</span>
-          <button
-            class="tiny-link"
-            title="前往大厅查看完整码字数据"
-            @click="ws.goToLobby('stats')"
-          >
-            详情
-          </button>
-        </div>
+      <!-- Tab 1: General (Minimal 2x2 stats + Quick Tools grid / Privacy Subpanel) -->
+      <div v-if="ui.bookRightTab === 'general'" class="panel-sub-wrap">
+        <Transition
+          :name="generalSubpage === 'privacy' ? 'pk-subslide' : 'pk-subslide-back'"
+          mode="out-in"
+        >
+          <PrivacyModePanel
+            v-if="generalSubpage === 'privacy'"
+            key="privacy"
+            compact
+            @back="generalSubpage = 'root'"
+          />
 
-        <div class="stats-2x2">
-          <div class="mini-stat">
-            <div class="ms-val">
-              {{ ws.todayNetWords >= 0 ? ws.todayNetWords.toLocaleString() : ws.todayNetWords }}
-              <span>字</span>
+          <div v-else key="root" class="panel-scroll">
+            <div class="block-head">
+              <span>码字数据</span>
+              <button
+                class="tiny-link"
+                title="前往大厅查看完整码字数据"
+                @click="ws.goToLobby('stats')"
+              >
+                详情
+              </button>
             </div>
-            <div class="ms-lbl">今日字数</div>
-          </div>
-          <div class="mini-stat">
-            <div class="ms-val">
-              {{ ws.currentChapterWords.toLocaleString() }}
-              <span>字</span>
-            </div>
-            <div class="ms-lbl">本章字数</div>
-          </div>
-          <div class="mini-stat">
-            <div class="ms-val">
-              {{ todayMinutes }}
-              <span>分钟</span>
-            </div>
-            <div class="ms-lbl">今日时长</div>
-          </div>
-          <div class="mini-stat">
-            <div class="ms-val">
-              {{ ws.todaySpeed }}
-              <span>字/分</span>
-            </div>
-            <div class="ms-lbl">今日速度</div>
-          </div>
-        </div>
 
-        <div class="block-head tools-head">
-          <span>常用功能</span>
-          <button
-            class="tiny-link"
-            title="自定义常用功能的显示隐藏与排序"
-            @click="showToolsConfig = true"
-          >
-            <SlidersHorizontal :size="12" />
-            <span>自定义</span>
-          </button>
-        </div>
+            <div class="stats-2x2">
+              <div class="mini-stat">
+                <div class="ms-val">
+                  {{ ws.todayNetWords >= 0 ? ws.todayNetWords.toLocaleString() : ws.todayNetWords }}
+                  <span>字</span>
+                </div>
+                <div class="ms-lbl">今日字数</div>
+              </div>
+              <div class="mini-stat">
+                <div class="ms-val">
+                  {{ ws.currentChapterWords.toLocaleString() }}
+                  <span>字</span>
+                </div>
+                <div class="ms-lbl">本章字数</div>
+              </div>
+              <div class="mini-stat">
+                <div class="ms-val">
+                  {{ todayMinutes }}
+                  <span>分钟</span>
+                </div>
+                <div class="ms-lbl">今日时长</div>
+              </div>
+              <div class="mini-stat">
+                <div class="ms-val">
+                  {{ ws.todaySpeed }}
+                  <span>字/分</span>
+                </div>
+                <div class="ms-lbl">今日速度</div>
+              </div>
+            </div>
 
-        <div v-if="visibleDesktopTools.length === 0" class="muted-note">
-          已隐藏全部常用功能，点击右上角「自定义」重新开启。
-        </div>
-        <div v-else class="tools-grid">
-          <button
-            v-for="tool in visibleDesktopTools"
-            :key="tool.id"
-            class="tool-tile"
-            :class="{ active: tool.active }"
-            :disabled="tool.disabled"
-            :title="tool.title"
-            @click="tool.onClick()"
-          >
-            <component :is="tool.displayIcon ?? tool.icon" :size="16" />
-            <span>{{ tool.displayLabel ?? tool.label }}</span>
-          </button>
-        </div>
+            <div class="block-head tools-head">
+              <span>常用功能</span>
+              <button
+                class="tiny-link"
+                title="自定义常用功能的显示隐藏与排序"
+                @click="showToolsConfig = true"
+              >
+                <SlidersHorizontal :size="12" />
+                <span>自定义</span>
+              </button>
+            </div>
+
+            <div v-if="visibleDesktopTools.length === 0" class="muted-note">
+              已隐藏全部常用功能，点击右上角「自定义」重新开启。
+            </div>
+            <div v-else class="tools-grid">
+              <button
+                v-for="tool in visibleDesktopTools"
+                :key="tool.id"
+                class="tool-tile"
+                :class="{ active: tool.active }"
+                :disabled="tool.disabled"
+                :title="tool.title"
+                @click="tool.onClick()"
+              >
+                <component :is="tool.displayIcon ?? tool.icon" :size="16" />
+                <span>{{ tool.displayLabel ?? tool.label }}</span>
+              </button>
+            </div>
+          </div>
+        </Transition>
       </div>
 
       <!-- Tab 2: Appearances (Current chapter mentioned settings) -->
@@ -450,6 +489,15 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.panel-sub-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .panel-scroll {

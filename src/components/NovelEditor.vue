@@ -8,12 +8,17 @@ import {
 import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
 import { EntityMatcher } from "@/editor/entityMatcher";
 import type { NovelFormatOptions } from "@/editor/novelFormatting";
+import {
+  DEFAULT_PRIVACY_EDITOR_CONFIG,
+  type PrivacyEditorConfig,
+} from "@/editor/privacyMode";
 
 const props = withDefaults(
   defineProps<{
     modelValue: string;
     placeholder?: string;
     pureMode?: boolean;
+    privacyConfig?: PrivacyEditorConfig;
     firstLineIndent?: boolean;
     paragraphBlankLine?: boolean;
     variant?: NovelEditorVariant;
@@ -45,6 +50,7 @@ onMounted(() => {
     initialDoc: props.modelValue,
     placeholderText: props.placeholder,
     pureMode: props.pureMode,
+    privacyConfig: props.privacyConfig ?? DEFAULT_PRIVACY_EDITOR_CONFIG,
     firstLineIndent: props.firstLineIndent,
     paragraphBlankLine: props.paragraphBlankLine,
     variant: props.variant,
@@ -70,6 +76,14 @@ watch(
   (pure) => {
     handle?.setPureMode(pure);
   },
+);
+
+watch(
+  () => props.privacyConfig,
+  (cfg) => {
+    handle?.setPrivacyConfig(cfg ?? DEFAULT_PRIVACY_EDITOR_CONFIG);
+  },
+  { deep: true },
 );
 
 watch(

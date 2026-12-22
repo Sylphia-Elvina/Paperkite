@@ -24,6 +24,12 @@ import {
   type NovelFormatOptions,
 } from "./novelFormatting";
 import { compactPlotLayoutTheme, novelLayoutTheme, outlineLayoutTheme } from "./novelLayout";
+import {
+  createPrivacyModeExtension,
+  DEFAULT_PRIVACY_EDITOR_CONFIG,
+  setPrivacyConfigEffect,
+  type PrivacyEditorConfig,
+} from "./privacyMode";
 
 export type NovelEditorVariant = "novel" | "compact" | "outline";
 
@@ -32,6 +38,7 @@ export interface CreateNovelEditorOptions {
   initialDoc: string;
   placeholderText?: string;
   pureMode?: boolean;
+  privacyConfig?: PrivacyEditorConfig;
   firstLineIndent?: boolean;
   paragraphBlankLine?: boolean;
   variant?: NovelEditorVariant;
@@ -48,6 +55,7 @@ export interface NovelEditorHandle {
   getContent: () => string;
   setContent: (next: string) => void;
   setPureMode: (pure: boolean) => void;
+  setPrivacyConfig: (config: PrivacyEditorConfig) => void;
   setFirstLineIndent: (enabled: boolean) => void;
   setParagraphBlankLine: (enabled: boolean) => void;
   formatContent: (options: NovelFormatOptions) => boolean;
@@ -129,6 +137,7 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       onHover: options.onEntityHover,
       onCursorHit: options.onEntityCursorHit,
     }),
+    createPrivacyModeExtension(options.privacyConfig ?? DEFAULT_PRIVACY_EDITOR_CONFIG),
     updateListener,
     pluginCompartment.of(registry.resolve({ pureMode: currentPureMode })),
   ];
@@ -163,6 +172,11 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
           setPureModeEffect.of(pure),
           pluginCompartment.reconfigure(registry.resolve({ pureMode: pure })),
         ],
+      });
+    },
+    setPrivacyConfig: (config: PrivacyEditorConfig) => {
+      view.dispatch({
+        effects: setPrivacyConfigEffect.of(config),
       });
     },
     setFirstLineIndent: (enabled: boolean) => {

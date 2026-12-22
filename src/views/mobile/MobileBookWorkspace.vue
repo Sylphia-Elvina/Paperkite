@@ -96,6 +96,10 @@ function handleBackPress(): boolean {
       return true;
     }
     if (ui.mobileBottomSheetOpen) {
+      if (ui.mobileBottomSheetSubpage !== "root") {
+        ui.mobileBottomSheetSubpage = "root";
+        return true;
+      }
       ui.closeMobileBottomSheet();
       return true;
     }

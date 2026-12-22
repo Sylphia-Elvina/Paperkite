@@ -237,7 +237,7 @@ function removePunctuation(idx: number) {
     <!-- Non-intrusive floating entity capsule above punctuation bar -->
     <Transition name="pk-pop-up">
       <button
-        v-if="cursorEntityCard && !ui.pureMode"
+        v-if="cursorEntityCard && !ui.pureMode && !ui.isPrivacyActive"
         class="entity-capsule"
         :class="`tone-${cursorEntityCard.colorToken || 'character'}`"
         type="button"

@@ -31,6 +31,7 @@ import NoteTabEditor from "@/components/workspace/NoteTabEditor.vue";
 import OutlineListSidebar from "@/components/workspace/OutlineListSidebar.vue";
 import OutlineTabEditor from "@/components/workspace/OutlineTabEditor.vue";
 import type { EntityCursorPayload } from "@/editor/entityHighlight";
+import type { PrivacyEditorConfig } from "@/editor/privacyMode";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore, type BookLeftTool } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -54,6 +55,42 @@ const novelEditorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
 const canUndo = ref(false);
 const canRedo = ref(false);
 const cursorEntityHit = ref<EntityCursorPayload | null>(null);
+const privacyFocusTarget = ref<"body" | "title" | "plot">("body");
+
+const bodyPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
+  active: ui.isPrivacyActive,
+  fadeEnabled: ui.privacy.fadeEnabled,
+  blurEnabled: ui.privacy.blurEnabled,
+  focusScope: ui.privacy.focusScope,
+  dimWhenUnfocused: false,
+  forceDimAll: privacyFocusTarget.value !== "body",
+}));
+
+const plotPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
+  active: ui.isPrivacyActive,
+  fadeEnabled: ui.privacy.fadeEnabled,
+  blurEnabled: ui.privacy.blurEnabled,
+  focusScope: ui.privacy.focusScope,
+  dimWhenUnfocused: true,
+  forceDimAll: false,
+}));
+
+function handleChapterTitleBlur() {
+  if (privacyFocusTarget.value === "title") {
+    privacyFocusTarget.value = "body";
+  }
+  void commitChapterTitle();
+}
+
+function handlePlotFocusOut(event: FocusEvent) {
+  const host = event.currentTarget as HTMLElement | null;
+  const next = event.relatedTarget as Node | null;
+  if (!host || !next || !host.contains(next)) {
+    if (privacyFocusTarget.value === "plot") {
+      privacyFocusTarget.value = "body";
+    }
+  }
+}
 
 const cursorEntityCard = computed<EntityCard | null>(() => {
   if (!cursorEntityHit.value) return null;
@@ -271,7 +308,10 @@ function handleMobileConflictFromCatalog(chapterId: string) {
       </button>
 
       <div class="mb-title-col">
-        <div class="mb-ch-title">
+        <div
+          class="mb-ch-title"
+          :class="{ 'pk-privacy-surface-dim': ui.isPrivacyActive && Boolean(ws.currentChapter) }"
+        >
           {{ ws.currentChapter?.title || ws.currentBook?.title || "未选择章节" }}
         </div>
         <div class="mb-ch-sub">
@@ -330,9 +370,11 @@ function handleMobileConflictFromCatalog(chapterId: string) {
           <input
             v-model="chapterTitleDraft"
             class="chapter-title-input"
+            :class="{ 'pk-privacy-editable-title': ui.isPrivacyActive }"
             type="text"
             placeholder="输入章节标题"
-            @blur="commitChapterTitle"
+            @focus="privacyFocusTarget = 'title'"
+            @blur="handleChapterTitleBlur"
             @keyup.enter="commitChapterTitle"
           />
         </div>
@@ -382,12 +424,18 @@ function handleMobileConflictFromCatalog(chapterId: string) {
             </div>
 
             <Transition name="pk-collapse">
-              <div v-show="!ui.plotCardCollapsed" class="plot-card-body">
+              <div
+                v-show="!ui.plotCardCollapsed"
+                class="plot-card-body"
+                @focusin="privacyFocusTarget = 'plot'"
+                @focusout="handlePlotFocusOut"
+              >
                 <NovelEditor
                   :model-value="ws.chapterOutline"
                   variant="compact"
                   placeholder="记录本章大纲要点……"
-                  :pure-mode="ui.pureMode"
+                  :pure-mode="ui.pureMode || ui.isPrivacyActive"
+                  :privacy-config="plotPrivacyConfig"
                   :entity-matcher="ws.entityMatcher"
                   @update:model-value="ws.updateChapterOutlineDraft"
                   @entity-cursor-hit="handleCursorEntityHit"
@@ -401,10 +449,12 @@ function handleMobileConflictFromCatalog(chapterId: string) {
           ref="novelEditorRef"
           :model-value="ws.chapterContent"
           variant="novel"
-          :pure-mode="ui.pureMode"
+          :pure-mode="ui.pureMode || ui.isPrivacyActive"
+          :privacy-config="bodyPrivacyConfig"
           :first-line-indent="ui.typography.firstLineIndent"
           :paragraph-blank-line="ui.typography.paragraphBlankLine"
           :entity-matcher="ws.entityMatcher"
+          @focusin="privacyFocusTarget = 'body'"
           @update:model-value="ws.updateChapterDraft"
           @history-change="handleHistoryChange"
           @entity-cursor-hit="handleCursorEntityHit"

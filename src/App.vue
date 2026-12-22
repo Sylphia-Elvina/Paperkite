@@ -458,6 +458,7 @@ onBeforeUnmount(() => {
         hoveredEntity &&
         hoveredEntityCard &&
         !ui.pureMode &&
+        !(ui.isPrivacyActive && ws.activeTab?.kind === 'chapter') &&
         ui.surface === 'book'
       "
       :card="hoveredEntityCard"

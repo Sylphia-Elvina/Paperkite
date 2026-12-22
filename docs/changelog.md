@@ -12,6 +12,13 @@
 - **修复 Android 端点击下载更新包与外链失败及 WebView 剪贴板复制失败**（`src-tauri/Cargo.toml`, `lib.rs`, `commands/mod.rs`, `clipboard.ts`, `SettingsAboutPage.vue`, `TransferModal.vue`, `MobileBottomSheet.vue`, `RightAssistPanel.vue`）：接入 Tauri v2 官方 `tauri-plugin-opener` 统一全平台 `open_external_url` 实现，Android 端点击「下载安装包」「查看发布页」或更新说明外链可直接拉起系统浏览器；新增 `copyTextToClipboard` 封装（含 `textarea` + `execCommand("copy")` 兜底）并统一替换全站剪贴板写入调用。
 
 ### 新增与优化
+- **双端正文「隐私模式」与持久化升级**（`src/editor/privacyMode.ts`, `src/editor/privacyMode.test.ts`, `createEditor.ts`, `NovelEditor.vue`, `PrivacyModePanel.vue`, `ui.ts`, `ui.test.ts`, `base.css`, `RightAssistPanel.vue`, `MobileBottomSheet.vue`, `DesktopBookWorkspace.vue`, `MobileChapterEditorView.vue`, `MobilePunctuationBar.vue`, `App.vue`）：
+  - 新增独立 CodeMirror 6 隐私焦点扩展，支持「淡色隐身」（按强度平滑混色降低对比度）与「景深模糊」（非焦点高斯模糊）双子模式独立开关与 1–100% 强度调节，可单独开启或同时叠加，兼容三套预设主题与中文 IME 输入保护。
+  - 提供「当前行 / 当前+上行 / 当前句 / 当前段」四档焦点可见范围，非空选区自动并入清晰区；开启后对正文画布全保护（正文主体、内嵌「章纲」、页内大标题、安卓顶栏标题与电脑章节标签标题）并自动屏蔽正文词库高亮、桌面悬浮卡与移动端底部角色胶囊。
+  - 双端「常用功能」新增「隐私模式」并复用二级设置子面板实时预览（电脑端位于右侧辅助栏零遮挡预览；安卓端位于下抽屉内并将上方遮罩淡化为透明）；隐私模式总开关及参数与「纯净模式」均持久化保存（「专注模式」保持仅当前会话生效）。
+- **安卓端正文下抽屉统一高度、手势自由缩放与三页签滑动动画**（`MobileBottomSheet.vue`, `MobileBookWorkspace.vue`, `base.css`, `ui.ts`）：
+  - 统一【常用】【出场】【外观】三页签与隐私子面板的抽屉外框高度，消除切换跳动；支持拖拽顶部把手在 `34vh–80vh` 区间自由调高停驻，拖拽低于下限阈值或快速下甩时自动平滑关闭。
+  - 为顶部选项卡新增平滑移动高亮滑块，内容区接入方向感知左右滑动过渡动画（仅点击页签切换，避免与外观/隐私横向滑块手势冲突）；系统返回键支持先退出隐私子面板再关闭下抽屉。
 - **双端软件图标焕新与去黑底适配**（`src-tauri/icons/*`, `src/assets/app-icon.png`, `SettingsAboutPage.vue`）：
   - 基于新纸鸢钢笔源图完成边缘去黑底与亚像素抗锯齿处理，生成全平台透明圆角图标（Windows `.ico` / 桌面 PNG / 软件内「关于」页）及暖米白 `#FCF8F1` 满铺无套娃 Android 自适应图标，并清理旧版紫色 SVG 源图。
 - **统一 2 秒无感自动保存、新建设定弹窗落盘与设定页零抖动**（`EntityTabEditor.vue`, `NoteTabEditor.vue`, `OutlineTabEditor.vue`, `useChapterDraft.ts`, `CreateItemModal.vue`, `EntityListSidebar.vue`, `DesktopBookWorkspace.vue`, `MobileChapterEditorView.vue`, `ui.ts`）：
