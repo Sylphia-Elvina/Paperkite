@@ -10,6 +10,6 @@ export default defineConfig({
   test: {
     environment: "node",
     pool: "forks",
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.ts", ".github/scripts/**/*.test.ts"],
   },
 });
