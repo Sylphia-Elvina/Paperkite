@@ -2,11 +2,12 @@
 import { ref } from "vue";
 import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
 import { useUiStore } from "@/stores/ui";
+import type { SnapshotModalRequest } from "@/types/models";
 import DesktopBookWorkspace from "@/views/desktop/DesktopBookWorkspace.vue";
 import MobileBookWorkspace from "@/views/mobile/MobileBookWorkspace.vue";
 
 const emit = defineEmits<{
-  (e: "open-snapshots"): void;
+  (e: "open-snapshots", request?: SnapshotModalRequest): void;
   (e: "open-transfer"): void;
   (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
@@ -31,7 +32,7 @@ defineExpose({
   <MobileBookWorkspace
     v-if="ui.isMobileViewport"
     ref="mobileRef"
-    @open-snapshots="emit('open-snapshots')"
+    @open-snapshots="(req) => emit('open-snapshots', req)"
     @open-transfer="emit('open-transfer')"
     @open-trash="emit('open-trash')"
     @open-conflict="(chId) => emit('open-conflict', chId)"
@@ -40,7 +41,7 @@ defineExpose({
   />
   <DesktopBookWorkspace
     v-else
-    @open-snapshots="emit('open-snapshots')"
+    @open-snapshots="(req) => emit('open-snapshots', req)"
     @open-transfer="emit('open-transfer')"
     @open-trash="emit('open-trash')"
     @open-conflict="(chId) => emit('open-conflict', chId)"

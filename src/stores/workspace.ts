@@ -361,21 +361,49 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
   }
 
+  async function refreshBookNotes() {
+    if (!currentBook.value) return;
+    bookNotes.value = await api.listNotes("book", currentBook.value.id);
+  }
+
   async function openMobileChapter(
     chapterId: string,
     returnToDetail: import("@/stores/ui").MobileLeftDetail | null = null,
+    push = false,
   ) {
     if (!currentBook.value) return;
     const ch = currentBook.value.chapters.find((c) => c.id === chapterId);
     if (!ch) return;
+    await draft.flushAndNotifyLeaveIfDirty();
     await draft.selectChapter(ch.id);
-    ui.openMobileChapterPage(returnToDetail);
+    if (push) {
+      ui.pushMobilePage({ page: "chapter", chapterId: ch.id });
+    } else {
+      ui.openMobileChapterPage(returnToDetail, ch.id);
+    }
   }
 
   async function exitMobileChapterToHub() {
     await draft.flushAndNotifyLeaveIfDirty();
-    draft.clearActiveChapterState();
-    ui.backFromMobileChapter();
+    const prev = ui.backFromMobileChapter();
+    if (prev?.page === "chapter" && prev.chapterId) {
+      await draft.selectChapter(prev.chapterId);
+    } else {
+      draft.clearActiveChapterState();
+    }
+  }
+
+  async function popMobileWorkspacePage() {
+    if (ui.mobileBookPage === "chapter") {
+      await exitMobileChapterToHub();
+      return;
+    }
+    const prev = ui.popMobilePage();
+    if (prev?.page === "chapter" && prev.chapterId) {
+      if (draft.currentChapterId.value !== prev.chapterId) {
+        await draft.selectChapter(prev.chapterId);
+      }
+    }
   }
 
   async function closeBookTab(bookId: string) {
@@ -685,6 +713,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     openBookInTab,
     openMobileChapter,
     exitMobileChapterToHub,
+    popMobileWorkspacePage,
+    refreshBookNotes,
     closeBookTab,
     closeOtherBookTabs,
     closeAllBookTabs,

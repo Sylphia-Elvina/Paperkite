@@ -5,6 +5,30 @@
 
 ---
 
+## 2026-12-23 — v1.2.0：双端隐私模式、全文档历史快照引擎、安卓双抽屉与页面栈对齐及多处体验修复
+
+### 缺陷修复
+- **修复安卓端快捷标点栏按下即误触**（`MobilePunctuationBar.vue`）：保留 `@pointerdown.prevent` 防止软键盘收起，将插入触发改为 `pointerup`，并联动检测手指移动距离（`>= 8px`）与容器 `scrollLeft` 滚动变化以拦截横向拖动误触。
+- **修复历史快照双端展示与字体问题**（`SnapshotModal.vue`）：
+  - 补齐标题单行省略与操作按钮/切换条 `white-space: nowrap; flex-shrink: 0;`，彻底消除安卓端「立即留档」「与当前稿件差异对比」按钮单字换行。
+  - 将快照全文预览从 `<pre>` 改为 `<div>` 并与差异对比区统一使用 `var(--editor-font-family)`，解决电脑端字体割裂；新增差异摘要栏提示「内容完全一致」或增删行数，打开弹窗时主动调用 `list_snapshots` 刷新列表，补齐 `pre-sync`（「同步前备份」）与 `pre-conflict-resolve`（「冲突解决前备份」）中文映射。
+- **修复左抽屉二级页切换空白闪屏**（`MobileLeftDrawer.vue`, `base.css`）：移除原 `pk-subslide` 的 `mode="out-in"` 卸载切换，改为底层列表常驻 + 绝对定位二级详情叠层纯右进右出滑动画（`.pk-drawer-detail-*`）。
+- **修复桌面端切至大纲/笔记时常用功能误操作上一章**（`RightAssistPanel.vue`, `DesktopBookWorkspace.vue`）：按当前活动文档上下文动态分发一键复制、一键排版、历史快照并实时统计当前文档字数与出场设定，不适用项自动置灰禁用。
+
+### 新增与优化
+- **全文档历史快照引擎重构与性能压缩**（`src-tauri/Cargo.toml`, `storage/{mod,snapshot,outline,catalog,note,trash}.rs`, `search/mod.rs`, `sync/engine.rs`, `commands/mod.rs`, `lib.rs`, `src/api/tauri.ts`, `SnapshotModal.vue`, `App.vue`）：
+  - 抽象统一 `SnapshotTarget`（章节 / 大纲 / 本书笔记），接入大纲与笔记保存自动留档、批量替换前备份与同步覆写前备份；新增 `delete_snapshot` IPC（总计 70 个命令）支持单条手动删除。
+  - 分离单目录元信息索引 `index.json` 消除存盘与列表读取时的全量正文反序列化，引入纯 Rust `flate2` 对新快照启用透明 gzip 压缩（`.json.gz`，兼容旧 `.json`）。
+  - 拆分每文档「手动留档 20 条 + 自动/系统备份 30 条」独立配额滚动淘汰；前端顶部新增「全部 / 手动留档 / 自动备份」三段筛选与配额计数；回收站彻底清理及删除总纲/分卷时联动清除 `.paperkite/snapshots/` 孤儿目录；移动端重构为「列表页 → 右进右出详情子页」两级交互并接入系统返回键逐级回退。
+- **安卓端大纲/笔记全屏写作页对齐正文、移动端页面栈与四页三点菜单补全**（`ui.ts`, `workspace.ts`, `MobileLeftDrawer.vue`, `MobileDrawerChapterPreview.vue`, `useMobileEdgeSwipe.ts`, `MobileBottomSheet.vue`, `MobileChapterEditorView.vue`, `MobileBookWorkspace.vue`, `CatalogSidebar.vue`, `BookSearchSidebar.vue`, `OutlineTabEditor.vue`, `NoteTabEditor.vue`, `EntityTabEditor.vue`, `dialog.ts`, `AppConfirmDialog.vue`）：
+  - 抽离独立 `MobileLeftDrawer.vue` 与 `useMobileEdgeSwipe.ts` 供章节、大纲与笔记全屏页复用；左抽屉点击任意章节/大纲/笔记/设定条目统一先进入抽屉二级页（新增轻量章节预览），二级页三点菜单新增「在主编辑页打开」将目标页压入 `mobileBookPageStack` 移动端页面栈，返回与系统返回键支持逐级出栈。
+  - 安卓端大纲与笔记全屏页补齐与正文对齐的顶栏（标题/字数保存态/撤销重做/同步/三点菜单）、底部快捷标点栏与下抽屉；章节正文顶栏同步按钮右侧新增三点菜单（重命名章节 / 移至分卷 / 历史快照 / 删除本章），大纲、笔记与设定三点菜单同步补齐重命名总纲、历史快照与查看出场章节；`AppConfirmDialog` 新增 `dialog.prompt` 承接全站重命名输入。
+  - `NoteTabEditor.vue` 正文区升级为 CodeMirror 6 轻量变体（`NovelEditor variant="note"`），大纲与笔记排版样式跟随全局外观字体/字号/行距/段距变量。
+- **隐私模式聚焦/非聚焦淡色强度分离**（`ui.ts`, `ui.test.ts`, `PrivacyModePanel.vue`）：将单一「隐身强度」拆分为「聚焦区变淡强度」与「非聚焦区变淡强度」两个同刻度 `0%–100%` 独立滑块（`0%` 原色、`100%` 降至 `1%` 前景混色，几乎与背景完全相同），并自动兼容迁移旧版 `fadeIntensity` 配置。
+- **设置 - 编辑器与排版增加实时正文示例**（`SettingsEditorPage.vue`, `SettingsMePanel.vue`）：在排版设置卡片下方新增不吸附、严格脱敏的实时正文排版示例区，完整响应字体、字号、行距、段距、版心宽度、首行缩进与段间空行，并适度放宽该子页桌面容器宽度以直观呈现版心变化。
+
+---
+
 ## 2026-12-22 — v1.1.2：软件图标焕新、标签别名交互升级、书架导出入口与 P1 架构重构
 
 ### 缺陷修复

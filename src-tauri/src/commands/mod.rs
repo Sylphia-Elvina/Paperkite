@@ -16,7 +16,7 @@ use crate::storage::catalog::{
 use crate::storage::entity::{EntityAppearance, SaveEntityInput};
 use crate::storage::note::SaveNoteInput;
 use crate::storage::outline::OutlineDocument;
-use crate::storage::snapshot::{SnapshotMeta, SnapshotRecord};
+use crate::storage::snapshot::{SnapshotMeta, SnapshotRecord, SnapshotTarget, SnapshotTargetKind};
 use crate::storage::trash::{TrashConfig, TrashItem};
 use crate::storage::WorkspaceStore;
 use crate::sync::config::{SaveSyncConfigInput, SyncConfigView, TestSyncConnectionInput};
@@ -327,43 +327,81 @@ pub fn delete_note(
     store.move_note_to_trash(&scope, book_id.as_deref(), &note_id)
 }
 
+fn resolve_snapshot_target(
+    chapter_id: Option<String>,
+    target_kind: Option<SnapshotTargetKind>,
+    target_id: Option<String>,
+) -> PaperkiteResult<SnapshotTarget> {
+    let kind = target_kind.unwrap_or(SnapshotTargetKind::Chapter);
+    let id = target_id
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| chapter_id.filter(|s| !s.trim().is_empty()))
+        .ok_or_else(|| crate::error::PaperkiteError::InvalidInput("缺少快照目标 ID".into()))?;
+    Ok(SnapshotTarget { kind, id })
+}
+
 #[tauri::command]
 pub fn list_snapshots(
     store: State<'_, WorkspaceStore>,
     book_id: String,
-    chapter_id: String,
+    chapter_id: Option<String>,
+    target_kind: Option<SnapshotTargetKind>,
+    target_id: Option<String>,
 ) -> PaperkiteResult<Vec<SnapshotMeta>> {
-    store.list_snapshots(&book_id, &chapter_id)
+    let target = resolve_snapshot_target(chapter_id, target_kind, target_id)?;
+    store.list_snapshots_for_target(&book_id, &target)
 }
 
 #[tauri::command]
 pub fn read_snapshot(
     store: State<'_, WorkspaceStore>,
     book_id: String,
-    chapter_id: String,
+    chapter_id: Option<String>,
+    target_kind: Option<SnapshotTargetKind>,
+    target_id: Option<String>,
     snapshot_id: String,
 ) -> PaperkiteResult<SnapshotRecord> {
-    store.read_snapshot(&book_id, &chapter_id, &snapshot_id)
+    let target = resolve_snapshot_target(chapter_id, target_kind, target_id)?;
+    store.read_snapshot_for_target(&book_id, &target, &snapshot_id)
 }
 
 #[tauri::command]
 pub fn create_manual_snapshot(
     store: State<'_, WorkspaceStore>,
     book_id: String,
-    chapter_id: String,
+    chapter_id: Option<String>,
+    target_kind: Option<SnapshotTargetKind>,
+    target_id: Option<String>,
 ) -> PaperkiteResult<bool> {
-    let doc = store.read_chapter(&book_id, &chapter_id)?;
-    store.maybe_create_snapshot(&book_id, &chapter_id, &doc.content, true, "manual")
+    let target = resolve_snapshot_target(chapter_id, target_kind, target_id)?;
+    let content = store.read_snapshot_target_content(&book_id, &target)?;
+    store.maybe_create_snapshot_for_target(&book_id, &target, &content, true, "manual")
 }
 
 #[tauri::command]
 pub fn restore_snapshot(
     store: State<'_, WorkspaceStore>,
     book_id: String,
-    chapter_id: String,
+    chapter_id: Option<String>,
+    target_kind: Option<SnapshotTargetKind>,
+    target_id: Option<String>,
     snapshot_id: String,
 ) -> PaperkiteResult<String> {
-    store.restore_snapshot(&book_id, &chapter_id, &snapshot_id)
+    let target = resolve_snapshot_target(chapter_id, target_kind, target_id)?;
+    store.restore_snapshot_for_target(&book_id, &target, &snapshot_id)
+}
+
+#[tauri::command]
+pub fn delete_snapshot(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: Option<String>,
+    target_kind: Option<SnapshotTargetKind>,
+    target_id: Option<String>,
+    snapshot_id: String,
+) -> PaperkiteResult<bool> {
+    let target = resolve_snapshot_target(chapter_id, target_kind, target_id)?;
+    store.delete_snapshot_for_target(&book_id, &target, &snapshot_id)
 }
 
 #[tauri::command]

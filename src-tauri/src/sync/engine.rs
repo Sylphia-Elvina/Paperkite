@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::{BookMeta, BookOutlineMeta, ChapterMeta, VolumeMeta};
+use crate::models::note::{NoteItem, NoteScope};
+use crate::storage::snapshot::{parse_outline_scope_key, SnapshotTarget};
 use crate::models::stats::{DailyStatsEntry, DailyStatsLog};
 use crate::models::sync::{SyncFileEntry, SyncManifest};
 use crate::models::workspace::{BookSummary, WorkspaceIndex};
@@ -185,6 +187,28 @@ fn parse_chapter_rel_path(rel_path: &str) -> Option<(String, String)> {
     None
 }
 
+fn parse_outline_rel_path(rel_path: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    if parts.len() == 4 && parts[0] == "books" && parts[2] == "outlines" {
+        let scope_key = parts[3].strip_suffix(".md")?;
+        if parse_outline_scope_key(scope_key).is_ok() {
+            return Some((parts[1].to_string(), scope_key.to_string()));
+        }
+    }
+    None
+}
+
+fn parse_book_note_rel_path(rel_path: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    if parts.len() == 4 && parts[0] == "books" && parts[2] == "notes" {
+        let note_id = parts[3].strip_suffix(".json")?;
+        if crate::storage::validate_id(note_id).is_ok() {
+            return Some((parts[1].to_string(), note_id.to_string()));
+        }
+    }
+    None
+}
+
 fn is_book_meta_path(rel_path: &str) -> Option<String> {
     let parts: Vec<&str> = rel_path.split('/').collect();
     if parts.len() == 3 && parts[0] == "books" && parts[2] == "book.json" {
@@ -201,7 +225,39 @@ fn is_daily_stats_path(rel_path: &str) -> bool {
 fn snapshot_chapter_if_applicable(store: &WorkspaceStore, rel_path: &str, local_bytes: &[u8]) {
     if let Some((book_id, chapter_id)) = parse_chapter_rel_path(rel_path) {
         if let Ok(text) = std::str::from_utf8(local_bytes) {
-            let _ = store.maybe_create_snapshot(&book_id, &chapter_id, text, true, "pre-sync");
+            let _ = store.maybe_create_snapshot_for_target(
+                &book_id,
+                &SnapshotTarget::chapter(&chapter_id),
+                text,
+                true,
+                "pre-sync",
+            );
+        }
+        return;
+    }
+    if let Some((book_id, scope_key)) = parse_outline_rel_path(rel_path) {
+        if let Ok(text) = std::str::from_utf8(local_bytes) {
+            let _ = store.maybe_create_snapshot_for_target(
+                &book_id,
+                &SnapshotTarget::outline(&scope_key),
+                text,
+                true,
+                "pre-sync",
+            );
+        }
+        return;
+    }
+    if let Some((book_id, note_id)) = parse_book_note_rel_path(rel_path) {
+        if let Ok(note) = serde_json::from_slice::<NoteItem>(local_bytes) {
+            if note.scope == NoteScope::Book {
+                let _ = store.maybe_create_snapshot_for_target(
+                    &book_id,
+                    &SnapshotTarget::note(&note_id),
+                    &note.content,
+                    true,
+                    "pre-sync",
+                );
+            }
         }
     }
 }

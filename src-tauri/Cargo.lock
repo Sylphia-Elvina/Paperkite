@@ -2420,10 +2420,11 @@ dependencies = [
 
 [[package]]
 name = "paperkite"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "aho-corasick",
  "chrono",
+ "flate2",
  "hex",
  "keyring",
  "regex",

@@ -4,7 +4,7 @@ import { ChevronRight, Eye, Pencil, Search, Trash2 } from "@lucide/vue";
 import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
 import EntityArchivePreview from "@/components/workspace/entity/EntityArchivePreview.vue";
 import EntityEditForm from "@/components/workspace/entity/EntityEditForm.vue";
-import { useContextMenuStore } from "@/stores/contextMenu";
+import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -285,24 +285,40 @@ function handleBackdropClick() {
   editFormRef.value?.closeIconPicker();
 }
 
-function openMoreMenu(event: MouseEvent) {
+function openMoreMenu(
+  event: MouseEvent,
+  options?: {
+    extraLeadingItems?: ContextMenuEntry[];
+  },
+) {
   editFormRef.value?.closeIconPicker();
   const targetId = activeEntityId.value;
-  if (!targetId) return;
   const el = event.currentTarget as HTMLElement | null;
-  ctxMenu.toggleNearElement(
-    el,
-    [
-      {
-        id: "entity-delete",
-        label: "删除设定",
-        icon: Trash2,
-        danger: true,
-        action: () => handleDelete(),
-      },
-    ],
-    { align: "right", menuWidth: 168 },
-  );
+  const items: ContextMenuEntry[] = [];
+  if (options?.extraLeadingItems?.length) {
+    items.push(...options.extraLeadingItems);
+  }
+  if (targetId) {
+    if (items.length > 0) {
+      items.push({ type: "divider" });
+    }
+    items.push({
+      id: "entity-appearances",
+      label: "查看出场章节",
+      icon: Search,
+      action: () => openAppearancesEntry(),
+    });
+    items.push({ type: "divider" });
+    items.push({
+      id: "entity-delete",
+      label: "删除设定",
+      icon: Trash2,
+      danger: true,
+      action: () => handleDelete(),
+    });
+  }
+  if (items.length === 0) return;
+  ctxMenu.toggleNearElement(el, items, { align: "right", menuWidth: 176 });
 }
 
 defineExpose({

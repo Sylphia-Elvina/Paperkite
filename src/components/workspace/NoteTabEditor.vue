@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { Trash2 } from "@lucide/vue";
+import { History, Trash2 } from "@lucide/vue";
+import NovelEditor from "@/components/NovelEditor.vue";
 import ChipListEditor from "@/components/common/ChipListEditor.vue";
-import { useContextMenuStore } from "@/stores/contextMenu";
+import { countNovelWords } from "@/editor/createEditor";
+import type { NovelFormatOptions } from "@/editor/novelFormatting";
+import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
+import type { SnapshotModalRequest } from "@/types/models";
 import { formatErrorMessage } from "@/utils/error";
 import { computeOrderedTags } from "@/utils/tags";
 
@@ -17,16 +21,32 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "saved", id: string): void;
   (e: "deleted"): void;
+  (e: "open-snapshots", request: SnapshotModalRequest): void;
+  (
+    e: "state-change",
+    state: {
+      title: string;
+      content: string;
+      wordCount: number;
+      saveState: "saved" | "dirty" | "saving";
+      canUndo: boolean;
+      canRedo: boolean;
+    },
+  ): void;
 }>();
 
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 
+const editorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
 const title = ref("");
 const tags = ref<string[]>([]);
 const content = ref("");
 const dirty = ref(false);
+const saving = ref(false);
+const canUndo = ref(false);
+const canRedo = ref(false);
 let saveTimer: number | null = null;
 const loadedId = ref<string | null>(null);
 let isDeleted = false;
@@ -41,6 +61,17 @@ const existingNoteTags = computed(() =>
   computeOrderedTags(ws.bookNotes, ws.currentBook?.noteTagOrder ?? []).map((t) => t.name),
 );
 
+function emitState() {
+  emit("state-change", {
+    title: title.value.trim() || "无标题笔记",
+    content: content.value,
+    wordCount: countNovelWords(content.value),
+    saveState: saving.value ? "saving" : dirty.value ? "dirty" : "saved",
+    canUndo: canUndo.value,
+    canRedo: canRedo.value,
+  });
+}
+
 function hydrate() {
   isDeleted = false;
   if (props.noteId === "new") {
@@ -48,7 +79,10 @@ function hydrate() {
     tags.value = [];
     content.value = "";
     dirty.value = false;
+    canUndo.value = false;
+    canRedo.value = false;
     loadedId.value = "new";
+    emitState();
     return;
   }
   const note = ws.bookNotes.find((n) => n.id === props.noteId);
@@ -58,7 +92,10 @@ function hydrate() {
   tags.value = [...note.tags];
   content.value = note.content;
   dirty.value = false;
+  canUndo.value = false;
+  canRedo.value = false;
   loadedId.value = note.id;
+  emitState();
 }
 
 watch(
@@ -77,6 +114,8 @@ async function saveNow(options?: { suppressEmitSaved?: boolean }) {
     saveTimer = null;
   }
   if (!title.value.trim() && !content.value.trim()) return;
+  saving.value = true;
+  emitState();
   try {
     const saved = await ws.saveNote({
       id: activeNoteId.value,
@@ -88,21 +127,38 @@ async function saveNow(options?: { suppressEmitSaved?: boolean }) {
     });
     loadedId.value = saved.id;
     dirty.value = false;
+    saving.value = false;
+    emitState();
     if (!options?.suppressEmitSaved) {
       emit("saved", saved.id);
     }
   } catch (err) {
+    saving.value = false;
     dirty.value = true;
+    emitState();
     ws.errorMessage = formatErrorMessage(err);
   }
 }
 
 function scheduleSave() {
   dirty.value = true;
+  emitState();
   if (saveTimer !== null) window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     void saveNow();
   }, AUTO_SAVE_DELAY_MS);
+}
+
+function handleContentInput(next: string) {
+  if (isDeleted) return;
+  content.value = next;
+  scheduleSave();
+}
+
+function handleHistoryChange(state: { canUndo: boolean; canRedo: boolean }) {
+  canUndo.value = state.canUndo;
+  canRedo.value = state.canRedo;
+  emitState();
 }
 
 function handleTagsUpdate(next: string[]) {
@@ -110,26 +166,112 @@ function handleTagsUpdate(next: string[]) {
   scheduleSave();
 }
 
-function openMoreMenu(event: MouseEvent) {
-  if (!activeNoteId.value) return;
+async function applyRestoredContent(nextContent: string) {
+  content.value = nextContent;
+  dirty.value = false;
+  if (ws.currentBook) {
+    await ws.refreshBookNotes();
+  }
+  emitState();
+}
+
+async function buildSnapshotRequest(): Promise<SnapshotModalRequest | null> {
+  if (!ws.currentBook) return null;
+  if (dirty.value || saveTimer !== null || !activeNoteId.value) {
+    await saveNow();
+  }
+  const targetId = activeNoteId.value;
+  if (!targetId) {
+    ws.showToast("请先输入笔记标题或内容保存后再查看历史快照");
+    return null;
+  }
+  return {
+    targetKind: "note",
+    bookId: ws.currentBook.id,
+    targetId,
+    title: title.value.trim() || "无标题笔记",
+    currentContent: content.value,
+    onRestored: (restored) => applyRestoredContent(restored),
+  };
+}
+
+async function triggerSnapshots(customHandler?: (req: SnapshotModalRequest) => void) {
+  const req = await buildSnapshotRequest();
+  if (!req) return;
+  if (customHandler) {
+    customHandler(req);
+  } else {
+    emit("open-snapshots", req);
+  }
+}
+
+function openMoreMenu(
+  event: MouseEvent,
+  options?: {
+    extraLeadingItems?: ContextMenuEntry[];
+    onOpenSnapshots?: (req: SnapshotModalRequest) => void;
+  },
+) {
   const el = event.currentTarget as HTMLElement | null;
-  ctxMenu.toggleNearElement(
-    el,
-    [
-      {
-        id: "note-delete",
-        label: "删除笔记",
-        icon: Trash2,
-        danger: true,
-        action: () => handleDelete(),
-      },
-    ],
-    { align: "right", menuWidth: 168 },
-  );
+  const items: ContextMenuEntry[] = [];
+  if (options?.extraLeadingItems?.length) {
+    items.push(...options.extraLeadingItems, { type: "divider" });
+  }
+  if (activeNoteId.value) {
+    items.push({
+      id: "note-snapshots",
+      label: "历史快照",
+      icon: History,
+      action: () => triggerSnapshots(options?.onOpenSnapshots),
+    });
+    items.push({ type: "divider" });
+    items.push({
+      id: "note-delete",
+      label: "删除笔记",
+      icon: Trash2,
+      danger: true,
+      action: () => handleDelete(),
+    });
+  }
+  if (items.length === 0) return;
+  ctxMenu.toggleNearElement(el, items, { align: "right", menuWidth: 176 });
+}
+
+function undo() {
+  return editorRef.value?.undo() ?? false;
+}
+
+function redo() {
+  return editorRef.value?.redo() ?? false;
+}
+
+function insertSnippet(snippet: string, cursorOffsetFromEnd = 0) {
+  editorRef.value?.insertSnippet(snippet, cursorOffsetFromEnd);
+}
+
+function formatContent(options: NovelFormatOptions) {
+  return editorRef.value?.formatContent(options) ?? false;
+}
+
+function getCopyPayload() {
+  return {
+    title: title.value.trim() || "无标题笔记",
+    content: content.value,
+    wordCount: countNovelWords(content.value),
+  };
 }
 
 defineExpose({
   openMoreMenu,
+  undo,
+  redo,
+  insertSnippet,
+  formatContent,
+  getCopyPayload,
+  getSnapshotRequest: buildSnapshotRequest,
+  applyRestoredContent,
+  flushSave: () => saveNow(),
+  getContent: () => content.value,
 });
 
 async function handleDelete() {
@@ -191,11 +333,13 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <textarea
-        v-model="content"
-        class="note-textarea"
+      <NovelEditor
+        ref="editorRef"
+        :model-value="content"
+        variant="note"
         placeholder="记录当前作品的灵感、废弃片段与资料摘录……"
-        @input="scheduleSave"
+        @update:model-value="handleContentInput"
+        @history-change="handleHistoryChange"
       />
     </div>
   </div>

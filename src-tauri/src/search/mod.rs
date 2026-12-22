@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::OutlineScope;
 use crate::models::note::NoteScope;
+use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::WorkspaceStore;
 
 const MAX_OCCURRENCES_PER_DOC: usize = 200;
@@ -411,6 +412,13 @@ pub fn replace_in_book(
             if let Ok(doc) = store.read_outline(book_id, sc.clone()) {
                 let (next, count) = replace_text(&doc.content, query, replacement, case_sensitive);
                 if count > 0 {
+                    let _ = store.maybe_create_snapshot_for_target(
+                        book_id,
+                        &SnapshotTarget::outline_from_scope(&sc),
+                        &doc.content,
+                        true,
+                        "before_replace",
+                    );
                     store.save_outline(book_id, sc, next)?;
                     bo_count += count;
                 }
@@ -431,6 +439,13 @@ pub fn replace_in_book(
             if let Ok(doc) = store.read_outline(book_id, sc.clone()) {
                 let (next, count) = replace_text(&doc.content, query, replacement, case_sensitive);
                 if count > 0 {
+                    let _ = store.maybe_create_snapshot_for_target(
+                        book_id,
+                        &SnapshotTarget::outline_from_scope(&sc),
+                        &doc.content,
+                        true,
+                        "before_replace",
+                    );
                     store.save_outline(book_id, sc, next)?;
                     files_updated += 1;
                     total_replacements += count;
@@ -448,6 +463,13 @@ pub fn replace_in_book(
             if let Ok(doc) = store.read_outline(book_id, sc.clone()) {
                 let (next, count) = replace_text(&doc.content, query, replacement, case_sensitive);
                 if count > 0 {
+                    let _ = store.maybe_create_snapshot_for_target(
+                        book_id,
+                        &SnapshotTarget::outline_from_scope(&sc),
+                        &doc.content,
+                        true,
+                        "before_replace",
+                    );
                     store.save_outline(book_id, sc, next)?;
                     files_updated += 1;
                     total_replacements += count;
@@ -513,6 +535,17 @@ pub fn replace_in_book(
             let (next_content, c2) = replace_text(&note.content, query, replacement, case_sensitive);
             let count = c1 + c2;
             if count > 0 {
+                if c2 > 0 && note.scope == NoteScope::Book {
+                    if let Some(ref bid) = note.book_id {
+                        let _ = store.maybe_create_snapshot_for_target(
+                            bid,
+                            &SnapshotTarget::note(&note.id),
+                            &note.content,
+                            true,
+                            "before_replace",
+                        );
+                    }
+                }
                 store.save_note(crate::storage::note::SaveNoteInput {
                     id: Some(note.id),
                     scope: note.scope,

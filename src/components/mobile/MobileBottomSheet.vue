@@ -28,6 +28,7 @@ import PrivacyModePanel from "@/components/workspace/PrivacyModePanel.vue";
 import QuickToolsConfigModal, {
   type QuickToolMeta,
 } from "@/components/workspace/QuickToolsConfigModal.vue";
+import { countMentionedEntities } from "@/editor/entityMatcher";
 import {
   useUiStore,
   type BookRightTab,
@@ -35,13 +36,34 @@ import {
   type QuickToolId,
 } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
+import type { EntityCard } from "@/types/models";
+
+const props = withDefaults(
+  defineProps<{
+    docKind?: "chapter" | "outline" | "note";
+    docWordCount?: number;
+    docContent?: string;
+    canOpenSnapshots?: boolean;
+    canFormatDoc?: boolean;
+    canCopyDoc?: boolean;
+  }>(),
+  {
+    docKind: "chapter",
+    docWordCount: 0,
+    docContent: "",
+    canOpenSnapshots: true,
+    canFormatDoc: true,
+    canCopyDoc: true,
+  },
+);
 
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "open-snapshots"): void;
   (e: "open-transfer"): void;
   (e: "open-trash"): void;
-  (e: "format-chapter"): void;
+  (e: "format-doc"): void;
+  (e: "copy-doc"): void;
 }>();
 
 const ui = useUiStore();
@@ -68,9 +90,39 @@ function clampHeightVh(vh: number): number {
   return Math.max(MIN_HEIGHT_VH, Math.min(MAX_HEIGHT_VH, vh));
 }
 
+const isChapterDoc = computed(() => props.docKind === "chapter" && Boolean(ws.currentChapter));
+const isOutlineDoc = computed(() => props.docKind === "outline");
+const isNoteDoc = computed(() => props.docKind === "note");
+
+const docWordLabel = computed(() => {
+  if (isOutlineDoc.value) return "大纲字数";
+  if (isNoteDoc.value) return "笔记字数";
+  return "本章字数";
+});
+
+const docWordCount = computed(() =>
+  isChapterDoc.value ? ws.currentChapterWords : props.docWordCount,
+);
+
+const mentionedEntities = computed<Array<{ card: EntityCard; count: number }>>(() => {
+  if (isChapterDoc.value) {
+    return ws.mentionedEntitiesInCurrentChapter;
+  }
+  const counts = countMentionedEntities(ws.entityMatcher, props.docContent);
+  const items: Array<{ card: EntityCard; count: number }> = [];
+  for (const [id, count] of counts.entries()) {
+    const card = ws.entityById.get(id);
+    if (card) items.push({ card, count });
+  }
+  items.sort((a, b) => b.count - a.count);
+  return items;
+});
+
 const todayMinutes = computed(() => Math.floor(ws.todayActiveSeconds / 60));
 const showToolsConfig = ref(false);
-const isPrivacySubpage = computed(() => ui.mobileBottomSheetSubpage === "privacy");
+const isPrivacySubpage = computed(
+  () => isChapterDoc.value && ui.mobileBottomSheetSubpage === "privacy",
+);
 
 // Directional tab transition state
 const activeTabIndex = computed(() =>
@@ -204,6 +256,11 @@ interface MobileQuickToolItem extends QuickToolMeta {
 }
 
 async function handleQuickCopyChapter() {
+  if (!isChapterDoc.value) {
+    emit("copy-doc");
+    emit("close");
+    return;
+  }
   if (!ws.currentBook || !ws.currentChapterId) {
     ws.showToast("请先打开一个章节再复制");
     return;
@@ -246,8 +303,8 @@ function openTrash() {
   emit("open-trash");
 }
 
-function handleFormatChapter() {
-  emit("format-chapter");
+function handleFormatDoc() {
+  emit("format-doc");
   emit("close");
 }
 
@@ -264,13 +321,14 @@ const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | un
     id: "copy",
     label: "一键复制",
     icon: Copy,
+    disabled: !(isChapterDoc.value || props.canCopyDoc),
     onClick: () => void handleQuickCopyChapter(),
   },
   snapshots: {
     id: "snapshots",
     label: "历史快照",
     icon: History,
-    disabled: !ws.currentChapter,
+    disabled: !(isChapterDoc.value || props.canOpenSnapshots),
     onClick: () => openSnapshots(),
   },
   pure: {
@@ -279,7 +337,8 @@ const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | un
     displayLabel: ui.pureMode ? "纯净已开" : "纯净模式",
     icon: Eye,
     displayIcon: ui.pureMode ? EyeOff : Eye,
-    active: ui.pureMode,
+    active: ui.pureMode && (isChapterDoc.value || isOutlineDoc.value),
+    disabled: !(isChapterDoc.value || isOutlineDoc.value),
     onClick: () => {
       ui.pureMode = !ui.pureMode;
     },
@@ -290,7 +349,8 @@ const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | un
     displayLabel: ui.isPrivacyActive ? "隐私已开" : "隐私模式",
     icon: Shield,
     displayIcon: ui.isPrivacyActive ? ShieldCheck : Shield,
-    active: ui.isPrivacyActive,
+    active: ui.isPrivacyActive && isChapterDoc.value,
+    disabled: !isChapterDoc.value,
     onClick: () => {
       ui.mobileBottomSheetSubpage = "privacy";
     },
@@ -300,7 +360,8 @@ const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | un
     label: "章纲",
     icon: PanelTopOpen,
     displayIcon: ui.plotCardHidden ? PanelTopClose : PanelTopOpen,
-    active: !ui.plotCardHidden,
+    active: !ui.plotCardHidden && isChapterDoc.value,
+    disabled: !isChapterDoc.value,
     onClick: () => {
       ui.plotCardHidden = !ui.plotCardHidden;
     },
@@ -329,8 +390,8 @@ const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | un
     id: "format",
     label: "一键排版",
     icon: AlignLeft,
-    disabled: !ws.currentChapter,
-    onClick: () => handleFormatChapter(),
+    disabled: !(isChapterDoc.value || props.canFormatDoc),
+    onClick: () => handleFormatDoc(),
   },
   focus: undefined,
   search: undefined,
@@ -413,10 +474,10 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
                   <component :is="t.icon" :size="15" />
                   <span>{{ t.label }}</span>
                   <span
-                    v-if="t.id === 'appearances' && ws.mentionedEntitiesInCurrentChapter.length > 0"
+                    v-if="t.id === 'appearances' && mentionedEntities.length > 0"
                     class="tab-cnt"
                   >
-                    {{ ws.mentionedEntitiesInCurrentChapter.length }}
+                    {{ mentionedEntities.length }}
                   </span>
                 </button>
               </div>
@@ -440,10 +501,10 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
                     </div>
                     <div class="mini-stat">
                       <div class="ms-val">
-                        {{ ws.currentChapterWords.toLocaleString() }}
+                        {{ docWordCount.toLocaleString() }}
                         <span>字</span>
                       </div>
-                      <div class="ms-lbl">本章字数</div>
+                      <div class="ms-lbl">{{ docWordLabel }}</div>
                     </div>
                     <div class="mini-stat">
                       <div class="ms-val">
@@ -487,22 +548,24 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
                   </div>
                 </div>
 
-                <!-- Tab 2: Current Chapter Appearances -->
+                <!-- Tab 2: Current Document Appearances -->
                 <div
                   v-else-if="ui.bookRightTab === 'appearances'"
                   key="appearances"
                   class="sheet-body"
                 >
-                  <div v-if="!ws.currentChapter" class="muted-note">当前未打开章节正文。</div>
+                  <div v-if="docKind === 'chapter' && !ws.currentChapter" class="muted-note">
+                    当前未打开章节正文。
+                  </div>
                   <div
-                    v-else-if="ws.mentionedEntitiesInCurrentChapter.length === 0"
+                    v-else-if="mentionedEntities.length === 0"
                     class="muted-note"
                   >
-                    本章正文中暂未命中已开启高亮的设定词。可在左抽屉「设定」中添加角色与别名。
+                    当前文档中暂未命中已开启高亮的设定词。可在左抽屉「设定」中添加角色与别名。
                   </div>
                   <div v-else class="mention-list">
                     <div
-                      v-for="item in ws.mentionedEntitiesInCurrentChapter"
+                      v-for="item in mentionedEntities"
                       :key="item.card.id"
                       class="mention-row"
                       @click="previewEntity(item.card.id, item.card.name)"

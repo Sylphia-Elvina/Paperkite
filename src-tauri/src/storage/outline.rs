@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::{BookMeta, BookOutlineMeta, OutlineScope};
 use crate::storage::catalog::normalize_line_endings;
+use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::{atomic_write_bytes, new_prefixed_id, WorkspaceStore};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +41,16 @@ impl WorkspaceStore {
         scope: OutlineScope,
         content: String,
     ) -> PaperkiteResult<OutlineDocument> {
+        self.save_outline_internal(book_id, scope, content, true)
+    }
+
+    pub(crate) fn save_outline_internal(
+        &self,
+        book_id: &str,
+        scope: OutlineScope,
+        content: String,
+        create_snapshot: bool,
+    ) -> PaperkiteResult<OutlineDocument> {
         let normalized = normalize_line_endings(&content);
         let path = self.outline_path(book_id, &scope)?;
         atomic_write_bytes(&path, normalized.as_bytes())?;
@@ -51,6 +62,15 @@ impl WorkspaceStore {
                     let _ = self.save_book_tree(&book);
                 }
             }
+        }
+        if create_snapshot {
+            let _ = self.maybe_create_snapshot_for_target(
+                book_id,
+                &SnapshotTarget::outline_from_scope(&scope),
+                &normalized,
+                false,
+                "auto",
+            );
         }
         Ok(OutlineDocument {
             book_id: book_id.to_string(),
@@ -128,15 +148,14 @@ impl WorkspaceStore {
         if book.book_outlines.len() == orig_len {
             return Err(PaperkiteError::NotFound(format!("book outline {outline_id}")));
         }
-        let path = self.outline_path(
-            book_id,
-            &OutlineScope::Book {
-                outline_id: outline_id.to_string(),
-            },
-        )?;
+        let scope = OutlineScope::Book {
+            outline_id: outline_id.to_string(),
+        };
+        let path = self.outline_path(book_id, &scope)?;
         if path.exists() {
             let _ = fs::remove_file(&path);
         }
+        let _ = self.remove_target_snapshots(book_id, &SnapshotTarget::outline_from_scope(&scope));
         book.updated_at = Utc::now();
         self.save_book_tree(&book)?;
         Ok(book)

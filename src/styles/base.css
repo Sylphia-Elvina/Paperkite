@@ -285,6 +285,18 @@ textarea {
   transform: translateX(12px);
 }
 
+/* 7B. Overlay Detail Slide (Right-in / Right-out, zero blank gap) */
+.pk-drawer-detail-enter-active,
+.pk-drawer-detail-leave-active {
+  will-change: transform;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-drawer-detail-enter-from,
+.pk-drawer-detail-leave-to {
+  transform: translate3d(100%, 0, 0);
+}
+
 /* 8. Collapsible Smooth Expand */
 .pk-collapse-enter-active,
 .pk-collapse-leave-active {

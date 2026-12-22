@@ -1,0 +1,551 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import {
+  ArrowLeft,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  History,
+  MoreHorizontal,
+  NotebookPen,
+  Pencil,
+  ScrollText,
+  Search,
+  Trash2,
+  Users,
+} from "@lucide/vue";
+import CatalogSidebar from "@/components/CatalogSidebar.vue";
+import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
+import MobileDrawerChapterPreview from "@/components/mobile/MobileDrawerChapterPreview.vue";
+import BookSearchSidebar from "@/components/workspace/BookSearchSidebar.vue";
+import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
+import EntityListSidebar from "@/components/workspace/EntityListSidebar.vue";
+import EntityTabEditor from "@/components/workspace/EntityTabEditor.vue";
+import NoteListSidebar from "@/components/workspace/NoteListSidebar.vue";
+import NoteTabEditor from "@/components/workspace/NoteTabEditor.vue";
+import OutlineListSidebar from "@/components/workspace/OutlineListSidebar.vue";
+import OutlineTabEditor from "@/components/workspace/OutlineTabEditor.vue";
+import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
+import { useDialogStore } from "@/stores/dialog";
+import { useUiStore, type BookLeftTool } from "@/stores/ui";
+import { useWorkspaceStore } from "@/stores/workspace";
+import type { ChapterMeta, SnapshotModalRequest } from "@/types/models";
+import { formatErrorMessage } from "@/utils/error";
+
+const emit = defineEmits<{
+  (e: "open-conflict", chapterId: string): void;
+  (e: "open-snapshots", request: SnapshotModalRequest): void;
+}>();
+
+const ui = useUiStore();
+const ws = useWorkspaceStore();
+const dialog = useDialogStore();
+const ctxMenu = useContextMenuStore();
+
+const drawerChapterRef = ref<InstanceType<typeof MobileDrawerChapterPreview> | null>(null);
+const drawerEntityEditorRef = ref<InstanceType<typeof EntityTabEditor> | null>(null);
+const drawerOutlineEditorRef = ref<InstanceType<typeof OutlineTabEditor> | null>(null);
+const drawerNoteEditorRef = ref<InstanceType<typeof NoteTabEditor> | null>(null);
+const moveVolumeChapter = ref<ChapterMeta | null>(null);
+
+const leftTools: Array<{ id: BookLeftTool; label: string; icon: typeof FileText }> = [
+  { id: "catalog", label: "章节", icon: FileText },
+  { id: "entities", label: "设定", icon: Users },
+  { id: "outlines", label: "大纲", icon: ScrollText },
+  { id: "notes", label: "笔记", icon: NotebookPen },
+  { id: "search", label: "查找", icon: Search },
+];
+
+const canShowDrawerDetailMoreMenu = computed(() => {
+  const detail = ui.mobileLeftDetail;
+  if (!detail) return false;
+  if (detail.kind === "entity-appearances") return false;
+  return true;
+});
+
+const mobileLeftDetailTitle = computed(() => {
+  const detail = ui.mobileLeftDetail;
+  if (!detail) return "";
+  if (detail.kind === "chapter") {
+    return ws.currentBook?.chapters.find((c) => c.id === detail.chapterId)?.title || "章节详情";
+  }
+  if (detail.kind === "entity") {
+    if (detail.id === "new") return "新建设定";
+    return ws.entityById.get(detail.id)?.name || "设定详情";
+  }
+  if (detail.kind === "entity-appearances") {
+    return `出场章节 · ${detail.name}`;
+  }
+  if (detail.kind === "outline") {
+    if ("book" in detail.scope) {
+      const outlineId = detail.scope.book.outlineId;
+      const found = ws.orderedBookOutlines.find((o) => o.id === outlineId);
+      if (found) return found.title;
+    }
+    return detail.title;
+  }
+  if (detail.id === "new") return "新建笔记";
+  return ws.bookNotes.find((n) => n.id === detail.id)?.title || "笔记详情";
+});
+
+async function openCurrentDetailInMainEditor() {
+  const detail = ui.mobileLeftDetail;
+  if (!detail) return;
+  if (detail.kind === "chapter") {
+    await ws.openMobileChapter(detail.chapterId, null, true);
+    return;
+  }
+  if (detail.kind === "outline") {
+    await drawerOutlineEditorRef.value?.flushSave();
+    ui.pushMobilePage({ page: "detail", detail: { ...detail, title: mobileLeftDetailTitle.value } });
+    return;
+  }
+  if (detail.kind === "note") {
+    await drawerNoteEditorRef.value?.flushSave();
+    const updatedDetail = ui.mobileLeftDetail ?? detail;
+    ui.pushMobilePage({ page: "detail", detail: updatedDetail });
+    return;
+  }
+  if (detail.kind === "entity") {
+    ui.pushMobilePage({ page: "detail", detail });
+  }
+}
+
+async function handleDrawerChapterRename(ch: ChapterMeta) {
+  const nextTitle = await dialog.prompt({
+    title: "重命名章节",
+    message: "请输入新的章节标题：",
+    defaultValue: ch.title,
+    placeholder: "章节标题",
+    confirmText: "确认修改",
+    maxLength: 100,
+  });
+  if (nextTitle === null) return;
+  const trimmed = nextTitle.trim();
+  if (!trimmed || trimmed === ch.title) return;
+  try {
+    await ws.renameChapter(ch.id, trimmed);
+    ws.showToast("已更新章节标题");
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  }
+}
+
+async function handleDrawerChapterDelete(ch: ChapterMeta) {
+  const ok = await dialog.confirm({
+    title: "移入回收站",
+    message: `确定将章节「${ch.title}」移入回收站吗？`,
+    confirmText: "移入回收站",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const deletingCurrent = ws.currentChapterId === ch.id;
+    await ws.deleteChapter(ch.id);
+    ui.mobileLeftDetail = null;
+    if (deletingCurrent && ui.mobileBookPage === "chapter") {
+      await ws.exitMobileChapterToHub();
+    }
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  }
+}
+
+async function handleSelectTargetVolume(targetVolumeId: string | null) {
+  const ch = moveVolumeChapter.value;
+  moveVolumeChapter.value = null;
+  if (!ch) return;
+  try {
+    await ws.moveChapterToVolume(ch.id, targetVolumeId);
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  }
+}
+
+function openDrawerDetailMoreMenu(event: MouseEvent) {
+  const detail = ui.mobileLeftDetail;
+  if (!detail) return;
+  const openInMainEntry: ContextMenuEntry = {
+    id: "drawer-open-in-main",
+    label: "在主编辑页打开",
+    icon: ExternalLink,
+    action: () => openCurrentDetailInMainEditor(),
+  };
+
+  if (detail.kind === "chapter") {
+    const ch = ws.currentBook?.chapters.find((c) => c.id === detail.chapterId);
+    if (!ch) return;
+    const el = event.currentTarget as HTMLElement | null;
+    ctxMenu.toggleNearElement(
+      el,
+      [
+        openInMainEntry,
+        { type: "divider" },
+        {
+          id: "drawer-ch-rename",
+          label: "重命名章节",
+          icon: Pencil,
+          action: () => handleDrawerChapterRename(ch),
+        },
+        {
+          id: "drawer-ch-move",
+          label: "移至分卷",
+          icon: FolderOpen,
+          action: () => {
+            moveVolumeChapter.value = ch;
+          },
+        },
+        {
+          id: "drawer-ch-snapshots",
+          label: "历史快照",
+          icon: History,
+          action: async () => {
+            const req = await drawerChapterRef.value?.getSnapshotRequest();
+            if (req) emit("open-snapshots", req);
+          },
+        },
+        { type: "divider" },
+        {
+          id: "drawer-ch-delete",
+          label: "删除本章",
+          icon: Trash2,
+          danger: true,
+          action: () => handleDrawerChapterDelete(ch),
+        },
+      ],
+      { align: "right", menuWidth: 180 },
+    );
+    return;
+  }
+
+  if (detail.kind === "entity") {
+    drawerEntityEditorRef.value?.openMoreMenu(event, {
+      extraLeadingItems: [openInMainEntry],
+    });
+  } else if (detail.kind === "outline") {
+    drawerOutlineEditorRef.value?.openMoreMenu(event, {
+      extraLeadingItems: [openInMainEntry],
+      onOpenSnapshots: (req) => emit("open-snapshots", req),
+    });
+  } else if (detail.kind === "note") {
+    drawerNoteEditorRef.value?.openMoreMenu(event, {
+      extraLeadingItems: [openInMainEntry],
+      onOpenSnapshots: (req) => emit("open-snapshots", req),
+    });
+  }
+}
+
+function handleDrawerOpenAppearanceChapter(chapterId: string) {
+  ui.openMobileLeftDetail({ kind: "chapter", chapterId });
+}
+
+// Left drawer swipe left to close
+let drawerTouchActive = false;
+let drawerStartX = 0;
+let drawerStartY = 0;
+
+function onDrawerTouchStart(e: TouchEvent) {
+  if (e.touches.length !== 1) return;
+  const t = e.touches[0];
+  drawerTouchActive = true;
+  drawerStartX = t.clientX;
+  drawerStartY = t.clientY;
+}
+
+function onDrawerTouchMove(e: TouchEvent) {
+  if (!drawerTouchActive || e.touches.length !== 1) return;
+  const t = e.touches[0];
+  const dx = t.clientX - drawerStartX;
+  const dy = t.clientY - drawerStartY;
+  if (Math.abs(dy) > 20 && Math.abs(dy) > Math.abs(dx)) {
+    drawerTouchActive = false;
+    return;
+  }
+  if (dx < -54 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    drawerTouchActive = false;
+    ui.closeMobileLeftDrawer();
+  }
+}
+
+function onDrawerTouchEnd() {
+  drawerTouchActive = false;
+}
+
+function handleMobileLeftToolClick(tool: BookLeftTool) {
+  ui.bookLeftTool = tool;
+  ui.mobileLeftDetail = null;
+}
+
+function handleMobileConflictFromCatalog(chapterId: string) {
+  ui.closeMobileLeftDrawer();
+  emit("open-conflict", chapterId);
+}
+</script>
+
+<template>
+  <Transition name="pk-drawer-left">
+    <div
+      v-if="ui.mobileLeftDrawerOpen"
+      class="mobile-drawer-mask"
+      v-backdrop-close="() => ui.closeMobileLeftDrawer()"
+    >
+      <aside
+        class="mobile-left-drawer"
+        @touchstart="onDrawerTouchStart"
+        @touchmove="onDrawerTouchMove"
+        @touchend="onDrawerTouchEnd"
+      >
+        <div class="drawer-stack">
+          <!-- Primary List Layer (Always mounted to eliminate blank flicker) -->
+          <div class="drawer-pane">
+            <div class="drawer-tool-tabs" role="tablist">
+              <button
+                v-for="tool in leftTools"
+                :key="tool.id"
+                class="drawer-tool-tab"
+                :class="{ active: ui.bookLeftTool === tool.id }"
+                role="tab"
+                @click="handleMobileLeftToolClick(tool.id)"
+              >
+                <component :is="tool.icon" :size="16" />
+                <span>{{ tool.label }}</span>
+              </button>
+            </div>
+            <div class="drawer-list-body">
+              <CatalogSidebar
+                v-if="ui.bookLeftTool === 'catalog'"
+                @open-conflict="handleMobileConflictFromCatalog"
+              />
+              <EntityListSidebar v-else-if="ui.bookLeftTool === 'entities'" />
+              <OutlineListSidebar v-else-if="ui.bookLeftTool === 'outlines'" />
+              <NoteListSidebar v-else-if="ui.bookLeftTool === 'notes'" />
+              <BookSearchSidebar v-else />
+            </div>
+          </div>
+
+          <!-- Secondary Detail Overlay (Right-in / Right-out, zero blank gap) -->
+          <Transition name="pk-drawer-detail">
+            <div v-if="ui.mobileLeftDetail" class="drawer-detail-overlay">
+              <div class="drawer-detail-head">
+                <button class="drawer-back-btn" @click="ui.backFromMobileLeftDetail()">
+                  <ArrowLeft :size="17" />
+                  <span>
+                    {{ ui.mobileLeftDetail.kind === "entity-appearances" ? "返回设定" : "返回列表" }}
+                  </span>
+                </button>
+                <span class="drawer-detail-title">{{ mobileLeftDetailTitle }}</span>
+                <button
+                  v-if="canShowDrawerDetailMoreMenu"
+                  type="button"
+                  class="drawer-more-btn"
+                  title="更多操作"
+                  @click.stop="openDrawerDetailMoreMenu"
+                >
+                  <MoreHorizontal :size="18" />
+                </button>
+              </div>
+              <div class="drawer-detail-body">
+                <MobileDrawerChapterPreview
+                  v-if="ui.mobileLeftDetail.kind === 'chapter'"
+                  ref="drawerChapterRef"
+                  :chapter-id="ui.mobileLeftDetail.chapterId"
+                />
+                <EntityTabEditor
+                  v-else-if="ui.mobileLeftDetail.kind === 'entity'"
+                  ref="drawerEntityEditorRef"
+                  :entity-id="ui.mobileLeftDetail.id"
+                  @saved="(id) => ui.openMobileLeftDetail({ kind: 'entity', id })"
+                  @deleted="ui.mobileLeftDetail = null"
+                  @open-appearances="
+                    (p) =>
+                      ui.openMobileLeftDetail({
+                        kind: 'entity-appearances',
+                        id: p.id,
+                        name: p.name,
+                      })
+                  "
+                />
+                <EntityAppearancesView
+                  v-else-if="ui.mobileLeftDetail.kind === 'entity-appearances'"
+                  :entity-id="ui.mobileLeftDetail.id"
+                  :entity-name="ui.mobileLeftDetail.name"
+                  :show-header="false"
+                  @open-chapter="handleDrawerOpenAppearanceChapter"
+                />
+                <OutlineTabEditor
+                  v-else-if="ui.mobileLeftDetail.kind === 'outline'"
+                  ref="drawerOutlineEditorRef"
+                  :scope-key="ui.mobileLeftDetail.scopeKey"
+                  :scope="ui.mobileLeftDetail.scope"
+                  :title="ui.mobileLeftDetail.title"
+                  @open-snapshots="(req) => emit('open-snapshots', req)"
+                />
+                <NoteTabEditor
+                  v-else-if="ui.mobileLeftDetail.kind === 'note'"
+                  ref="drawerNoteEditorRef"
+                  :note-id="ui.mobileLeftDetail.id"
+                  @saved="(id) => ui.openMobileLeftDetail({ kind: 'note', id })"
+                  @deleted="ui.mobileLeftDetail = null"
+                  @open-snapshots="(req) => emit('open-snapshots', req)"
+                />
+              </div>
+            </div>
+          </Transition>
+        </div>
+      </aside>
+    </div>
+  </Transition>
+
+  <MoveToVolumeModal
+    v-if="moveVolumeChapter"
+    :chapter-title="moveVolumeChapter.title"
+    :current-volume-id="moveVolumeChapter.volumeId"
+    :volumes="ws.orderedVolumes"
+    @close="moveVolumeChapter = null"
+    @select="handleSelectTargetVolume"
+  />
+</template>
+
+<style scoped>
+.mobile-drawer-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 23, 42, 0.42);
+  display: flex;
+}
+
+.mobile-left-drawer {
+  width: min(86vw, 350px);
+  height: 100%;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.drawer-stack {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.drawer-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.drawer-detail-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12);
+  min-height: 0;
+}
+
+.drawer-tool-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 6px;
+  gap: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  flex-shrink: 0;
+}
+
+.drawer-tool-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 6px 2px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.drawer-tool-tab.active {
+  background: var(--bg-active);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.drawer-list-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.drawer-detail-head {
+  height: 46px;
+  padding: 0 8px 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  flex-shrink: 0;
+}
+
+.drawer-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.drawer-detail-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-more-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.drawer-more-btn:active {
+  background: var(--bg-hover);
+}
+
+.drawer-detail-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+</style>

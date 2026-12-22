@@ -127,7 +127,7 @@ async function handleManualSync() {
       <h2>{{ subpageTitle }}</h2>
     </div>
 
-    <div class="me-scroll">
+    <div class="me-scroll" :class="{ 'wide-scroll': ui.meSubpage === 'settings-editor' }">
       <!-- Level 1: Root "Me" View -->
       <template v-if="ui.meSubpage === 'root'">
         <!-- Author Display Card -->
@@ -362,6 +362,10 @@ async function handleManualSync() {
   gap: 14px;
   max-width: 760px;
   width: 100%;
+}
+
+.me-scroll.wide-scroll {
+  max-width: 1040px;
 }
 
 .profile-display-card {

@@ -26,6 +26,7 @@ import PrivacyModePanel from "@/components/workspace/PrivacyModePanel.vue";
 import QuickToolsConfigModal, {
   type QuickToolMeta,
 } from "@/components/workspace/QuickToolsConfigModal.vue";
+import { countMentionedEntities } from "@/editor/entityMatcher";
 import {
   useUiStore,
   type BookRightTab,
@@ -33,11 +34,32 @@ import {
   type QuickToolId,
 } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
+import type { EntityCard } from "@/types/models";
+
+const props = withDefaults(
+  defineProps<{
+    activeDocKind?: "chapter" | "outline" | "note" | "entity" | null;
+    activeDocWordCount?: number;
+    activeDocContent?: string;
+    canOpenSnapshots?: boolean;
+    canFormatDoc?: boolean;
+    canCopyDoc?: boolean;
+  }>(),
+  {
+    activeDocKind: null,
+    activeDocWordCount: 0,
+    activeDocContent: "",
+    canOpenSnapshots: false,
+    canFormatDoc: false,
+    canCopyDoc: false,
+  },
+);
 
 const emit = defineEmits<{
   (e: "open-snapshots"): void;
   (e: "open-transfer"): void;
-  (e: "format-chapter"): void;
+  (e: "format-doc"): void;
+  (e: "copy-doc"): void;
 }>();
 
 const ui = useUiStore();
@@ -59,10 +81,50 @@ const todayMinutes = computed(() => Math.floor(ws.todayActiveSeconds / 60));
 const showToolsConfig = ref(false);
 const generalSubpage = ref<"root" | "privacy">("root");
 
+const effectiveDocKind = computed(() => props.activeDocKind ?? ws.activeTab?.kind ?? null);
+
+const isChapterDoc = computed(() => effectiveDocKind.value === "chapter" && Boolean(ws.currentChapter));
+const isOutlineDoc = computed(() => effectiveDocKind.value === "outline");
+const isNoteDoc = computed(() => effectiveDocKind.value === "note");
+const isWritableTextDoc = computed(() => isChapterDoc.value || isOutlineDoc.value || isNoteDoc.value);
+
+const docWordLabel = computed(() => {
+  if (isOutlineDoc.value) return "大纲字数";
+  if (isNoteDoc.value) return "笔记字数";
+  return "本章字数";
+});
+
+const docWordCount = computed(() => {
+  if (isChapterDoc.value) return ws.currentChapterWords;
+  if (isOutlineDoc.value || isNoteDoc.value) return props.activeDocWordCount;
+  return 0;
+});
+
+const appearancesTitle = computed(() => {
+  if (isOutlineDoc.value) return "大纲出场设定";
+  if (isNoteDoc.value) return "笔记出场设定";
+  return "本章出场设定";
+});
+
+const mentionedEntities = computed<Array<{ card: EntityCard; count: number }>>(() => {
+  if (isChapterDoc.value) {
+    return ws.mentionedEntitiesInCurrentChapter;
+  }
+  if (!isOutlineDoc.value && !isNoteDoc.value) return [];
+  const counts = countMentionedEntities(ws.entityMatcher, props.activeDocContent);
+  const items: Array<{ card: EntityCard; count: number }> = [];
+  for (const [id, count] of counts.entries()) {
+    const card = ws.entityById.get(id);
+    if (card) items.push({ card, count });
+  }
+  items.sort((a, b) => b.count - a.count);
+  return items;
+});
+
 watch(
-  () => [ui.bookRightTab, ui.rightSidebarOpen] as const,
-  ([tab, open]) => {
-    if (!open || tab !== "general") {
+  () => [ui.bookRightTab, ui.rightSidebarOpen, isChapterDoc.value] as const,
+  ([tab, open, chapterActive]) => {
+    if (!open || tab !== "general" || !chapterActive) {
       generalSubpage.value = "root";
     }
   },
@@ -78,6 +140,14 @@ interface DesktopQuickToolItem extends QuickToolMeta {
 }
 
 async function handleQuickCopyChapter() {
+  if (!isChapterDoc.value) {
+    if (isOutlineDoc.value || isNoteDoc.value) {
+      emit("copy-doc");
+      return;
+    }
+    ws.showToast("请先打开章节、大纲或笔记再复制");
+    return;
+  }
   if (!ws.currentBook || !ws.currentChapterId) {
     ws.showToast("请先打开一个章节再复制");
     return;
@@ -114,15 +184,20 @@ const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | 
     id: "copy",
     label: "一键复制",
     icon: Copy,
-    title: "一键复制当前章节正文",
+    title: isOutlineDoc.value
+      ? "一键复制当前大纲内容"
+      : isNoteDoc.value
+        ? "一键复制当前笔记内容"
+        : "一键复制当前章节正文",
+    disabled: !(isChapterDoc.value || props.canCopyDoc),
     onClick: () => void handleQuickCopyChapter(),
   },
   snapshots: {
     id: "snapshots",
     label: "历史快照",
     icon: History,
-    title: "查看当前章节历史快照与差异对比",
-    disabled: !ws.currentChapter,
+    title: "查看当前文档历史快照与差异对比",
+    disabled: !(isChapterDoc.value || props.canOpenSnapshots),
     onClick: () => emit("open-snapshots"),
   },
   pure: {
@@ -131,8 +206,9 @@ const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | 
     displayLabel: ui.pureMode ? "纯净已开" : "纯净模式",
     icon: Eye,
     displayIcon: ui.pureMode ? EyeOff : Eye,
-    active: ui.pureMode,
-    title: "纯净模式：一键隐藏或恢复正文设定词高亮",
+    active: ui.pureMode && (isChapterDoc.value || isOutlineDoc.value),
+    disabled: !(isChapterDoc.value || isOutlineDoc.value),
+    title: "纯净模式：一键隐藏或恢复设定词高亮（适用于章节与大纲）",
     onClick: () => {
       ui.pureMode = !ui.pureMode;
     },
@@ -143,8 +219,9 @@ const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | 
     displayLabel: ui.isPrivacyActive ? "隐私已开" : "隐私模式",
     icon: Shield,
     displayIcon: ui.isPrivacyActive ? ShieldCheck : Shield,
-    active: ui.isPrivacyActive,
-    title: "隐私模式：配置淡色隐身、景深模糊与焦点范围",
+    active: ui.isPrivacyActive && isChapterDoc.value,
+    disabled: !isChapterDoc.value,
+    title: "隐私模式：配置淡色隐身、景深模糊与焦点范围（仅正文页生效）",
     onClick: () => {
       generalSubpage.value = "privacy";
     },
@@ -154,8 +231,9 @@ const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | 
     label: "章纲",
     icon: PanelTopOpen,
     displayIcon: ui.plotCardHidden ? PanelTopClose : PanelTopOpen,
-    active: !ui.plotCardHidden,
-    title: "章纲：显示或隐藏正文顶部的「章纲」栏",
+    active: !ui.plotCardHidden && isChapterDoc.value,
+    disabled: !isChapterDoc.value,
+    title: "章纲：显示或隐藏正文顶部的「章纲」栏（仅正文页生效）",
     onClick: () => {
       ui.plotCardHidden = !ui.plotCardHidden;
     },
@@ -185,9 +263,9 @@ const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | 
     id: "format",
     label: "一键排版",
     icon: AlignLeft,
-    title: "按当前缩进与段间空行设置规范排版当前章节（支持 Ctrl+Z 撤销）",
-    disabled: !ws.currentChapter,
-    onClick: () => emit("format-chapter"),
+    title: "按当前缩进与段间空行设置规范排版当前文档（支持 Ctrl+Z 撤销）",
+    disabled: !(isChapterDoc.value || props.canFormatDoc),
+    onClick: () => emit("format-doc"),
   },
   theme: undefined,
   trash: undefined,
@@ -250,10 +328,10 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
               </div>
               <div class="mini-stat">
                 <div class="ms-val">
-                  {{ ws.currentChapterWords.toLocaleString() }}
+                  {{ docWordCount.toLocaleString() }}
                   <span>字</span>
                 </div>
-                <div class="ms-lbl">本章字数</div>
+                <div class="ms-lbl">{{ docWordLabel }}</div>
               </div>
               <div class="mini-stat">
                 <div class="ms-val">
@@ -304,22 +382,22 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
         </Transition>
       </div>
 
-      <!-- Tab 2: Appearances (Current chapter mentioned settings) -->
+      <!-- Tab 2: Appearances (Current document mentioned settings) -->
       <div v-else-if="ui.bookRightTab === 'appearances'" class="panel-scroll">
         <div class="block-head">
-          <span>本章出场设定</span>
-          <span class="badge-num">{{ ws.mentionedEntitiesInCurrentChapter.length }}</span>
+          <span>{{ appearancesTitle }}</span>
+          <span class="badge-num">{{ mentionedEntities.length }}</span>
         </div>
 
-        <div v-if="!ws.currentChapter" class="muted-note">
-          当前未打开章节正文。
+        <div v-if="!isWritableTextDoc" class="muted-note">
+          当前未打开章节、大纲或笔记文档。
         </div>
-        <div v-else-if="ws.mentionedEntitiesInCurrentChapter.length === 0" class="muted-note">
-          本章正文中暂未命中已开启高亮的设定词。可在左侧「设定」中添加角色与别名。
+        <div v-else-if="mentionedEntities.length === 0" class="muted-note">
+          当前文档中暂未命中已开启高亮的设定词。可在左侧「设定」中添加角色与别名。
         </div>
         <div v-else class="mention-list">
           <button
-            v-for="item in ws.mentionedEntitiesInCurrentChapter"
+            v-for="item in mentionedEntities"
             :key="item.card.id"
             class="mention-card"
             @click="ws.openEntityTab(item.card.id)"

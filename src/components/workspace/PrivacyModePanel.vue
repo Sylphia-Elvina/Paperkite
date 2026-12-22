@@ -94,19 +94,34 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
         </div>
 
         <Transition name="pk-collapse">
-          <label v-if="ui.privacy.fadeEnabled" class="pp-slider-group">
-            <div class="pp-slider-head">
-              <span>隐身强度</span>
-              <strong>{{ ui.privacy.fadeIntensity }}%</strong>
-            </div>
-            <input
-              v-model.number="ui.privacy.fadeIntensity"
-              type="range"
-              min="1"
-              max="100"
-              step="1"
-            />
-          </label>
+          <div v-if="ui.privacy.fadeEnabled" class="pp-slider-stack">
+            <label class="pp-slider-group">
+              <div class="pp-slider-head">
+                <span>聚焦区变淡强度</span>
+                <strong>{{ ui.privacy.focusFadeIntensity }}%</strong>
+              </div>
+              <input
+                v-model.number="ui.privacy.focusFadeIntensity"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+              />
+            </label>
+            <label class="pp-slider-group">
+              <div class="pp-slider-head">
+                <span>非聚焦区变淡强度</span>
+                <strong>{{ ui.privacy.dimFadeIntensity }}%</strong>
+              </div>
+              <input
+                v-model.number="ui.privacy.dimFadeIntensity"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+              />
+            </label>
+          </div>
         </Transition>
       </div>
 
@@ -346,6 +361,12 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
 
 .pp-switch.on .pp-switch-thumb {
   transform: translateX(16px);
+}
+
+.pp-slider-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .pp-slider-group {

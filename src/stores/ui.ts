@@ -53,10 +53,16 @@ export interface BookSidebarViewState {
 }
 
 export type MobileLeftDetail =
+  | { kind: "chapter"; chapterId: string }
   | { kind: "entity"; id: string }
   | { kind: "entity-appearances"; id: string; name: string }
   | { kind: "outline"; scope: OutlineScope; scopeKey: string; title: string }
   | { kind: "note"; id: string };
+
+export type MobileBookPageFrame =
+  | { page: "chapter"; chapterId: string }
+  | { page: "detail"; detail: MobileLeftDetail }
+  | { page: "search" };
 
 export interface MobileEntityPreview {
   entityId: string;
@@ -100,7 +106,8 @@ export interface TypographySettings {
 export interface PrivacyModeSettings {
   enabled: boolean;
   fadeEnabled: boolean;
-  fadeIntensity: number;
+  focusFadeIntensity: number;
+  dimFadeIntensity: number;
   blurEnabled: boolean;
   blurIntensity: number;
   focusScope: PrivacyFocusScope;
@@ -109,11 +116,49 @@ export interface PrivacyModeSettings {
 export const DEFAULT_PRIVACY_SETTINGS: PrivacyModeSettings = {
   enabled: false,
   fadeEnabled: true,
-  fadeIntensity: 75,
+  focusFadeIntensity: 35,
+  dimFadeIntensity: 82,
   blurEnabled: false,
   blurIntensity: 55,
   focusScope: "visual-line",
 };
+
+export function clampPrivacyFadeIntensity(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+export function calcPrivacyFadeMix(intensity: number): number {
+  const clamped = clampPrivacyFadeIntensity(intensity, 0);
+  return Math.round((100 - clamped * 0.99) * 10) / 10;
+}
+
+export function migrateLegacyPrivacyFade(legacyFadeIntensity: unknown): {
+  focusFadeIntensity: number;
+  dimFadeIntensity: number;
+} {
+  const num = Number(legacyFadeIntensity);
+  if (!Number.isFinite(num)) {
+    return {
+      focusFadeIntensity: DEFAULT_PRIVACY_SETTINGS.focusFadeIntensity,
+      dimFadeIntensity: DEFAULT_PRIVACY_SETTINGS.dimFadeIntensity,
+    };
+  }
+  const fadeT = Math.max(1, Math.min(100, Math.round(num))) / 100;
+  const legacyDimMix = 34 - fadeT * 29;
+  const legacyFocusMix = 78 - fadeT * 48;
+  return {
+    focusFadeIntensity: clampPrivacyFadeIntensity(
+      (100 - legacyFocusMix) / 0.99,
+      DEFAULT_PRIVACY_SETTINGS.focusFadeIntensity,
+    ),
+    dimFadeIntensity: clampPrivacyFadeIntensity(
+      (100 - legacyDimMix) / 0.99,
+      DEFAULT_PRIVACY_SETTINGS.dimFadeIntensity,
+    ),
+  };
+}
 
 export const DEFAULT_QUICK_TOOL_ORDER: QuickToolId[] = [
   "copy",
@@ -306,7 +351,7 @@ function loadPunctuations(): string[] {
   return [...DEFAULT_MOBILE_PUNCTUATIONS];
 }
 
-function clampPrivacyIntensity(value: unknown, fallback: number): number {
+function clampPrivacyBlurIntensity(value: unknown, fallback: number): number {
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(1, Math.min(100, Math.round(num)));
@@ -323,7 +368,7 @@ function loadPrivacySettings(): PrivacyModeSettings {
   try {
     const raw = localStorage.getItem(STORAGE_PRIVACY_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<PrivacyModeSettings>;
+      const parsed = JSON.parse(raw) as Partial<PrivacyModeSettings> & { fadeIntensity?: unknown };
       const fadeEnabled =
         typeof parsed.fadeEnabled === "boolean"
           ? parsed.fadeEnabled
@@ -336,15 +381,23 @@ function loadPrivacySettings(): PrivacyModeSettings {
       const focusScope = VALID_PRIVACY_SCOPES.has(parsed.focusScope as PrivacyFocusScope)
         ? (parsed.focusScope as PrivacyFocusScope)
         : DEFAULT_PRIVACY_SETTINGS.focusScope;
+      const migrated =
+        parsed.focusFadeIntensity === undefined || parsed.dimFadeIntensity === undefined
+          ? migrateLegacyPrivacyFade(parsed.fadeIntensity)
+          : null;
       return {
         enabled,
         fadeEnabled,
-        fadeIntensity: clampPrivacyIntensity(
-          parsed.fadeIntensity,
-          DEFAULT_PRIVACY_SETTINGS.fadeIntensity,
+        focusFadeIntensity: clampPrivacyFadeIntensity(
+          parsed.focusFadeIntensity,
+          migrated?.focusFadeIntensity ?? DEFAULT_PRIVACY_SETTINGS.focusFadeIntensity,
+        ),
+        dimFadeIntensity: clampPrivacyFadeIntensity(
+          parsed.dimFadeIntensity,
+          migrated?.dimFadeIntensity ?? DEFAULT_PRIVACY_SETTINGS.dimFadeIntensity,
         ),
         blurEnabled,
-        blurIntensity: clampPrivacyIntensity(
+        blurIntensity: clampPrivacyBlurIntensity(
           parsed.blurIntensity,
           DEFAULT_PRIVACY_SETTINGS.blurIntensity,
         ),
@@ -360,12 +413,11 @@ function loadPrivacySettings(): PrivacyModeSettings {
 function applyPrivacyToDom(settings: PrivacyModeSettings) {
   if (typeof document === "undefined") return;
   const root = document.documentElement.style;
-  const fadeT = clampPrivacyIntensity(settings.fadeIntensity, 75) / 100;
-  const blurT = clampPrivacyIntensity(settings.blurIntensity, 55) / 100;
+  const blurT = clampPrivacyBlurIntensity(settings.blurIntensity, 55) / 100;
 
-  const dimMix = Math.round((34 - fadeT * 29) * 10) / 10;
-  const focusMix = Math.round((78 - fadeT * 48) * 10) / 10;
-  const caretMix = Math.max(18, Math.round(focusMix * 0.85));
+  const dimMix = calcPrivacyFadeMix(settings.dimFadeIntensity);
+  const focusMix = calcPrivacyFadeMix(settings.focusFadeIntensity);
+  const caretMix = Math.max(15, Math.round(focusMix * 0.85));
 
   root.setProperty("--privacy-dim-mix", `${dimMix}%`);
   root.setProperty("--privacy-focus-mix", `${focusMix}%`);
@@ -470,13 +522,14 @@ export const useUiStore = defineStore("ui", () => {
     }
   }
 
-  // Mobile navigation & book workspace state
+  // Mobile navigation & book workspace state (page stack backed, hub when stack is empty)
   const navDirection = ref<NavTransitionDirection>("none");
   const mobileBookTab = ref<MobileBookTab>("book");
+  const mobileBookPageStack = ref<MobileBookPageFrame[]>([]);
   const mobileBookPage = ref<MobileBookPage>("hub");
   const mobileBookPageDirection = ref<NavTransitionDirection>("none");
   const mobileBookDetail = ref<MobileLeftDetail | null>(null);
-  const mobileChapterReturnDetail = ref<MobileLeftDetail | null>(null);
+  const mobilePageRevision = ref(0);
 
   // Mobile chapter editor drawer & bottom sheet state
   const mobileLeftDrawerOpen = ref(false);
@@ -847,96 +900,168 @@ export const useUiStore = defineStore("ui", () => {
     hiddenQuickTools.value = [];
   }
 
-  function enterMobileBookHub() {
+  const MAX_MOBILE_PAGE_STACK = 20;
+
+  function syncMobilePageFromStack() {
+    const top = mobileBookPageStack.value[mobileBookPageStack.value.length - 1];
+    if (!top) {
+      mobileBookPage.value = "hub";
+      mobileBookDetail.value = null;
+      return;
+    }
+    mobileBookPage.value = top.page;
+    mobileBookDetail.value = top.page === "detail" ? top.detail : null;
+  }
+
+  function clearMobileOverlays() {
     mobileLeftDrawerOpen.value = false;
     mobileLeftDetail.value = null;
     mobileBottomSheetOpen.value = false;
+    mobileBottomSheetSubpage.value = "root";
     mobileEntityPreview.value = null;
+  }
+
+  function isSameMobileFrame(a: MobileBookPageFrame, b: MobileBookPageFrame): boolean {
+    if (a.page !== b.page) return false;
+    if (a.page === "search") return true;
+    if (a.page === "chapter" && b.page === "chapter") return a.chapterId === b.chapterId;
+    if (a.page === "detail" && b.page === "detail") {
+      if (a.detail.kind !== b.detail.kind) return false;
+      if (a.detail.kind === "outline" && b.detail.kind === "outline") {
+        return a.detail.scopeKey === b.detail.scopeKey;
+      }
+      if (a.detail.kind === "chapter" && b.detail.kind === "chapter") {
+        return a.detail.chapterId === b.detail.chapterId;
+      }
+      if ("id" in a.detail && "id" in b.detail) {
+        return a.detail.id === b.detail.id;
+      }
+    }
+    return false;
+  }
+
+  function pushMobilePage(frame: MobileBookPageFrame) {
+    clearMobileOverlays();
+    const top = mobileBookPageStack.value[mobileBookPageStack.value.length - 1];
+    if (top && isSameMobileFrame(top, frame)) {
+      if (frame.page === "detail") {
+        mobileBookPageStack.value = [
+          ...mobileBookPageStack.value.slice(0, -1),
+          frame,
+        ];
+        syncMobilePageFromStack();
+      }
+      return;
+    }
+    const next = [...mobileBookPageStack.value, frame];
+    mobileBookPageStack.value =
+      next.length > MAX_MOBILE_PAGE_STACK ? next.slice(next.length - MAX_MOBILE_PAGE_STACK) : next;
+    mobileBookPageDirection.value = "forward";
+    mobilePageRevision.value += 1;
+    syncMobilePageFromStack();
+  }
+
+  function replaceTopMobilePage(frame: MobileBookPageFrame) {
+    if (mobileBookPageStack.value.length === 0) {
+      mobileBookPageStack.value = [frame];
+    } else {
+      mobileBookPageStack.value = [...mobileBookPageStack.value.slice(0, -1), frame];
+    }
+    syncMobilePageFromStack();
+  }
+
+  function popMobilePage(): MobileBookPageFrame | null {
+    clearMobileOverlays();
+    if (mobileBookPageStack.value.length === 0) {
+      mobileBookPageDirection.value = "back";
+      syncMobilePageFromStack();
+      return null;
+    }
+    const next = mobileBookPageStack.value.slice(0, -1);
+    mobileBookPageStack.value = next;
+    mobileBookPageDirection.value = "back";
+    mobilePageRevision.value += 1;
+    syncMobilePageFromStack();
+    return next[next.length - 1] ?? null;
+  }
+
+  function enterMobileBookHub() {
+    clearMobileOverlays();
     mobileBookTab.value = "book";
-    mobileBookPage.value = "hub";
+    mobileBookPageStack.value = [];
     mobileBookPageDirection.value = "none";
-    mobileBookDetail.value = null;
-    mobileChapterReturnDetail.value = null;
+    syncMobilePageFromStack();
     navDirection.value = "forward";
     surface.value = "book";
   }
 
   function leaveMobileBookToLobby() {
-    mobileLeftDrawerOpen.value = false;
-    mobileLeftDetail.value = null;
-    mobileBottomSheetOpen.value = false;
-    mobileEntityPreview.value = null;
+    clearMobileOverlays();
+    mobileBookPageStack.value = [];
     mobileBookPageDirection.value = "none";
-    mobileBookDetail.value = null;
-    mobileChapterReturnDetail.value = null;
+    syncMobilePageFromStack();
     navDirection.value = "back";
     surface.value = "lobby";
   }
 
-  function openMobileChapterPage(returnToDetail: MobileLeftDetail | null = null) {
-    mobileLeftDrawerOpen.value = false;
-    mobileLeftDetail.value = null;
-    mobileBottomSheetOpen.value = false;
-    mobileEntityPreview.value = null;
-    mobileChapterReturnDetail.value = returnToDetail;
+  function openMobileChapterPage(
+    returnToDetail: MobileLeftDetail | null = null,
+    chapterId = "",
+  ) {
+    clearMobileOverlays();
+    if (returnToDetail) {
+      const top = mobileBookPageStack.value[mobileBookPageStack.value.length - 1];
+      const returnFrame: MobileBookPageFrame = { page: "detail", detail: returnToDetail };
+      if (!top || !isSameMobileFrame(top, returnFrame)) {
+        mobileBookPageStack.value = [...mobileBookPageStack.value, returnFrame];
+      }
+      pushMobilePage({ page: "chapter", chapterId });
+      return;
+    }
+    mobileBookPageStack.value = [{ page: "chapter", chapterId }];
     mobileBookPageDirection.value = "forward";
-    mobileBookPage.value = "chapter";
+    mobilePageRevision.value += 1;
+    syncMobilePageFromStack();
   }
 
-  function openMobileDetailPage(detail: MobileLeftDetail) {
-    mobileLeftDrawerOpen.value = false;
-    mobileLeftDetail.value = null;
-    mobileBottomSheetOpen.value = false;
-    mobileEntityPreview.value = null;
-    mobileBookDetail.value = detail;
+  function openMobileDetailPage(detail: MobileLeftDetail, push = false) {
+    if (push || detail.kind === "entity-appearances") {
+      pushMobilePage({ page: "detail", detail });
+      return;
+    }
+    clearMobileOverlays();
+    mobileBookPageStack.value = [{ page: "detail", detail }];
     mobileBookPageDirection.value = "forward";
-    mobileBookPage.value = "detail";
+    mobilePageRevision.value += 1;
+    syncMobilePageFromStack();
+  }
+
+  function updateCurrentMobileDetail(detail: MobileLeftDetail) {
+    replaceTopMobilePage({ page: "detail", detail });
   }
 
   function openMobileBookSearchPage() {
-    mobileLeftDrawerOpen.value = false;
-    mobileLeftDetail.value = null;
-    mobileBottomSheetOpen.value = false;
-    mobileEntityPreview.value = null;
+    clearMobileOverlays();
+    mobileBookPageStack.value = [{ page: "search" }];
     mobileBookPageDirection.value = "forward";
-    mobileBookPage.value = "search";
+    mobilePageRevision.value += 1;
+    syncMobilePageFromStack();
   }
 
   function backToMobileBookHub() {
-    mobileLeftDrawerOpen.value = false;
-    mobileLeftDetail.value = null;
-    mobileBottomSheetOpen.value = false;
-    mobileEntityPreview.value = null;
+    clearMobileOverlays();
+    mobileBookPageStack.value = [];
     mobileBookPageDirection.value = "back";
-    mobileBookPage.value = "hub";
-    mobileBookDetail.value = null;
-    mobileChapterReturnDetail.value = null;
+    mobilePageRevision.value += 1;
+    syncMobilePageFromStack();
   }
 
-  function backFromMobileChapter() {
-    const returnDetail = mobileChapterReturnDetail.value;
-    mobileLeftDrawerOpen.value = false;
-    mobileLeftDetail.value = null;
-    mobileBottomSheetOpen.value = false;
-    mobileEntityPreview.value = null;
-    mobileChapterReturnDetail.value = null;
-    mobileBookPageDirection.value = "back";
-    if (returnDetail) {
-      mobileBookDetail.value = returnDetail;
-      mobileBookPage.value = "detail";
-    } else {
-      mobileBookDetail.value = null;
-      mobileBookPage.value = "hub";
-    }
+  function backFromMobileChapter(): MobileBookPageFrame | null {
+    return popMobilePage();
   }
 
-  function backFromMobileDetail() {
-    if (mobileBookDetail.value?.kind === "entity-appearances") {
-      mobileBookPageDirection.value = "back";
-      mobileBookDetail.value = { kind: "entity", id: mobileBookDetail.value.id };
-      return;
-    }
-    backToMobileBookHub();
+  function backFromMobileDetail(): MobileBookPageFrame | null {
+    return popMobilePage();
   }
 
   function openMobileLeftDrawer(tool?: BookLeftTool) {
@@ -956,7 +1081,9 @@ export const useUiStore = defineStore("ui", () => {
   function openMobileLeftDetail(detail: MobileLeftDetail) {
     mobileBottomSheetOpen.value = false;
     mobileEntityPreview.value = null;
-    if (detail.kind === "entity" || detail.kind === "entity-appearances") {
+    if (detail.kind === "chapter") {
+      bookLeftTool.value = "catalog";
+    } else if (detail.kind === "entity" || detail.kind === "entity-appearances") {
       bookLeftTool.value = "entities";
     } else if (detail.kind === "outline") {
       bookLeftTool.value = "outlines";
@@ -1042,9 +1169,11 @@ export const useUiStore = defineStore("ui", () => {
     hiddenQuickTools,
     navDirection,
     mobileBookTab,
+    mobileBookPageStack,
     mobileBookPage,
     mobileBookPageDirection,
     mobileBookDetail,
+    mobilePageRevision,
     mobileLeftDrawerOpen,
     mobileLeftDetail,
     mobileBottomSheetOpen,
@@ -1070,8 +1199,12 @@ export const useUiStore = defineStore("ui", () => {
     resetQuickTools,
     enterMobileBookHub,
     leaveMobileBookToLobby,
+    pushMobilePage,
+    replaceTopMobilePage,
+    popMobilePage,
     openMobileChapterPage,
     openMobileDetailPage,
+    updateCurrentMobileDetail,
     openMobileBookSearchPage,
     backToMobileBookHub,
     backFromMobileChapter,

@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { RotateCcw } from "@lucide/vue";
+import { formatNovelContent } from "@/editor/novelFormatting";
 import { useUiStore, type FontPreset } from "@/stores/ui";
 
 const ui = useUiStore();
@@ -9,6 +11,19 @@ const fontOptions: Array<{ value: FontPreset; label: string }> = [
   { value: "serif", label: "思源宋体" },
   { value: "kai", label: "霞鹜文楷" },
 ];
+
+const SAMPLE_BODY = [
+  "清晨的微风拂过长街，石板路上还留着昨夜细雨的湿痕。远处钟声轻响，整座城镇在淡金色的日光里缓缓苏醒。",
+  "「今天的风势正好，适合出发。」同行者合上手中的记事簿，抬头望向天际舒展的云层，语气平静而笃定。",
+  "行囊早已收拾妥当，未写完的篇章也在纸页间静静等待。随着车轮向前滚动，新的旅程在晨光中正式展开。",
+].join("\n");
+
+const previewLines = computed(() =>
+  formatNovelContent(SAMPLE_BODY, {
+    firstLineIndent: ui.typography.firstLineIndent,
+    paragraphBlankLine: ui.typography.paragraphBlankLine,
+  }).split("\n"),
+);
 </script>
 
 <template>
@@ -86,6 +101,28 @@ const fontOptions: Array<{ value: FontPreset; label: string }> = [
       </label>
     </div>
   </section>
+
+  <section class="card preview-card">
+    <div class="card-head-row">
+      <div class="card-title">正文排版示例</div>
+      <span class="preview-meta">
+        {{ ui.typography.fontSize }}px · 行距 {{ ui.typography.lineHeight.toFixed(2) }} · 版心 {{ ui.typography.maxWidth }}px
+      </span>
+    </div>
+
+    <div class="preview-stage">
+      <article class="preview-canvas" aria-label="正文排版效果预览">
+        <div
+          v-for="(line, idx) in previewLines"
+          :key="idx"
+          class="preview-line"
+          :class="{ empty: line.length === 0 }"
+        >
+          {{ line || "\u00A0" }}
+        </div>
+      </article>
+    </div>
+  </section>
 </template>
 
 <style scoped src="./settingsShared.css"></style>
@@ -151,9 +188,50 @@ const fontOptions: Array<{ value: FontPreset; label: string }> = [
   font-size: 13.5px;
 }
 
+.preview-card {
+  gap: 12px;
+}
+
+.preview-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.preview-stage {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  padding: 20px 18px;
+  overflow-x: auto;
+}
+
+.preview-canvas {
+  width: 100%;
+  max-width: var(--editor-max-width);
+  margin: 0 auto;
+  font-family: var(--editor-font-family);
+  font-size: var(--editor-font-size);
+  line-height: var(--editor-line-height);
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.preview-line {
+  margin-bottom: var(--editor-paragraph-spacing);
+  white-space: pre-wrap;
+}
+
+.preview-line:last-child {
+  margin-bottom: 0;
+}
+
 @media (max-width: 767px) {
   .typo-grid {
     grid-template-columns: 1fr;
+  }
+
+  .preview-stage {
+    padding: 16px 14px;
   }
 }
 </style>

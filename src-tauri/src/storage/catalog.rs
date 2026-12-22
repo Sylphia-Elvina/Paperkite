@@ -4,9 +4,10 @@ use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
-use crate::models::book::{BookMeta, ChapterFormat, ChapterMeta, VolumeMeta};
+use crate::models::book::{BookMeta, ChapterFormat, ChapterMeta, OutlineScope, VolumeMeta};
 use crate::models::stats::{DailyStatsEntry, DailyStatsLog};
 use crate::models::{Extensions, SCHEMA_VERSION};
+use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::{
     atomic_write_bytes, atomic_write_json, count_novel_words, new_prefixed_id, read_json_file,
     WorkspaceStore,
@@ -147,6 +148,18 @@ impl WorkspaceStore {
         book.volumes.retain(|v| v.id != volume_id);
         book.updated_at = Utc::now();
         self.save_book_tree(&book)?;
+        let vol_outline_scope = OutlineScope::Volume {
+            volume_id: volume_id.to_string(),
+        };
+        if let Ok(outline_path) = self.outline_path(book_id, &vol_outline_scope) {
+            if outline_path.exists() {
+                let _ = fs::remove_file(&outline_path);
+            }
+        }
+        let _ = self.remove_target_snapshots(
+            book_id,
+            &SnapshotTarget::outline_from_scope(&vol_outline_scope),
+        );
         let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
         let _ = self.sync_book_summary_words(book_id, total_words);
         Ok(book)

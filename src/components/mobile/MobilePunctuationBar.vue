@@ -22,6 +22,70 @@ const ui = useUiStore();
 const keyboardOffset = ref(0);
 const showCustomize = ref(false);
 const customInput = ref("");
+const punctScrollRef = ref<HTMLElement | null>(null);
+
+interface PunctTapSession {
+  pointerId: number;
+  sym: string;
+  startX: number;
+  startY: number;
+  startScrollLeft: number;
+  moved: boolean;
+}
+
+const PUNCT_DRAG_THRESHOLD_PX = 8;
+const PUNCT_SCROLL_THRESHOLD_PX = 2;
+let activePunctTap: PunctTapSession | null = null;
+
+function onPunctPointerDown(event: PointerEvent, sym: string) {
+  if (event.button !== 0) return;
+  activePunctTap = {
+    pointerId: event.pointerId,
+    sym,
+    startX: event.clientX,
+    startY: event.clientY,
+    startScrollLeft: punctScrollRef.value?.scrollLeft ?? 0,
+    moved: false,
+  };
+}
+
+function onPunctPointerMove(event: PointerEvent) {
+  if (!activePunctTap || event.pointerId !== activePunctTap.pointerId) return;
+  if (activePunctTap.moved) return;
+  const dist = Math.hypot(
+    event.clientX - activePunctTap.startX,
+    event.clientY - activePunctTap.startY,
+  );
+  const scrollDelta = Math.abs(
+    (punctScrollRef.value?.scrollLeft ?? activePunctTap.startScrollLeft) -
+      activePunctTap.startScrollLeft,
+  );
+  if (dist >= PUNCT_DRAG_THRESHOLD_PX || scrollDelta >= PUNCT_SCROLL_THRESHOLD_PX) {
+    activePunctTap.moved = true;
+  }
+}
+
+function onPunctPointerUp(event: PointerEvent) {
+  if (!activePunctTap || event.pointerId !== activePunctTap.pointerId) return;
+  const session = activePunctTap;
+  activePunctTap = null;
+  const dist = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
+  const scrollDelta = Math.abs(
+    (punctScrollRef.value?.scrollLeft ?? session.startScrollLeft) - session.startScrollLeft,
+  );
+  if (
+    session.moved ||
+    dist >= PUNCT_DRAG_THRESHOLD_PX ||
+    scrollDelta >= PUNCT_SCROLL_THRESHOLD_PX
+  ) {
+    return;
+  }
+  handleInsert(session.sym);
+}
+
+function cancelPunctTap() {
+  activePunctTap = null;
+}
 
 interface ChipDragSession {
   index: number;
@@ -195,6 +259,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   cleanupChipDrag();
+  cancelPunctTap();
   window.visualViewport?.removeEventListener("resize", updateViewportInset);
   window.visualViewport?.removeEventListener("scroll", updateViewportInset);
 });
@@ -251,13 +316,22 @@ function removePunctuation(idx: number) {
     </Transition>
 
     <div class="punct-bar" :class="{ 'keyboard-open': keyboardOffset > 0 }">
-      <div class="punct-scroll" role="toolbar" aria-label="快捷标点栏">
+      <div
+        ref="punctScrollRef"
+        class="punct-scroll"
+        role="toolbar"
+        aria-label="快捷标点栏"
+        @scroll="cancelPunctTap"
+      >
         <button
           v-for="(sym, idx) in ui.mobilePunctuations"
           :key="`${sym}-${idx}`"
           type="button"
           class="punct-btn"
-          @pointerdown.prevent="handleInsert(sym)"
+          @pointerdown.prevent="onPunctPointerDown($event, sym)"
+          @pointermove="onPunctPointerMove"
+          @pointerup="onPunctPointerUp"
+          @pointercancel="cancelPunctTap"
         >
           {{ sym }}
         </button>

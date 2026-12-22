@@ -293,8 +293,7 @@ async function openMatch(m: SearchMatch) {
 
     if (m.scope === "chapters") {
       if (inDrawer) {
-        await ws.selectChapter(m.targetId);
-        ui.closeMobileLeftDrawer();
+        ui.openMobileLeftDetail({ kind: "chapter", chapterId: m.targetId });
       } else {
         await ws.openMobileChapter(m.targetId);
       }

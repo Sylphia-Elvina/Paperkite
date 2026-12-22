@@ -1,7 +1,12 @@
 import { createPinia, setActivePinia } from "pinia";
 import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_PRIVACY_SETTINGS, useUiStore } from "./ui";
+import {
+  calcPrivacyFadeMix,
+  DEFAULT_PRIVACY_SETTINGS,
+  migrateLegacyPrivacyFade,
+  useUiStore,
+} from "./ui";
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -91,7 +96,8 @@ describe("ui store privacy & persistence", () => {
     ui.focusMode = true;
     ui.setPrivacyEnabled(true);
     ui.setPrivacyBlurEnabled(true);
-    ui.privacy.fadeIntensity = 88;
+    ui.privacy.focusFadeIntensity = 20;
+    ui.privacy.dimFadeIntensity = 100;
     ui.privacy.blurIntensity = 70;
     ui.privacy.focusScope = "sentence";
     await nextTick();
@@ -105,7 +111,8 @@ describe("ui store privacy & persistence", () => {
     expect(reloaded.privacy).toEqual({
       enabled: true,
       fadeEnabled: true,
-      fadeIntensity: 88,
+      focusFadeIntensity: 20,
+      dimFadeIntensity: 100,
       blurEnabled: true,
       blurIntensity: 70,
       focusScope: "sentence",
@@ -135,7 +142,8 @@ describe("ui store privacy & persistence", () => {
     const ui = useUiStore();
     ui.setPrivacyEnabled(true);
     ui.setPrivacyBlurEnabled(true);
-    ui.privacy.fadeIntensity = 42;
+    ui.privacy.focusFadeIntensity = 42;
+    ui.privacy.dimFadeIntensity = 95;
     ui.privacy.focusScope = "paragraph";
 
     ui.resetPrivacySettings();
@@ -143,6 +151,72 @@ describe("ui store privacy & persistence", () => {
       ...DEFAULT_PRIVACY_SETTINGS,
       enabled: true,
     });
+  });
+
+  it("maps focus/dim fade intensities on the same 0..100 scale and migrates legacy fadeIntensity", async () => {
+    expect(calcPrivacyFadeMix(0)).toBe(100);
+    expect(calcPrivacyFadeMix(100)).toBe(1);
+    expect(calcPrivacyFadeMix(50)).toBe(50.5);
+
+    const migrated = migrateLegacyPrivacyFade(75);
+    expect(migrated.focusFadeIntensity).toBeGreaterThan(0);
+    expect(migrated.dimFadeIntensity).toBeGreaterThan(migrated.focusFadeIntensity);
+
+    storage.setItem(
+      "paperkite.ui.privacyMode",
+      JSON.stringify({
+        enabled: true,
+        fadeEnabled: true,
+        fadeIntensity: 75,
+        blurEnabled: false,
+        blurIntensity: 55,
+        focusScope: "visual-line",
+      }),
+    );
+    setActivePinia(createPinia());
+    const ui = useUiStore();
+    expect(ui.privacy.focusFadeIntensity).toBe(migrated.focusFadeIntensity);
+    expect(ui.privacy.dimFadeIntensity).toBe(migrated.dimFadeIntensity);
+
+    ui.privacy.focusFadeIntensity = 0;
+    ui.privacy.dimFadeIntensity = 100;
+    await nextTick();
+    expect(fakeDom.cssVars.get("--privacy-focus-mix")).toBe("100%");
+    expect(fakeDom.cssVars.get("--privacy-dim-mix")).toBe("1%");
+  });
+
+  it("supports pushing and popping mobile book workspace pages in stack order", () => {
+    const ui = useUiStore();
+    ui.enterMobileBookHub();
+    expect(ui.mobileBookPage).toBe("hub");
+
+    ui.openMobileChapterPage(null, "ch_1");
+    expect(ui.mobileBookPage).toBe("chapter");
+    expect(ui.mobileBookPageStack).toHaveLength(1);
+
+    ui.pushMobilePage({
+      page: "detail",
+      detail: { kind: "note", id: "note_1" },
+    });
+    expect(ui.mobileBookPage).toBe("detail");
+    expect(ui.mobileBookDetail).toEqual({ kind: "note", id: "note_1" });
+    expect(ui.mobileBookPageStack).toHaveLength(2);
+
+    ui.pushMobilePage({ page: "chapter", chapterId: "ch_2" });
+    expect(ui.mobileBookPage).toBe("chapter");
+    expect(ui.mobileBookPageStack).toHaveLength(3);
+
+    const prev1 = ui.popMobilePage();
+    expect(prev1).toEqual({ page: "detail", detail: { kind: "note", id: "note_1" } });
+    expect(ui.mobileBookPage).toBe("detail");
+
+    const prev2 = ui.popMobilePage();
+    expect(prev2).toEqual({ page: "chapter", chapterId: "ch_1" });
+    expect(ui.mobileBookPage).toBe("chapter");
+
+    const prev3 = ui.popMobilePage();
+    expect(prev3).toBeNull();
+    expect(ui.mobileBookPage).toBe("hub");
   });
 
   it("syncs privacy CSS variables to documentElement and appends privacy to legacy tool order", async () => {

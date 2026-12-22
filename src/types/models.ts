@@ -200,10 +200,14 @@ export interface SaveNoteInput {
   extensions?: Record<string, unknown>;
 }
 
+export type SnapshotTargetKind = "chapter" | "outline" | "note";
+
 export interface SnapshotMeta {
   id: string;
   bookId: string;
   chapterId: string;
+  targetKind?: SnapshotTargetKind;
+  targetId?: string;
   createdAt: string;
   wordCount: number;
   reason: string;
@@ -213,6 +217,15 @@ export interface SnapshotMeta {
 export interface SnapshotRecord extends SnapshotMeta {
   schemaVersion: number;
   content: string;
+}
+
+export interface SnapshotModalRequest {
+  targetKind: SnapshotTargetKind;
+  bookId: string;
+  targetId: string;
+  title: string;
+  currentContent: string;
+  onRestored?: (restoredContent: string) => void | Promise<void>;
 }
 
 export interface TrashItem {

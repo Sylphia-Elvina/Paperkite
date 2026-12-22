@@ -180,7 +180,8 @@ defineExpose({
   flex-direction: column;
 }
 
-.novel-editor-host.variant-outline {
+.novel-editor-host.variant-outline,
+.novel-editor-host.variant-note {
   flex: 1;
   min-height: 0;
   display: flex;

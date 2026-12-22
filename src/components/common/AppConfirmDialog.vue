@@ -1,8 +1,27 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from "vue";
 import { X } from "@lucide/vue";
 import { useDialogStore } from "@/stores/dialog";
 
 const dialog = useDialogStore();
+const inputRef = ref<HTMLInputElement | null>(null);
+
+watch(
+  () => dialog.active?.prompt,
+  async (promptCfg) => {
+    if (!promptCfg) return;
+    await nextTick();
+    inputRef.value?.focus();
+    inputRef.value?.select();
+  },
+);
+
+function submitPrompt() {
+  const confirmId = dialog.active?.prompt?.confirmId;
+  if (confirmId) {
+    dialog.resolveCurrent(confirmId);
+  }
+}
 </script>
 
 <template>
@@ -24,7 +43,17 @@ const dialog = useDialogStore();
           </div>
 
           <div class="pk-confirm-body">
-            <p class="pk-confirm-msg">{{ dialog.active.message }}</p>
+            <p v-if="dialog.active.message" class="pk-confirm-msg">{{ dialog.active.message }}</p>
+            <input
+              v-if="dialog.active.prompt"
+              ref="inputRef"
+              v-model="dialog.promptInput"
+              class="pk-confirm-input"
+              type="text"
+              :placeholder="dialog.active.prompt.placeholder"
+              :maxlength="dialog.active.prompt.maxLength"
+              @keyup.enter="submitPrompt"
+            />
           </div>
 
           <div
@@ -103,6 +132,24 @@ const dialog = useDialogStore();
 
 .pk-confirm-body {
   padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pk-confirm-input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13.5px;
+}
+
+.pk-confirm-input:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .pk-confirm-msg {

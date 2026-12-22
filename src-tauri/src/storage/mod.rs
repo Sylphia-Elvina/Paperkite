@@ -16,6 +16,7 @@ use ulid::Ulid;
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::OutlineScope;
 use crate::models::SCHEMA_VERSION;
+use crate::storage::snapshot::{SnapshotTarget, SnapshotTargetKind};
 
 /// Root manager for all local-first Paperkite files.
 #[derive(Debug, Clone)]
@@ -150,15 +151,28 @@ impl WorkspaceStore {
         self.root.join(".paperkite").join("trash-config.json")
     }
 
-    pub fn snapshots_dir(&self, book_id: &str, chapter_id: &str) -> PaperkiteResult<PathBuf> {
+    pub fn book_snapshots_dir(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
         validate_id(book_id)?;
-        validate_id(chapter_id)?;
-        Ok(self
-            .root
-            .join(".paperkite")
-            .join("snapshots")
-            .join(book_id)
-            .join(chapter_id))
+        Ok(self.root.join(".paperkite").join("snapshots").join(book_id))
+    }
+
+    pub fn target_snapshots_dir(
+        &self,
+        book_id: &str,
+        target: &SnapshotTarget,
+    ) -> PaperkiteResult<PathBuf> {
+        validate_snapshot_target_id(&target.id)?;
+        let base = self.book_snapshots_dir(book_id)?;
+        let dir = match target.kind {
+            SnapshotTargetKind::Chapter => base.join(&target.id),
+            SnapshotTargetKind::Outline => base.join("outlines").join(&target.id),
+            SnapshotTargetKind::Note => base.join("notes").join(&target.id),
+        };
+        Ok(dir)
+    }
+
+    pub fn snapshots_dir(&self, book_id: &str, chapter_id: &str) -> PaperkiteResult<PathBuf> {
+        self.target_snapshots_dir(book_id, &SnapshotTarget::chapter(chapter_id))
     }
 }
 
@@ -170,6 +184,20 @@ pub fn validate_id(id: &str) -> PaperkiteResult<()> {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
         return Err(PaperkiteError::InvalidInput(format!("Invalid identifier: {id}")));
+    }
+    Ok(())
+}
+
+pub fn validate_snapshot_target_id(id: &str) -> PaperkiteResult<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(PaperkiteError::InvalidInput(format!(
+            "Invalid snapshot target identifier: {id}"
+        )));
     }
     Ok(())
 }
@@ -374,5 +402,13 @@ mod tests {
         assert!(validate_id("bk/01").is_err());
         assert!(validate_id("").is_err());
         assert!(validate_id("bk_01abc-XYZ").is_ok());
+
+        assert!(validate_snapshot_target_id("../secret").is_err());
+        assert!(validate_snapshot_target_id("book_1/../../x").is_err());
+        assert!(validate_snapshot_target_id("book.01").is_err());
+        assert!(validate_snapshot_target_id("").is_err());
+        assert!(validate_snapshot_target_id("book_bo_01abc-XYZ").is_ok());
+        assert!(validate_snapshot_target_id("vol_vol_01abc").is_ok());
+        assert!(validate_snapshot_target_id("chap_ch_01abc").is_ok());
     }
 }

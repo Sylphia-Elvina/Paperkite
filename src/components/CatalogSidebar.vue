@@ -211,8 +211,12 @@ async function handleCreateModalSubmit(payload: CreateModalPayload) {
       }
     }
     const ch = await ws.createChapter(payload.volumeId, payload.title);
-    if (ui.isMobileViewport && !ui.mobileLeftDrawerOpen && ch) {
-      ui.openMobileChapterPage();
+    if (ui.isMobileViewport && ch) {
+      if (ui.mobileLeftDrawerOpen) {
+        ui.openMobileLeftDetail({ kind: "chapter", chapterId: ch.id });
+      } else {
+        await ws.openMobileChapter(ch.id);
+      }
     }
     emit("chapterSelected");
   }
@@ -258,12 +262,11 @@ async function handleSelectChapter(ch: ChapterMeta) {
   closeContextMenu();
   if (ui.isMobileViewport) {
     if (ui.mobileLeftDrawerOpen) {
-      await ws.selectChapter(ch.id);
-      emit("chapterSelected");
-    } else {
-      await ws.openMobileChapter(ch.id);
-      emit("chapterSelected");
+      ui.openMobileLeftDetail({ kind: "chapter", chapterId: ch.id });
+      return;
     }
+    await ws.openMobileChapter(ch.id);
+    emit("chapterSelected");
     return;
   }
   await ws.openChapterTab(ch.id);

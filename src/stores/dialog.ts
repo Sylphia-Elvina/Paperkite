@@ -12,6 +12,11 @@ export interface ActiveDialogState {
   message: string;
   actions: DialogAction[];
   cancelId: string;
+  prompt?: {
+    placeholder: string;
+    confirmId: string;
+    maxLength?: number;
+  };
 }
 
 export interface ConfirmOptions {
@@ -20,6 +25,16 @@ export interface ConfirmOptions {
   confirmText?: string;
   cancelText?: string;
   danger?: boolean;
+}
+
+export interface PromptOptions {
+  title?: string;
+  message?: string;
+  defaultValue?: string;
+  placeholder?: string;
+  confirmText?: string;
+  cancelText?: string;
+  maxLength?: number;
 }
 
 export interface ChooseOptions {
@@ -31,6 +46,7 @@ export interface ChooseOptions {
 
 export const useDialogStore = defineStore("dialog", () => {
   const active = ref<ActiveDialogState | null>(null);
+  const promptInput = ref("");
   let resolver: ((actionId: string) => void) | null = null;
 
   function resolveCurrent(actionId: string) {
@@ -45,6 +61,7 @@ export const useDialogStore = defineStore("dialog", () => {
       resolver(active.value.cancelId);
     }
     const cancelId = options.cancelId ?? "cancel";
+    promptInput.value = "";
     active.value = {
       title: options.title ?? "确认操作",
       message: options.message,
@@ -73,6 +90,34 @@ export const useDialogStore = defineStore("dialog", () => {
     return choice === "confirm";
   }
 
+  async function prompt(options: PromptOptions): Promise<string | null> {
+    if (resolver && active.value) {
+      resolver(active.value.cancelId);
+    }
+    promptInput.value = options.defaultValue ?? "";
+    const cancelId = "cancel";
+    const confirmId = "confirm";
+    active.value = {
+      title: options.title ?? "输入内容",
+      message: options.message ?? "",
+      cancelId,
+      prompt: {
+        placeholder: options.placeholder ?? "",
+        confirmId,
+        maxLength: options.maxLength,
+      },
+      actions: [
+        { id: cancelId, label: options.cancelText ?? "取消", variant: "ghost" },
+        { id: confirmId, label: options.confirmText ?? "确定", variant: "primary" },
+      ],
+    };
+    const choice = await new Promise<string>((resolve) => {
+      resolver = resolve;
+    });
+    if (choice !== confirmId) return null;
+    return promptInput.value;
+  }
+
   function cancel() {
     if (active.value) {
       resolveCurrent(active.value.cancelId);
@@ -81,8 +126,10 @@ export const useDialogStore = defineStore("dialog", () => {
 
   return {
     active,
+    promptInput,
     choose,
     confirm,
+    prompt,
     resolveCurrent,
     cancel,
   };

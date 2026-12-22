@@ -23,7 +23,12 @@ import { useDialogStore } from "@/stores/dialog";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { BookMeta, EntityCard, WorkspaceSearchMatch } from "@/types/models";
+import type {
+  BookMeta,
+  EntityCard,
+  SnapshotModalRequest,
+  WorkspaceSearchMatch,
+} from "@/types/models";
 import { buildEditableContextMenu } from "@/utils/editorContextMenu";
 import BookWorkspaceView from "@/views/BookWorkspaceView.vue";
 import LobbyView from "@/views/LobbyView.vue";
@@ -46,7 +51,8 @@ const surfaceTransitionName = computed(() => {
 
 // Modals
 const showGlobalSearch = ref(false);
-const showSnapshotModal = ref(false);
+const snapshotModalRequest = ref<SnapshotModalRequest | null>(null);
+const snapshotModalRef = ref<InstanceType<typeof SnapshotModal> | null>(null);
 const showTrashModal = ref(false);
 const showTransferModal = ref(false);
 const transferTargetBook = ref<BookMeta | null>(null);
@@ -202,6 +208,34 @@ async function handleGlobalSearchNavigate(match: WorkspaceSearchMatch) {
   }
 }
 
+async function openSnapshotModal(request?: SnapshotModalRequest) {
+  if (request) {
+    snapshotModalRequest.value = request;
+    return;
+  }
+  if (!ws.currentBook || !ws.currentChapterId || !ws.currentChapter) {
+    ws.showToast("请先打开章节、大纲或笔记后再查看历史快照");
+    return;
+  }
+  await ws.flushPendingSaves();
+  snapshotModalRequest.value = {
+    targetKind: "chapter",
+    bookId: ws.currentBook.id,
+    targetId: ws.currentChapterId,
+    title: ws.currentChapter.title,
+    currentContent: ws.chapterContent,
+    onRestored: async (content) => {
+      ws.chapterContent = content;
+      await ws.refreshCurrentBookTree();
+      ws.notifyMutation();
+    },
+  };
+}
+
+function closeSnapshotModal() {
+  snapshotModalRequest.value = null;
+}
+
 const hasActiveBackLayer = computed(
   () =>
     Boolean(dialog.active) ||
@@ -209,7 +243,7 @@ const hasActiveBackLayer = computed(
     showConflictModal.value ||
     showSyncModal.value ||
     showGlobalSearch.value ||
-    showSnapshotModal.value ||
+    Boolean(snapshotModalRequest.value) ||
     showTrashModal.value ||
     showTransferModal.value ||
     Boolean(ui.mobileEntityPreview) ||
@@ -241,8 +275,11 @@ function handleAppBackNavigation(): boolean {
     showGlobalSearch.value = false;
     return true;
   }
-  if (showSnapshotModal.value) {
-    showSnapshotModal.value = false;
+  if (snapshotModalRequest.value) {
+    if (snapshotModalRef.value?.handleBackPress()) {
+      return true;
+    }
+    closeSnapshotModal();
     return true;
   }
   if (showTrashModal.value) {
@@ -321,7 +358,7 @@ async function handleGlobalKeydown(event: KeyboardEvent) {
     else if (showConflictModal.value) showConflictModal.value = false;
     else if (showSyncModal.value) showSyncModal.value = false;
     else if (showGlobalSearch.value) showGlobalSearch.value = false;
-    else if (showSnapshotModal.value) showSnapshotModal.value = false;
+    else if (snapshotModalRequest.value) closeSnapshotModal();
     else if (showTrashModal.value) showTrashModal.value = false;
     else if (showTransferModal.value) closeTransferModal();
     else if (ui.focusMode) ui.toggleFocusMode();
@@ -434,7 +471,7 @@ onBeforeUnmount(() => {
           v-else
           ref="bookWorkspaceRef"
           key="book"
-          @open-snapshots="showSnapshotModal = true"
+          @open-snapshots="(req) => void openSnapshotModal(req)"
           @open-transfer="openWorkspaceTransferModal"
           @open-trash="showTrashModal = true"
           @open-conflict="openConflictMerger"
@@ -478,7 +515,12 @@ onBeforeUnmount(() => {
       />
     </Transition>
     <Transition name="pk-modal">
-      <SnapshotModal v-if="showSnapshotModal" @close="showSnapshotModal = false" />
+      <SnapshotModal
+        v-if="snapshotModalRequest"
+        ref="snapshotModalRef"
+        :request="snapshotModalRequest"
+        @close="closeSnapshotModal"
+      />
     </Transition>
     <Transition name="pk-modal">
       <TrashModal v-if="showTrashModal" @close="showTrashModal = false" />

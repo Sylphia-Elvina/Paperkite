@@ -6,6 +6,7 @@ use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::note::{NoteItem, NoteScope};
 use crate::models::{Extensions, SCHEMA_VERSION};
 use crate::storage::catalog::normalize_line_endings;
+use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::{atomic_write_json, new_prefixed_id, read_json_file, WorkspaceStore};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +127,17 @@ impl WorkspaceStore {
         };
 
         atomic_write_json(&path, &note)?;
+        if note.scope == NoteScope::Book {
+            if let Some(ref bid) = note.book_id {
+                let _ = self.maybe_create_snapshot_for_target(
+                    bid,
+                    &SnapshotTarget::note(&note.id),
+                    &note.content,
+                    false,
+                    "auto",
+                );
+            }
+        }
         Ok(note)
     }
 

@@ -5,40 +5,36 @@ import {
   BookOpen,
   ChevronDown,
   ChevronUp,
-  FileText,
+  FolderOpen,
+  History,
   MoreHorizontal,
-  NotebookPen,
+  Pencil,
   Pin,
   PinOff,
   Redo2,
   RefreshCw,
-  ScrollText,
-  Search,
+  Trash2,
   Undo2,
-  Users,
 } from "@lucide/vue";
-import CatalogSidebar from "@/components/CatalogSidebar.vue";
+import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
 import NovelEditor from "@/components/NovelEditor.vue";
 import MobileBottomSheet from "@/components/mobile/MobileBottomSheet.vue";
 import MobileEntityPreviewSheet from "@/components/mobile/MobileEntityPreviewSheet.vue";
+import MobileLeftDrawer from "@/components/mobile/MobileLeftDrawer.vue";
 import MobilePunctuationBar from "@/components/mobile/MobilePunctuationBar.vue";
-import BookSearchSidebar from "@/components/workspace/BookSearchSidebar.vue";
-import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
-import EntityListSidebar from "@/components/workspace/EntityListSidebar.vue";
-import EntityTabEditor from "@/components/workspace/EntityTabEditor.vue";
-import NoteListSidebar from "@/components/workspace/NoteListSidebar.vue";
-import NoteTabEditor from "@/components/workspace/NoteTabEditor.vue";
-import OutlineListSidebar from "@/components/workspace/OutlineListSidebar.vue";
-import OutlineTabEditor from "@/components/workspace/OutlineTabEditor.vue";
+import { useMobileEdgeSwipe } from "@/composables/useMobileEdgeSwipe";
 import type { EntityCursorPayload } from "@/editor/entityHighlight";
 import type { PrivacyEditorConfig } from "@/editor/privacyMode";
+import { useContextMenuStore } from "@/stores/contextMenu";
+import { useDialogStore } from "@/stores/dialog";
 import { useSyncStore } from "@/stores/sync";
-import { useUiStore, type BookLeftTool } from "@/stores/ui";
+import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { EntityCard } from "@/types/models";
+import type { ChapterMeta, EntityCard, SnapshotModalRequest } from "@/types/models";
+import { formatErrorMessage } from "@/utils/error";
 
 const emit = defineEmits<{
-  (e: "open-snapshots"): void;
+  (e: "open-snapshots", request?: SnapshotModalRequest): void;
   (e: "open-transfer"): void;
   (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
@@ -49,6 +45,10 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const sync = useSyncStore();
+const dialog = useDialogStore();
+const ctxMenu = useContextMenuStore();
+
+const { onStageTouchStart, onStageTouchMove, onStageTouchEnd } = useMobileEdgeSwipe();
 
 const chapterTitleDraft = ref("");
 const novelEditorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
@@ -56,6 +56,7 @@ const canUndo = ref(false);
 const canRedo = ref(false);
 const cursorEntityHit = ref<EntityCursorPayload | null>(null);
 const privacyFocusTarget = ref<"body" | "title" | "plot">("body");
+const moveVolumeChapter = ref<ChapterMeta | null>(null);
 
 const bodyPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
   active: ui.isPrivacyActive,
@@ -102,59 +103,96 @@ const mobilePreviewCard = computed<EntityCard | null>(() => {
   return ws.entityById.get(ui.mobileEntityPreview.entityId) ?? null;
 });
 
-const drawerEntityEditorRef = ref<InstanceType<typeof EntityTabEditor> | null>(null);
-const drawerOutlineEditorRef = ref<InstanceType<typeof OutlineTabEditor> | null>(null);
-const drawerNoteEditorRef = ref<InstanceType<typeof NoteTabEditor> | null>(null);
-
-const canShowDrawerDetailMoreMenu = computed(() => {
-  const detail = ui.mobileLeftDetail;
-  if (!detail) return false;
-  if (detail.kind === "outline") return true;
-  if (detail.kind === "entity" || detail.kind === "note") {
-    return detail.id !== "new";
-  }
-  return false;
-});
-
-function openDrawerDetailMoreMenu(event: MouseEvent) {
-  const detail = ui.mobileLeftDetail;
-  if (!detail) return;
-  if (detail.kind === "entity") {
-    drawerEntityEditorRef.value?.openMoreMenu(event);
-  } else if (detail.kind === "outline") {
-    drawerOutlineEditorRef.value?.openMoreMenu(event);
-  } else if (detail.kind === "note") {
-    drawerNoteEditorRef.value?.openMoreMenu(event);
+async function handleRenameCurrentChapter() {
+  const ch = ws.currentChapter;
+  if (!ch) return;
+  const nextTitle = await dialog.prompt({
+    title: "重命名章节",
+    message: "请输入新的章节标题：",
+    defaultValue: ch.title,
+    placeholder: "章节标题",
+    confirmText: "确认修改",
+    maxLength: 100,
+  });
+  if (nextTitle === null) return;
+  const trimmed = nextTitle.trim();
+  if (!trimmed || trimmed === ch.title) return;
+  try {
+    await ws.renameChapter(ch.id, trimmed);
+    ws.showToast("已更新章节标题");
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
-const mobileLeftDetailTitle = computed(() => {
-  const detail = ui.mobileLeftDetail;
-  if (!detail) return "";
-  if (detail.kind === "entity") {
-    if (detail.id === "new") return "新建设定";
-    return ws.entityById.get(detail.id)?.name || "设定详情";
+async function handleDeleteCurrentChapter() {
+  const ch = ws.currentChapter;
+  if (!ch) return;
+  const ok = await dialog.confirm({
+    title: "移入回收站",
+    message: `确定将章节「${ch.title}」移入回收站吗？`,
+    confirmText: "移入回收站",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await ws.deleteChapter(ch.id);
+    await ws.exitMobileChapterToHub();
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
   }
-  if (detail.kind === "entity-appearances") {
-    return `出场章节 · ${detail.name}`;
-  }
-  if (detail.kind === "outline") return detail.title;
-  if (detail.id === "new") return "新建笔记";
-  return ws.bookNotes.find((n) => n.id === detail.id)?.title || "笔记详情";
-});
-
-async function handleDrawerOpenAppearanceChapter(chapterId: string) {
-  await ws.selectChapter(chapterId);
-  ui.closeMobileLeftDrawer();
 }
 
-const leftTools: Array<{ id: BookLeftTool; label: string; icon: typeof FileText }> = [
-  { id: "catalog", label: "章节", icon: FileText },
-  { id: "entities", label: "设定", icon: Users },
-  { id: "outlines", label: "大纲", icon: ScrollText },
-  { id: "notes", label: "笔记", icon: NotebookPen },
-  { id: "search", label: "查找", icon: Search },
-];
+async function handleSelectTargetVolume(targetVolumeId: string | null) {
+  const ch = moveVolumeChapter.value;
+  moveVolumeChapter.value = null;
+  if (!ch) return;
+  try {
+    await ws.moveChapterToVolume(ch.id, targetVolumeId);
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  }
+}
+
+function openChapterMoreMenu(event: MouseEvent) {
+  const ch = ws.currentChapter;
+  if (!ch) return;
+  const el = event.currentTarget as HTMLElement | null;
+  ctxMenu.toggleNearElement(
+    el,
+    [
+      {
+        id: "ch-rename",
+        label: "重命名章节",
+        icon: Pencil,
+        action: () => handleRenameCurrentChapter(),
+      },
+      {
+        id: "ch-move-volume",
+        label: "移至分卷",
+        icon: FolderOpen,
+        action: () => {
+          moveVolumeChapter.value = ch;
+        },
+      },
+      {
+        id: "ch-snapshots",
+        label: "历史快照",
+        icon: History,
+        action: () => emit("open-snapshots"),
+      },
+      { type: "divider" },
+      {
+        id: "ch-delete",
+        label: "删除本章",
+        icon: Trash2,
+        danger: true,
+        action: () => handleDeleteCurrentChapter(),
+      },
+    ],
+    { align: "right", menuWidth: 172 },
+  );
+}
 
 watch(
   () => ws.currentChapter,
@@ -215,88 +253,6 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
   cursorEntityHit.value = payload;
   emit("entity-cursor-hit", payload);
 }
-
-// Android-only non-edge swipe right gesture to open left drawer
-let stageTouchActive = false;
-let stageStartX = 0;
-let stageStartY = 0;
-const EDGE_GUARD_PX = 36;
-
-function onStageTouchStart(e: TouchEvent) {
-  if (e.touches.length !== 1) return;
-  if (ui.mobileLeftDrawerOpen || ui.mobileBottomSheetOpen || ui.mobileEntityPreview) return;
-  const target = e.target as HTMLElement | null;
-  if (target?.closest(".punct-bar-wrap")) return;
-  const t = e.touches[0];
-  if (t.clientX <= EDGE_GUARD_PX || t.clientX >= window.innerWidth - 20) {
-    stageTouchActive = false;
-    return;
-  }
-  stageTouchActive = true;
-  stageStartX = t.clientX;
-  stageStartY = t.clientY;
-}
-
-function onStageTouchMove(e: TouchEvent) {
-  if (!stageTouchActive || e.touches.length !== 1) return;
-  const t = e.touches[0];
-  const dx = t.clientX - stageStartX;
-  const dy = t.clientY - stageStartY;
-  if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx)) {
-    stageTouchActive = false;
-    return;
-  }
-  if (dx > 54 && dx > Math.abs(dy) * 1.55) {
-    stageTouchActive = false;
-    ui.openMobileLeftDrawer();
-  }
-}
-
-function onStageTouchEnd() {
-  stageTouchActive = false;
-}
-
-// Left drawer swipe left to close
-let drawerTouchActive = false;
-let drawerStartX = 0;
-let drawerStartY = 0;
-
-function onDrawerTouchStart(e: TouchEvent) {
-  if (e.touches.length !== 1) return;
-  const t = e.touches[0];
-  drawerTouchActive = true;
-  drawerStartX = t.clientX;
-  drawerStartY = t.clientY;
-}
-
-function onDrawerTouchMove(e: TouchEvent) {
-  if (!drawerTouchActive || e.touches.length !== 1) return;
-  const t = e.touches[0];
-  const dx = t.clientX - drawerStartX;
-  const dy = t.clientY - drawerStartY;
-  if (Math.abs(dy) > 20 && Math.abs(dy) > Math.abs(dx)) {
-    drawerTouchActive = false;
-    return;
-  }
-  if (dx < -54 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-    drawerTouchActive = false;
-    ui.closeMobileLeftDrawer();
-  }
-}
-
-function onDrawerTouchEnd() {
-  drawerTouchActive = false;
-}
-
-function handleMobileLeftToolClick(tool: BookLeftTool) {
-  ui.bookLeftTool = tool;
-  ui.mobileLeftDetail = null;
-}
-
-function handleMobileConflictFromCatalog(chapterId: string) {
-  ui.closeMobileLeftDrawer();
-  emit("open-conflict", chapterId);
-}
 </script>
 
 <template>
@@ -354,6 +310,15 @@ function handleMobileConflictFromCatalog(chapterId: string) {
         >
           <RefreshCw :size="17" :class="{ spin: sync.uiState === 'syncing' }" />
           <span v-if="sync.uiState === 'conflict'" class="mb-sync-dot" />
+        </button>
+        <button
+          v-if="ws.currentChapter"
+          type="button"
+          class="mb-icon-btn"
+          title="更多操作"
+          @click.stop="openChapterMoreMenu"
+        >
+          <MoreHorizontal :size="18" />
         </button>
       </div>
     </header>
@@ -478,112 +443,22 @@ function handleMobileConflictFromCatalog(chapterId: string) {
       @open-entity-preview="(id, term) => ui.openMobileEntityPreview({ entityId: id, term })"
     />
 
-    <!-- Android Swipe-Right Left Drawer (with smooth slide animation) -->
-    <Transition name="pk-drawer-left">
-      <div
-        v-if="ui.mobileLeftDrawerOpen"
-        class="mobile-drawer-mask"
-        v-backdrop-close="() => ui.closeMobileLeftDrawer()"
-      >
-        <aside
-          class="mobile-left-drawer"
-          @touchstart="onDrawerTouchStart"
-          @touchmove="onDrawerTouchMove"
-          @touchend="onDrawerTouchEnd"
-        >
-          <Transition name="pk-subslide" mode="out-in">
-            <!-- Secondary Detail Page inside Left Drawer -->
-            <div v-if="ui.mobileLeftDetail" key="detail" class="drawer-pane">
-              <div class="drawer-detail-head">
-                <button class="drawer-back-btn" @click="ui.backFromMobileLeftDetail()">
-                  <ArrowLeft :size="17" />
-                  <span>{{ ui.mobileLeftDetail.kind === "entity-appearances" ? "返回设定" : "返回列表" }}</span>
-                </button>
-                <span class="drawer-detail-title">{{ mobileLeftDetailTitle }}</span>
-                <button
-                  v-if="canShowDrawerDetailMoreMenu"
-                  type="button"
-                  class="drawer-more-btn"
-                  title="更多操作"
-                  @click.stop="openDrawerDetailMoreMenu"
-                >
-                  <MoreHorizontal :size="18" />
-                </button>
-              </div>
-              <div class="drawer-detail-body">
-                <EntityTabEditor
-                  v-if="ui.mobileLeftDetail.kind === 'entity'"
-                  ref="drawerEntityEditorRef"
-                  :entity-id="ui.mobileLeftDetail.id"
-                  @saved="(id) => ui.openMobileLeftDetail({ kind: 'entity', id })"
-                  @deleted="ui.mobileLeftDetail = null"
-                  @open-appearances="(p) => ui.openMobileLeftDetail({ kind: 'entity-appearances', id: p.id, name: p.name })"
-                />
-                <EntityAppearancesView
-                  v-else-if="ui.mobileLeftDetail.kind === 'entity-appearances'"
-                  :entity-id="ui.mobileLeftDetail.id"
-                  :entity-name="ui.mobileLeftDetail.name"
-                  :show-header="false"
-                  @open-chapter="handleDrawerOpenAppearanceChapter"
-                />
-                <OutlineTabEditor
-                  v-else-if="ui.mobileLeftDetail.kind === 'outline'"
-                  ref="drawerOutlineEditorRef"
-                  :scope-key="ui.mobileLeftDetail.scopeKey"
-                  :scope="ui.mobileLeftDetail.scope"
-                  :title="ui.mobileLeftDetail.title"
-                />
-                <NoteTabEditor
-                  v-else-if="ui.mobileLeftDetail.kind === 'note'"
-                  ref="drawerNoteEditorRef"
-                  :note-id="ui.mobileLeftDetail.id"
-                  @saved="(id) => ui.openMobileLeftDetail({ kind: 'note', id })"
-                  @deleted="ui.mobileLeftDetail = null"
-                />
-              </div>
-            </div>
-
-            <!-- Primary List View inside Left Drawer -->
-            <div v-else key="list" class="drawer-pane">
-              <div class="drawer-tool-tabs" role="tablist">
-                <button
-                  v-for="tool in leftTools"
-                  :key="tool.id"
-                  class="drawer-tool-tab"
-                  :class="{ active: ui.bookLeftTool === tool.id }"
-                  role="tab"
-                  @click="handleMobileLeftToolClick(tool.id)"
-                >
-                  <component :is="tool.icon" :size="16" />
-                  <span>{{ tool.label }}</span>
-                </button>
-              </div>
-              <div class="drawer-list-body">
-                <CatalogSidebar
-                  v-if="ui.bookLeftTool === 'catalog'"
-                  @open-conflict="handleMobileConflictFromCatalog"
-                  @chapter-selected="ui.closeMobileLeftDrawer()"
-                />
-                <EntityListSidebar v-else-if="ui.bookLeftTool === 'entities'" />
-                <OutlineListSidebar v-else-if="ui.bookLeftTool === 'outlines'" />
-                <NoteListSidebar v-else-if="ui.bookLeftTool === 'notes'" />
-                <BookSearchSidebar v-else />
-              </div>
-            </div>
-          </Transition>
-        </aside>
-      </div>
-    </Transition>
+    <!-- Android Swipe-Right Left Drawer -->
+    <MobileLeftDrawer
+      @open-conflict="(chId) => emit('open-conflict', chId)"
+      @open-snapshots="(req) => emit('open-snapshots', req)"
+    />
 
     <!-- Bottom Half-Screen Drawer (with smooth rise animation) -->
     <Transition name="pk-sheet-up">
       <MobileBottomSheet
         v-if="ui.mobileBottomSheetOpen"
+        doc-kind="chapter"
         @close="ui.closeMobileBottomSheet()"
         @open-snapshots="emit('open-snapshots')"
         @open-transfer="emit('open-transfer')"
         @open-trash="emit('open-trash')"
-        @format-chapter="handleFormatChapter"
+        @format-doc="handleFormatChapter"
       />
     </Transition>
 
@@ -597,6 +472,15 @@ function handleMobileConflictFromCatalog(chapterId: string) {
         @edit="(id) => ui.openMobileLeftDetail({ kind: 'entity', id })"
       />
     </Transition>
+
+    <MoveToVolumeModal
+      v-if="moveVolumeChapter"
+      :chapter-title="moveVolumeChapter.title"
+      :current-volume-id="moveVolumeChapter.volumeId"
+      :volumes="ws.orderedVolumes"
+      @close="moveVolumeChapter = null"
+      @select="handleSelectTargetVolume"
+    />
   </div>
 </template>
 
@@ -629,8 +513,8 @@ function handleMobileConflictFromCatalog(chapterId: string) {
 
 .mb-icon-btn {
   position: relative;
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 36px;
   border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;

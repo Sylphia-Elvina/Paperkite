@@ -32,9 +32,11 @@ import type { PrivacyEditorConfig } from "@/editor/privacyMode";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useUiStore, type BookLeftTool } from "@/stores/ui";
 import { useWorkspaceStore, type EditorTab } from "@/stores/workspace";
+import type { SnapshotModalRequest } from "@/types/models";
+import { copyTextToClipboard } from "@/utils/clipboard";
 
 const emit = defineEmits<{
-  (e: "open-snapshots"): void;
+  (e: "open-snapshots", request?: SnapshotModalRequest): void;
   (e: "open-transfer"): void;
   (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
@@ -48,6 +50,10 @@ const ctxMenu = useContextMenuStore();
 
 const chapterTitleDraft = ref("");
 const chapterEditorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
+const outlineEditorRef = ref<InstanceType<typeof OutlineTabEditor> | null>(null);
+const noteEditorRef = ref<InstanceType<typeof NoteTabEditor> | null>(null);
+const activeDocWordCount = ref(0);
+const activeDocContent = ref("");
 const docTabsRef = ref<HTMLElement | null>(null);
 const canScrollTabsLeft = ref(false);
 const canScrollTabsRight = ref(false);
@@ -191,16 +197,103 @@ function handleDocTabContextMenu(event: MouseEvent, key: string) {
   ]);
 }
 
-function handleFormatChapter() {
-  if (!chapterEditorRef.value) {
-    ws.showToast("请先打开一个章节再排版");
+function handleAuxDocStateChange(state: { content: string; wordCount: number }) {
+  activeDocContent.value = state.content;
+  activeDocWordCount.value = state.wordCount;
+}
+
+watch(
+  () => ws.activeTabKey,
+  () => {
+    activeDocContent.value = "";
+    activeDocWordCount.value = 0;
+  },
+);
+
+const canCopyActiveDoc = computed(
+  () =>
+    ws.activeTab?.kind === "chapter" ||
+    ws.activeTab?.kind === "outline" ||
+    ws.activeTab?.kind === "note",
+);
+
+const canFormatActiveDoc = computed(
+  () =>
+    ws.activeTab?.kind === "chapter" ||
+    ws.activeTab?.kind === "outline" ||
+    ws.activeTab?.kind === "note",
+);
+
+const canOpenActiveSnapshots = computed(
+  () =>
+    ws.activeTab?.kind === "chapter" ||
+    ws.activeTab?.kind === "outline" ||
+    ws.activeTab?.kind === "note",
+);
+
+async function handleCopyActiveDoc() {
+  const kind = ws.activeTab?.kind;
+  const payload =
+    kind === "outline"
+      ? outlineEditorRef.value?.getCopyPayload()
+      : kind === "note"
+        ? noteEditorRef.value?.getCopyPayload()
+        : null;
+  if (!payload) {
+    ws.showToast("请先打开章节、大纲或笔记再复制");
     return;
   }
-  const changed = chapterEditorRef.value.formatContent({
+  const fullText = payload.title ? `${payload.title}\n\n${payload.content}` : payload.content;
+  const copied = await copyTextToClipboard(fullText);
+  if (!copied) {
+    ws.errorMessage = "写入剪贴板失败，请重试";
+    return;
+  }
+  const kindLabel = kind === "outline" ? "大纲" : "笔记";
+  ws.showToast(`已复制当前${kindLabel}（${payload.wordCount.toLocaleString()} 字）`);
+}
+
+function handleFormatActiveDoc() {
+  const opts = {
     firstLineIndent: ui.typography.firstLineIndent,
     paragraphBlankLine: ui.typography.paragraphBlankLine,
-  });
+  };
+  const kind = ws.activeTab?.kind;
+  let changed = false;
+  if (kind === "chapter") {
+    if (!chapterEditorRef.value) {
+      ws.showToast("请先打开一个章节再排版");
+      return;
+    }
+    changed = chapterEditorRef.value.formatContent(opts);
+  } else if (kind === "outline") {
+    if (!outlineEditorRef.value) return;
+    changed = outlineEditorRef.value.formatContent(opts);
+  } else if (kind === "note") {
+    if (!noteEditorRef.value) return;
+    changed = noteEditorRef.value.formatContent(opts);
+  } else {
+    ws.showToast("当前文档不支持一键排版");
+    return;
+  }
   ws.showToast(changed ? "已完成一键排版（可 Ctrl+Z 撤销）" : "当前排版已规范，无需调整");
+}
+
+async function handleOpenActiveSnapshots() {
+  const kind = ws.activeTab?.kind;
+  if (kind === "chapter") {
+    emit("open-snapshots");
+    return;
+  }
+  if (kind === "outline") {
+    const req = await outlineEditorRef.value?.getSnapshotRequest();
+    if (req) emit("open-snapshots", req);
+    return;
+  }
+  if (kind === "note") {
+    const req = await noteEditorRef.value?.getSnapshotRequest();
+    if (req) emit("open-snapshots", req);
+  }
 }
 
 function openCurrentChapterOutlineTab() {
@@ -446,16 +539,22 @@ onBeforeUnmount(() => {
 
         <OutlineTabEditor
           v-else-if="ws.activeTab?.kind === 'outline'"
+          ref="outlineEditorRef"
           :scope-key="ws.activeTab.scopeKey"
           :scope="ws.activeTab.scope"
           :title="ws.activeTab.title"
           @entity-hover="(p) => emit('entity-hover', p)"
           @entity-cursor-hit="(p) => emit('entity-cursor-hit', p)"
+          @open-snapshots="(req) => emit('open-snapshots', req)"
+          @state-change="handleAuxDocStateChange"
         />
 
         <NoteTabEditor
           v-else-if="ws.activeTab?.kind === 'note'"
+          ref="noteEditorRef"
           :note-id="ws.activeTab.id"
+          @open-snapshots="(req) => emit('open-snapshots', req)"
+          @state-change="handleAuxDocStateChange"
         />
 
         <div v-else class="empty-stage">
@@ -474,9 +573,16 @@ onBeforeUnmount(() => {
     <!-- 4. Right Collapsible Panel -->
     <RightAssistPanel
       v-if="!ui.focusMode"
-      @open-snapshots="emit('open-snapshots')"
+      :active-doc-kind="ws.activeTab?.kind ?? null"
+      :active-doc-word-count="activeDocWordCount"
+      :active-doc-content="activeDocContent"
+      :can-copy-doc="canCopyActiveDoc"
+      :can-format-doc="canFormatActiveDoc"
+      :can-open-snapshots="canOpenActiveSnapshots"
+      @open-snapshots="handleOpenActiveSnapshots"
       @open-transfer="emit('open-transfer')"
-      @format-chapter="handleFormatChapter"
+      @format-doc="handleFormatActiveDoc"
+      @copy-doc="handleCopyActiveDoc"
     />
   </div>
 </template>

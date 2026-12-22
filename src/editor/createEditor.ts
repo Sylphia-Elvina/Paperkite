@@ -31,7 +31,7 @@ import {
   type PrivacyEditorConfig,
 } from "./privacyMode";
 
-export type NovelEditorVariant = "novel" | "compact" | "outline";
+export type NovelEditorVariant = "novel" | "compact" | "outline" | "note";
 
 export interface CreateNovelEditorOptions {
   parent: HTMLElement;
@@ -114,9 +114,10 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
   const layoutTheme =
     options.variant === "compact"
       ? compactPlotLayoutTheme
-      : options.variant === "outline"
+      : options.variant === "outline" || options.variant === "note"
         ? outlineLayoutTheme
         : novelLayoutTheme;
+  const disableEntityHighlight = options.variant === "note";
 
   const extensions: Extension[] = [
     history(),
@@ -133,13 +134,21 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       : []),
     layoutTheme,
     placeholder(options.placeholderText ?? "在这里开始书写你的故事……"),
-    createEntityHighlightExtension(initialMatcher, currentPureMode, {
-      onHover: options.onEntityHover,
-      onCursorHit: options.onEntityCursorHit,
-    }),
+    createEntityHighlightExtension(
+      initialMatcher,
+      disableEntityHighlight ? true : currentPureMode,
+      disableEntityHighlight
+        ? {}
+        : {
+            onHover: options.onEntityHover,
+            onCursorHit: options.onEntityCursorHit,
+          },
+    ),
     createPrivacyModeExtension(options.privacyConfig ?? DEFAULT_PRIVACY_EDITOR_CONFIG),
     updateListener,
-    pluginCompartment.of(registry.resolve({ pureMode: currentPureMode })),
+    pluginCompartment.of(
+      registry.resolve({ pureMode: disableEntityHighlight ? true : currentPureMode }),
+    ),
   ];
 
   const state = EditorState.create({
@@ -165,7 +174,7 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       isExternalUpdate = false;
     },
     setPureMode: (pure: boolean) => {
-      if (pure === currentPureMode) return;
+      if (disableEntityHighlight || pure === currentPureMode) return;
       currentPureMode = pure;
       view.dispatch({
         effects: [

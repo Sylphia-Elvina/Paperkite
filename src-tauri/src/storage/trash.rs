@@ -8,6 +8,7 @@ use crate::models::entity::EntityCard;
 use crate::models::note::{NoteItem, NoteScope};
 use crate::models::workspace::BookSummary;
 use crate::models::{default_schema_version, SCHEMA_VERSION};
+use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::{
     atomic_write_bytes, atomic_write_json, new_prefixed_id, read_json_file, validate_id,
     WorkspaceStore,
@@ -285,8 +286,12 @@ impl WorkspaceStore {
                 continue;
             }
             if let Ok(item) = read_json_file::<TrashItem>(&meta_path) {
-                if item.deleted_at <= cutoff && fs::remove_dir_all(&path).is_ok() {
-                    purged += 1;
+                if item.deleted_at <= cutoff {
+                    let note_ref = read_trash_note_ref(&path, &item);
+                    if fs::remove_dir_all(&path).is_ok() {
+                        self.cleanup_snapshots_for_trash_item(&item, note_ref);
+                        purged += 1;
+                    }
                 }
             }
         }
@@ -418,7 +423,12 @@ impl WorkspaceStore {
         validate_id(trash_id)?;
         let item_dir = self.trash_dir().join(trash_id);
         if item_dir.exists() {
+            let meta = read_json_file::<TrashItem>(&item_dir.join("meta.json")).ok();
+            let note_ref = meta.as_ref().and_then(|item| read_trash_note_ref(&item_dir, item));
             fs::remove_dir_all(&item_dir)?;
+            if let Some(item) = meta {
+                self.cleanup_snapshots_for_trash_item(&item, note_ref);
+            }
         }
         Ok(())
     }
@@ -430,7 +440,13 @@ impl WorkspaceStore {
                 let entry = entry?;
                 let path = entry.path();
                 if path.is_dir() {
-                    let _ = fs::remove_dir_all(path);
+                    let meta = read_json_file::<TrashItem>(&path.join("meta.json")).ok();
+                    let note_ref = meta.as_ref().and_then(|item| read_trash_note_ref(&path, item));
+                    if fs::remove_dir_all(path).is_ok() {
+                        if let Some(item) = meta {
+                            self.cleanup_snapshots_for_trash_item(&item, note_ref);
+                        }
+                    }
                 } else {
                     let _ = fs::remove_file(path);
                 }
@@ -438,6 +454,52 @@ impl WorkspaceStore {
         }
         Ok(())
     }
+
+    fn cleanup_snapshots_for_trash_item(
+        &self,
+        item: &TrashItem,
+        note_ref: Option<(Option<String>, String)>,
+    ) {
+        match item.kind {
+            TrashItemKind::Book => {
+                if let Some(ref bid) = item.book_id {
+                    let _ = self.remove_book_snapshots(bid);
+                }
+            }
+            TrashItemKind::Chapter => {
+                if let (Some(ref bid), Some(ref ch)) = (&item.book_id, &item.chapter_meta) {
+                    let _ = self.remove_target_snapshots(bid, &SnapshotTarget::chapter(&ch.id));
+                    let _ = self.remove_target_snapshots(
+                        bid,
+                        &SnapshotTarget::outline_from_scope(&OutlineScope::Chapter {
+                            chapter_id: ch.id.clone(),
+                        }),
+                    );
+                }
+            }
+            TrashItemKind::Note => {
+                if let Some((note_book_id, note_id)) = note_ref {
+                    if let Some(bid) = note_book_id.as_deref().or(item.book_id.as_deref()) {
+                        let _ = self.remove_target_snapshots(bid, &SnapshotTarget::note(&note_id));
+                    }
+                }
+            }
+            TrashItemKind::Entity => {}
+        }
+    }
+}
+
+fn read_trash_note_ref(
+    item_dir: &std::path::Path,
+    item: &TrashItem,
+) -> Option<(Option<String>, String)> {
+    if item.kind != TrashItemKind::Note {
+        return None;
+    }
+    read_json_file::<NoteItem>(&item_dir.join("note.json"))
+        .ok()
+        .filter(|note| note.scope == NoteScope::Book)
+        .map(|note| (note.book_id, note.id))
 }
 
 #[cfg(test)]
@@ -497,6 +559,90 @@ mod tests {
 
         // Reject unsupported retention option
         assert!(store.set_trash_config(5).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn purging_trash_items_cleans_orphan_snapshots() {
+        let root = std::env::temp_dir().join(format!("paperkite_trash_snap_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+
+        let book1 = store
+            .create_book("测试作品甲".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book1.id, None, "第一章".into(), Some("正文内容".into()))
+            .unwrap();
+        let ch_outline_scope = OutlineScope::Chapter {
+            chapter_id: ch.id.clone(),
+        };
+        store
+            .save_outline(&book1.id, ch_outline_scope.clone(), "章纲内容".into())
+            .unwrap();
+        store
+            .maybe_create_snapshot(&book1.id, &ch.id, "正文快照", true, "manual")
+            .unwrap();
+        let note = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: NoteScope::Book,
+                book_id: Some(book1.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "笔记正文".into(),
+                extensions: crate::models::Extensions::new(),
+            })
+            .unwrap();
+
+        let ch_snap_dir = store.snapshots_dir(&book1.id, &ch.id).unwrap();
+        let ch_outline_snap_dir = store
+            .target_snapshots_dir(&book1.id, &SnapshotTarget::outline_from_scope(&ch_outline_scope))
+            .unwrap();
+        let note_snap_dir = store
+            .target_snapshots_dir(&book1.id, &SnapshotTarget::note(&note.id))
+            .unwrap();
+        assert!(ch_snap_dir.exists());
+        assert!(ch_outline_snap_dir.exists());
+        assert!(note_snap_dir.exists());
+
+        // Purge chapter -> removes chapter + chapter outline snapshots, keeps note snapshots.
+        let tr_ch = store.move_chapter_to_trash(&book1.id, &ch.id).unwrap();
+        store.purge_trash_item(&tr_ch.id).unwrap();
+        assert!(!ch_snap_dir.exists());
+        assert!(!ch_outline_snap_dir.exists());
+        assert!(note_snap_dir.exists());
+
+        // Empty trash removes note snapshots.
+        let _tr_note = store
+            .move_note_to_trash(&NoteScope::Book, Some(&book1.id), &note.id)
+            .unwrap();
+        store.empty_trash().unwrap();
+        assert!(!note_snap_dir.exists());
+
+        // Purge expired book removes entire book snapshots directory.
+        let book2 = store
+            .create_book("测试作品乙".into(), "".into(), "".into())
+            .unwrap();
+        let ch2 = store
+            .create_chapter(&book2.id, None, "第一章".into(), Some("乙正文".into()))
+            .unwrap();
+        store
+            .maybe_create_snapshot(&book2.id, &ch2.id, "乙正文快照", true, "manual")
+            .unwrap();
+        let book2_snap_dir = store.book_snapshots_dir(&book2.id).unwrap();
+        assert!(book2_snap_dir.exists());
+
+        let tr_book = store.move_book_to_trash(&book2.id).unwrap();
+        let meta_path = store.trash_dir().join(&tr_book.id).join("meta.json");
+        let mut meta: TrashItem = read_json_file(&meta_path).unwrap();
+        meta.deleted_at = Utc::now() - Duration::days(60);
+        atomic_write_json(&meta_path, &meta).unwrap();
+
+        let purged = store.purge_expired_trash().unwrap();
+        assert_eq!(purged, 1);
+        assert!(!book2_snap_dir.exists());
 
         let _ = fs::remove_dir_all(&root);
     }

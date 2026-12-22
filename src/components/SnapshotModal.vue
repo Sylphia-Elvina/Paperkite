@@ -1,59 +1,310 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { Camera, History, RotateCcw, X } from "@lucide/vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { ArrowLeft, Camera, ChevronRight, History, RotateCcw, Trash2, X } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import { useDialogStore } from "@/stores/dialog";
+import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { SnapshotRecord } from "@/types/models";
+import type { SnapshotMeta, SnapshotModalRequest, SnapshotRecord } from "@/types/models";
 import { computeLineDiff } from "@/utils/diff";
+import { formatErrorMessage } from "@/utils/error";
+
+const MAX_MANUAL_QUOTA = 20;
+const MAX_AUTO_QUOTA = 30;
+
+const props = defineProps<{
+  request: SnapshotModalRequest;
+}>();
 
 const emit = defineEmits<{
   (e: "close"): void;
 }>();
 
+const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 
+type SnapshotFilter = "all" | "manual" | "auto";
+
+const snapshots = ref<SnapshotMeta[]>([]);
+const filterMode = ref<SnapshotFilter>("all");
 const selectedSnapId = ref<string | null>(null);
 const selectedRecord = ref<SnapshotRecord | null>(null);
+const mobileDetailOpen = ref(false);
 const viewMode = ref<"diff" | "raw">("diff");
+const loadingList = ref(false);
+const loadingRecord = ref(false);
+const acting = ref(false);
+let readSeq = 0;
 
 const REASON_LABELS: Record<string, string> = {
   auto: "自动快照",
   manual: "手动留档",
   before_restore: "恢复前备份",
   before_replace: "替换前备份",
+  "pre-sync": "同步前备份",
+  "pre-conflict-resolve": "冲突解决前备份",
 };
+
+function reasonLabel(reason: string): string {
+  return REASON_LABELS[reason] ?? reason;
+}
+
+const modalTitlePrefix = computed(() => {
+  switch (props.request.targetKind) {
+    case "outline":
+      return "大纲历史快照";
+    case "note":
+      return "笔记历史快照";
+    default:
+      return "章节历史快照";
+  }
+});
+
+const liveCurrentContent = computed(() => {
+  if (
+    props.request.targetKind === "chapter" &&
+    ws.currentBook?.id === props.request.bookId &&
+    ws.currentChapterId === props.request.targetId
+  ) {
+    return ws.chapterContent;
+  }
+  return props.request.currentContent;
+});
+
+const manualSnapshots = computed(() => snapshots.value.filter((s) => s.reason === "manual"));
+const autoSnapshots = computed(() => snapshots.value.filter((s) => s.reason !== "manual"));
+
+const filteredSnapshots = computed(() => {
+  if (filterMode.value === "manual") return manualSnapshots.value;
+  if (filterMode.value === "auto") return autoSnapshots.value;
+  return snapshots.value;
+});
 
 const diffLines = computed(() => {
   if (!selectedRecord.value) return [];
-  return computeLineDiff(selectedRecord.value.content, ws.chapterContent);
+  return computeLineDiff(selectedRecord.value.content, liveCurrentContent.value);
 });
 
-async function selectSnapshot(id: string) {
-  if (!ws.currentBook || !ws.currentChapterId) return;
-  selectedSnapId.value = id;
-  selectedRecord.value = await api.readSnapshot(ws.currentBook.id, ws.currentChapterId, id);
+const diffSummary = computed(() => {
+  let added = 0;
+  let removed = 0;
+  for (const line of diffLines.value) {
+    if (line.type === "add") added += 1;
+    else if (line.type === "del") removed += 1;
+  }
+  return { added, removed, identical: added === 0 && removed === 0 };
+});
+
+function syncWorkspaceSnapshotsCache(list: SnapshotMeta[]) {
+  if (
+    props.request.targetKind === "chapter" &&
+    ws.currentBook?.id === props.request.bookId &&
+    ws.currentChapterId === props.request.targetId
+  ) {
+    ws.snapshots = list;
+  }
 }
 
+async function refreshSnapshots(preferSelectId?: string | null) {
+  loadingList.value = true;
+  try {
+    const list = await api.listSnapshots(
+      props.request.bookId,
+      props.request.targetId,
+      props.request.targetKind,
+    );
+    snapshots.value = list;
+    syncWorkspaceSnapshotsCache(list);
+
+    const visible = filteredSnapshots.value;
+    if (ui.isMobileViewport) {
+      if (preferSelectId && list.some((s) => s.id === preferSelectId)) {
+        selectedSnapId.value = preferSelectId;
+      } else if (selectedSnapId.value && !list.some((s) => s.id === selectedSnapId.value)) {
+        selectedSnapId.value = null;
+        selectedRecord.value = null;
+        mobileDetailOpen.value = false;
+      }
+      return;
+    }
+
+    const nextId =
+      preferSelectId && visible.some((s) => s.id === preferSelectId)
+        ? preferSelectId
+        : selectedSnapId.value && visible.some((s) => s.id === selectedSnapId.value)
+          ? selectedSnapId.value
+          : visible[0]?.id ?? null;
+
+    if (nextId) {
+      await selectSnapshot(nextId, false);
+    } else {
+      selectedSnapId.value = null;
+      selectedRecord.value = null;
+    }
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  } finally {
+    loadingList.value = false;
+  }
+}
+
+async function selectSnapshot(id: string, openMobileDetail = true) {
+  selectedSnapId.value = id;
+  if (ui.isMobileViewport && openMobileDetail) {
+    mobileDetailOpen.value = true;
+  }
+  const seq = ++readSeq;
+  loadingRecord.value = true;
+  try {
+    const rec = await api.readSnapshot(
+      props.request.bookId,
+      props.request.targetId,
+      id,
+      props.request.targetKind,
+    );
+    if (seq !== readSeq) return;
+    selectedRecord.value = rec;
+  } catch (err) {
+    if (seq !== readSeq) return;
+    selectedRecord.value = null;
+    ws.errorMessage = formatErrorMessage(err);
+  } finally {
+    if (seq === readSeq) {
+      loadingRecord.value = false;
+    }
+  }
+}
+
+watch(filterMode, async () => {
+  if (ui.isMobileViewport) return;
+  const visible = filteredSnapshots.value;
+  if (visible.length === 0) {
+    selectedSnapId.value = null;
+    selectedRecord.value = null;
+    return;
+  }
+  if (!selectedSnapId.value || !visible.some((s) => s.id === selectedSnapId.value)) {
+    await selectSnapshot(visible[0].id, false);
+  }
+});
+
 async function handleManualSnapshot() {
-  await ws.createManualSnapshot();
-  if (ws.snapshots.length > 0) {
-    await selectSnapshot(ws.snapshots[0].id);
+  if (acting.value) return;
+  acting.value = true;
+  try {
+    if (props.request.targetKind === "chapter") {
+      await ws.flushPendingSaves();
+    }
+    await api.createManualSnapshot(
+      props.request.bookId,
+      props.request.targetId,
+      props.request.targetKind,
+    );
+    const list = await api.listSnapshots(
+      props.request.bookId,
+      props.request.targetId,
+      props.request.targetKind,
+    );
+    snapshots.value = list;
+    syncWorkspaceSnapshotsCache(list);
+    const newestManual = list.find((s) => s.reason === "manual") ?? list[0] ?? null;
+    if (!ui.isMobileViewport && newestManual) {
+      if (filterMode.value === "auto") {
+        filterMode.value = "all";
+      }
+      await selectSnapshot(newestManual.id, false);
+    }
+    ws.showToast("已保存手动留档快照");
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  } finally {
+    acting.value = false;
+  }
+}
+
+async function handleDeleteSnapshot(snap: SnapshotMeta, event?: Event) {
+  event?.stopPropagation();
+  if (acting.value) return;
+  const ok = await dialog.confirm({
+    title: "删除历史快照",
+    message: `确定删除这条「${reasonLabel(snap.reason)}」（${formatTime(snap.createdAt)}）吗？删除后无法恢复。`,
+    confirmText: "删除快照",
+    danger: true,
+  });
+  if (!ok) return;
+
+  acting.value = true;
+  try {
+    await api.deleteSnapshot(
+      props.request.bookId,
+      props.request.targetId,
+      snap.id,
+      props.request.targetKind,
+    );
+    if (selectedSnapId.value === snap.id) {
+      selectedSnapId.value = null;
+      selectedRecord.value = null;
+      if (ui.isMobileViewport) {
+        mobileDetailOpen.value = false;
+      }
+    }
+    await refreshSnapshots();
+    ws.showToast("已删除该历史快照");
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  } finally {
+    acting.value = false;
   }
 }
 
 async function handleRestore() {
-  if (!selectedRecord.value) return;
+  if (!selectedRecord.value || acting.value) return;
   const ok = await dialog.confirm({
     title: "恢复历史快照",
-    message: "确定恢复到此历史快照吗？当前正在编辑的稿件会自动先存一份「恢复前备份」快照。",
+    message: "确定恢复到此历史快照吗？当前最新稿件会自动先存一份「恢复前备份」快照。",
     confirmText: "确认恢复",
   });
   if (!ok) return;
-  await ws.restoreSnapshot(selectedRecord.value.id);
-  emit("close");
+
+  acting.value = true;
+  try {
+    if (props.request.targetKind === "chapter") {
+      await ws.flushPendingSaves();
+    }
+    const restored = await api.restoreSnapshot(
+      props.request.bookId,
+      props.request.targetId,
+      selectedRecord.value.id,
+      props.request.targetKind,
+    );
+    await props.request.onRestored?.(restored);
+    const refreshed = await api.listSnapshots(
+      props.request.bookId,
+      props.request.targetId,
+      props.request.targetKind,
+    );
+    syncWorkspaceSnapshotsCache(refreshed);
+    ws.showToast("已恢复至选定历史快照（原稿已自动留档备份）");
+    emit("close");
+  } catch (err) {
+    ws.errorMessage = formatErrorMessage(err);
+  } finally {
+    acting.value = false;
+  }
 }
+
+function handleBackPress(): boolean {
+  if (ui.isMobileViewport && mobileDetailOpen.value) {
+    mobileDetailOpen.value = false;
+    return true;
+  }
+  return false;
+}
+
+defineExpose({
+  handleBackPress,
+});
 
 function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -66,23 +317,22 @@ function formatTime(iso: string): string {
   });
 }
 
-onMounted(async () => {
-  if (ws.snapshots.length > 0) {
-    await selectSnapshot(ws.snapshots[0].id);
-  }
+onMounted(() => {
+  void refreshSnapshots();
 });
 </script>
 
 <template>
   <div class="modal-mask" v-backdrop-close="() => emit('close')">
-    <div class="modal-card wide">
+    <div class="modal-card wide" :class="{ mobile: ui.isMobileViewport }">
+      <!-- List View Header (Desktop always / Mobile list layer) -->
       <div class="modal-head">
         <div class="head-title">
-          <History :size="16" />
-          <span>章节历史快照 · {{ ws.currentChapter?.title ?? "" }}</span>
+          <History :size="16" class="head-icon" />
+          <span class="head-title-text">{{ modalTitlePrefix }} · {{ request.title }}</span>
         </div>
         <div class="head-actions">
-          <button class="secondary-btn" @click="handleManualSnapshot">
+          <button class="secondary-btn" :disabled="acting" @click="handleManualSnapshot">
             <Camera :size="13" />
             <span>立即留档</span>
           </button>
@@ -92,33 +342,101 @@ onMounted(async () => {
         </div>
       </div>
 
-      <div class="modal-body split">
-        <div class="snap-list">
-          <button
-            v-for="snap in ws.snapshots"
-            :key="snap.id"
-            class="snap-item"
-            :class="{ active: selectedSnapId === snap.id }"
-            @click="selectSnapshot(snap.id)"
-          >
-            <div class="snap-top">
-              <span class="snap-reason">{{ REASON_LABELS[snap.reason] ?? snap.reason }}</span>
-              <span class="snap-words">{{ snap.wordCount }} 字</span>
-            </div>
-            <div class="snap-time">{{ formatTime(snap.createdAt) }}</div>
-            <p class="snap-excerpt">{{ snap.excerpt || "（空内容）" }}</p>
-          </button>
+      <!-- Desktop Split Layout / Mobile Two-Level Stacked Layout -->
+      <div class="modal-body" :class="{ split: !ui.isMobileViewport, 'mobile-stack': ui.isMobileViewport }">
+        <!-- Snapshot List Pane -->
+        <div class="snap-list-pane">
+          <div class="filter-bar" role="tablist" aria-label="快照来源筛选">
+            <button
+              type="button"
+              class="filter-tab"
+              :class="{ active: filterMode === 'all' }"
+              @click="filterMode = 'all'"
+            >
+              <span>全部</span>
+              <em class="filter-count">{{ snapshots.length }}</em>
+            </button>
+            <button
+              type="button"
+              class="filter-tab"
+              :class="{ active: filterMode === 'manual' }"
+              @click="filterMode = 'manual'"
+            >
+              <span>手动留档</span>
+              <em class="filter-count">{{ manualSnapshots.length }}/{{ MAX_MANUAL_QUOTA }}</em>
+            </button>
+            <button
+              type="button"
+              class="filter-tab"
+              :class="{ active: filterMode === 'auto' }"
+              @click="filterMode = 'auto'"
+            >
+              <span>自动备份</span>
+              <em class="filter-count">{{ autoSnapshots.length }}/{{ MAX_AUTO_QUOTA }}</em>
+            </button>
+          </div>
 
-          <div v-if="ws.snapshots.length === 0" class="empty-tip">
-            本章暂无历史快照。编辑每满 5 分钟或净变动满 300 字时将自动留档，也可点击右上角手动留档。
+          <div class="snap-list">
+            <div v-if="loadingList && snapshots.length === 0" class="empty-tip">
+              正在加载历史快照…
+            </div>
+            <template v-else-if="filteredSnapshots.length > 0">
+              <div
+                v-for="snap in filteredSnapshots"
+                :key="snap.id"
+                class="snap-item"
+                :class="{ active: !ui.isMobileViewport && selectedSnapId === snap.id }"
+                role="button"
+                tabindex="0"
+                @click="selectSnapshot(snap.id, true)"
+                @keydown.enter.prevent="selectSnapshot(snap.id, true)"
+              >
+                <div class="snap-top">
+                  <span
+                    class="snap-reason"
+                    :class="{ manual: snap.reason === 'manual' }"
+                  >
+                    {{ reasonLabel(snap.reason) }}
+                  </span>
+                  <div class="snap-top-right">
+                    <span class="snap-words">{{ snap.wordCount }} 字</span>
+                    <button
+                      type="button"
+                      class="snap-del-btn"
+                      title="删除此快照"
+                      :disabled="acting"
+                      @click.stop="handleDeleteSnapshot(snap, $event)"
+                    >
+                      <Trash2 :size="13" />
+                    </button>
+                    <ChevronRight v-if="ui.isMobileViewport" :size="14" class="snap-chevron" />
+                  </div>
+                </div>
+                <div class="snap-time">{{ formatTime(snap.createdAt) }}</div>
+                <p class="snap-excerpt">{{ snap.excerpt || "（空内容）" }}</p>
+              </div>
+            </template>
+            <div v-else class="empty-tip">
+              <template v-if="snapshots.length === 0">
+                暂无历史快照。编辑每满 5 分钟或净变动满 300 字时将自动留档，也可点击右上角手动留档。
+              </template>
+              <template v-else-if="filterMode === 'manual'">
+                暂无手动留档记录，点击右上角「立即留档」可保存独立配额的手动版本（每篇最多保留 {{ MAX_MANUAL_QUOTA }} 份）。
+              </template>
+              <template v-else>
+                暂无自动与系统备份记录。
+              </template>
+            </div>
           </div>
         </div>
 
-        <div class="snap-preview">
+        <!-- Desktop Right Preview Pane -->
+        <div v-if="!ui.isMobileViewport" class="snap-preview">
           <template v-if="selectedRecord">
             <div class="preview-bar">
               <div class="seg">
                 <button
+                  type="button"
                   class="seg-btn"
                   :class="{ active: viewMode === 'diff' }"
                   @click="viewMode = 'diff'"
@@ -126,6 +444,7 @@ onMounted(async () => {
                   与当前稿件差异对比
                 </button>
                 <button
+                  type="button"
                   class="seg-btn"
                   :class="{ active: viewMode === 'raw' }"
                   @click="viewMode = 'raw'"
@@ -133,13 +452,38 @@ onMounted(async () => {
                   快照全文预览
                 </button>
               </div>
-              <button class="primary-btn" @click="handleRestore">
-                <RotateCcw :size="13" />
-                <span>恢复此版本</span>
-              </button>
+              <div class="preview-actions">
+                <button
+                  type="button"
+                  class="danger-ghost-btn"
+                  title="删除此快照"
+                  :disabled="acting"
+                  @click="handleDeleteSnapshot(selectedRecord)"
+                >
+                  <Trash2 :size="13" />
+                  <span>删除</span>
+                </button>
+                <button type="button" class="primary-btn" :disabled="acting" @click="handleRestore">
+                  <RotateCcw :size="13" />
+                  <span>恢复此版本</span>
+                </button>
+              </div>
             </div>
 
-            <div v-if="viewMode === 'diff'" class="diff-box">
+            <div v-if="viewMode === 'diff'" class="diff-summary-bar">
+              <span v-if="diffSummary.identical" class="diff-same-note">
+                此快照与当前最新稿件内容完全一致
+              </span>
+              <span v-else class="diff-stat-note">
+                相较此快照，当前稿件
+                <strong class="stat-add">+{{ diffSummary.added }} 行</strong>
+                ·
+                <strong class="stat-del">-{{ diffSummary.removed }} 行</strong>
+              </span>
+            </div>
+
+            <div v-if="loadingRecord" class="empty-tip">正在读取快照内容…</div>
+            <div v-else-if="viewMode === 'diff'" class="diff-box">
               <div
                 v-for="(line, idx) in diffLines"
                 :key="idx"
@@ -152,11 +496,107 @@ onMounted(async () => {
                 <span class="diff-text">{{ line.text || " " }}</span>
               </div>
             </div>
-
-            <pre v-else class="raw-box">{{ selectedRecord.content }}</pre>
+            <div v-else class="raw-box">{{ selectedRecord.content }}</div>
           </template>
           <div v-else class="empty-tip">选择左侧快照以查看差异对比与恢复。</div>
         </div>
+
+        <!-- Mobile Slide-Over Detail Subpage -->
+        <Transition v-if="ui.isMobileViewport" name="pk-drawer-detail">
+          <div v-if="mobileDetailOpen" class="mobile-detail-layer">
+            <div class="mobile-detail-head">
+              <button
+                type="button"
+                class="detail-back-btn"
+                title="返回快照列表"
+                @click="mobileDetailOpen = false"
+              >
+                <ArrowLeft :size="18" />
+              </button>
+              <div class="detail-head-meta">
+                <span class="detail-reason">
+                  {{ selectedRecord ? reasonLabel(selectedRecord.reason) : "快照详情" }}
+                </span>
+                <span v-if="selectedRecord" class="detail-time">
+                  {{ formatTime(selectedRecord.createdAt) }} · {{ selectedRecord.wordCount }} 字
+                </span>
+              </div>
+              <div class="detail-head-actions">
+                <button
+                  v-if="selectedRecord"
+                  type="button"
+                  class="detail-icon-btn danger"
+                  title="删除快照"
+                  :disabled="acting"
+                  @click="handleDeleteSnapshot(selectedRecord)"
+                >
+                  <Trash2 :size="16" />
+                </button>
+                <button
+                  v-if="selectedRecord"
+                  type="button"
+                  class="primary-btn compact"
+                  :disabled="acting"
+                  @click="handleRestore"
+                >
+                  <RotateCcw :size="13" />
+                  <span>恢复</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="mobile-detail-bar">
+              <div class="seg full">
+                <button
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: viewMode === 'diff' }"
+                  @click="viewMode = 'diff'"
+                >
+                  与当前稿件差异对比
+                </button>
+                <button
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: viewMode === 'raw' }"
+                  @click="viewMode = 'raw'"
+                >
+                  快照全文预览
+                </button>
+              </div>
+            </div>
+
+            <div v-if="selectedRecord && viewMode === 'diff'" class="diff-summary-bar">
+              <span v-if="diffSummary.identical" class="diff-same-note">
+                此快照与当前最新稿件内容完全一致
+              </span>
+              <span v-else class="diff-stat-note">
+                相较此快照：
+                <strong class="stat-add">+{{ diffSummary.added }} 行</strong>
+                ·
+                <strong class="stat-del">-{{ diffSummary.removed }} 行</strong>
+              </span>
+            </div>
+
+            <div v-if="loadingRecord || !selectedRecord" class="empty-tip">
+              正在读取快照内容…
+            </div>
+            <div v-else-if="viewMode === 'diff'" class="diff-box">
+              <div
+                v-for="(line, idx) in diffLines"
+                :key="idx"
+                class="diff-line"
+                :class="`diff-${line.type}`"
+              >
+                <span class="diff-sign">
+                  {{ line.type === "add" ? "+" : line.type === "del" ? "-" : " " }}
+                </span>
+                <span class="diff-text">{{ line.text || " " }}</span>
+              </div>
+            </div>
+            <div v-else class="raw-box">{{ selectedRecord.content }}</div>
+          </div>
+        </Transition>
       </div>
     </div>
   </div>
@@ -170,13 +610,13 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: 120;
   padding: 20px;
 }
 
 .modal-card {
-  width: min(920px, 100%);
-  height: min(620px, 88vh);
+  width: min(960px, 100%);
+  height: min(640px, 88vh);
   background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
@@ -192,11 +632,14 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .head-title {
+  flex: 1;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -204,10 +647,22 @@ onMounted(async () => {
   font-size: 14px;
 }
 
+.head-icon {
+  flex-shrink: 0;
+}
+
+.head-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .head-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .secondary-btn {
@@ -219,10 +674,16 @@ onMounted(async () => {
   border: 1px solid var(--border-subtle);
   background: var(--bg-sidebar);
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.secondary-btn:hover {
+.secondary-btn:hover:not(:disabled) {
   background: var(--bg-hover);
+}
+
+.secondary-btn:disabled {
+  opacity: 0.5;
 }
 
 .close-btn {
@@ -233,22 +694,89 @@ onMounted(async () => {
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 .close-btn:hover {
   background: var(--bg-hover);
 }
 
-.modal-body.split {
+.modal-body {
+  position: relative;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
+}
+
+.modal-body.split {
   display: grid;
-  grid-template-columns: 260px 1fr;
+  grid-template-columns: 290px minmax(0, 1fr);
+}
+
+.modal-body.mobile-stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.snap-list-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+}
+
+.filter-bar {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  flex-shrink: 0;
+}
+
+.filter-tab {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.filter-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.filter-tab.active {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.filter-count {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-tab.active .filter-count {
+  color: var(--accent);
 }
 
 .snap-list {
-  border-right: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 10px;
   display: flex;
@@ -262,9 +790,11 @@ onMounted(async () => {
   padding: 10px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
+  background: transparent;
   display: flex;
   flex-direction: column;
   gap: 3px;
+  cursor: pointer;
 }
 
 .snap-item:hover {
@@ -278,18 +808,54 @@ onMounted(async () => {
 
 .snap-top {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 12px;
+}
+
+.snap-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .snap-reason {
   font-weight: 600;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.snap-reason.manual {
   color: var(--accent);
 }
 
 .snap-words,
 .snap-time {
   font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.snap-del-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  opacity: 0.72;
+  transition: background var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.snap-del-btn:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--status-danger);
+  opacity: 1;
+}
+
+.snap-chevron {
   color: var(--text-muted);
 }
 
@@ -305,6 +871,7 @@ onMounted(async () => {
 .snap-preview {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -315,27 +882,62 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.preview-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .seg {
-  display: flex;
+  display: inline-flex;
   gap: 4px;
   background: var(--bg-subtle);
   padding: 3px;
   border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
+.seg.full {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .seg-btn {
-  padding: 4px 10px;
+  padding: 5px 10px;
   font-size: 12px;
   border-radius: 4px;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .seg-btn.active {
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-weight: 500;
+}
+
+.danger-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  color: var(--status-danger);
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.danger-ghost-btn:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.1);
 }
 
 .primary-btn {
@@ -347,16 +949,53 @@ onMounted(async () => {
   background: var(--accent);
   color: #ffffff;
   font-size: 12.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.primary-btn.compact {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.primary-btn:disabled {
+  opacity: 0.55;
+}
+
+.diff-summary-bar {
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.diff-same-note {
+  color: var(--text-muted);
+}
+
+.stat-add {
+  color: #16a34a;
+  font-weight: 600;
+}
+
+.stat-del {
+  color: #dc2626;
+  font-weight: 600;
 }
 
 .diff-box,
 .raw-box {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 14px 16px;
+  padding: 16px 18px 24px;
   margin: 0;
-  font-size: 13px;
-  line-height: 1.75;
+  font-family: var(--editor-font-family);
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -373,6 +1012,12 @@ onMounted(async () => {
   flex-shrink: 0;
   font-family: var(--font-mono);
   user-select: none;
+}
+
+.diff-text {
+  flex: 1;
+  min-width: 0;
+  font-family: inherit;
 }
 
 .diff-add {
@@ -394,6 +1039,83 @@ onMounted(async () => {
   line-height: 1.7;
 }
 
+/* Mobile Slide-Over Detail Subpage */
+.mobile-detail-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+  min-height: 0;
+}
+
+.mobile-detail-head {
+  height: 50px;
+  padding: 0 10px 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  flex-shrink: 0;
+}
+
+.detail-back-btn,
+.detail-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.detail-icon-btn.danger {
+  color: var(--status-danger);
+}
+
+.detail-head-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.detail-reason {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mobile-detail-bar {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  flex-shrink: 0;
+}
+
 @media (max-width: 767px) {
   .modal-mask {
     padding: 0;
@@ -411,17 +1133,22 @@ onMounted(async () => {
   .modal-head {
     height: auto;
     min-height: calc(50px + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) 14px 0;
+    padding: env(safe-area-inset-top) 12px 0;
   }
 
-  .modal-body.split {
-    grid-template-columns: 1fr;
-  }
-
-  .snap-list {
-    max-height: 180px;
+  .snap-list-pane {
     border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+  }
+
+  .snap-item {
+    background: var(--bg-card);
+    border-color: var(--border-subtle);
+    padding: 12px;
+  }
+
+  .filter-bar {
+    padding: 8px 12px;
   }
 }
 </style>

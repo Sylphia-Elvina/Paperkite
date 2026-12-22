@@ -31,6 +31,7 @@ import type {
   SearchScope,
   SnapshotMeta,
   SnapshotRecord,
+  SnapshotTargetKind,
   SyncConfigView,
   SyncConnectionTestResult,
   SyncReport,
@@ -161,14 +162,67 @@ export const api = {
   deleteNote: (scope: NoteScope, bookId: string | null, noteId: string) =>
     invoke<TrashItem>("delete_note", { scope, bookId, noteId }),
 
-  listSnapshots: (bookId: string, chapterId: string) =>
-    invoke<SnapshotMeta[]>("list_snapshots", { bookId, chapterId }),
-  readSnapshot: (bookId: string, chapterId: string, snapshotId: string) =>
-    invoke<SnapshotRecord>("read_snapshot", { bookId, chapterId, snapshotId }),
-  createManualSnapshot: (bookId: string, chapterId: string) =>
-    invoke<boolean>("create_manual_snapshot", { bookId, chapterId }),
-  restoreSnapshot: (bookId: string, chapterId: string, snapshotId: string) =>
-    invoke<string>("restore_snapshot", { bookId, chapterId, snapshotId }),
+  listSnapshots: (
+    bookId: string,
+    targetId: string,
+    targetKind: SnapshotTargetKind = "chapter",
+  ) =>
+    invoke<SnapshotMeta[]>("list_snapshots", {
+      bookId,
+      chapterId: targetKind === "chapter" ? targetId : null,
+      targetKind,
+      targetId,
+    }),
+  readSnapshot: (
+    bookId: string,
+    targetId: string,
+    snapshotId: string,
+    targetKind: SnapshotTargetKind = "chapter",
+  ) =>
+    invoke<SnapshotRecord>("read_snapshot", {
+      bookId,
+      chapterId: targetKind === "chapter" ? targetId : null,
+      targetKind,
+      targetId,
+      snapshotId,
+    }),
+  createManualSnapshot: (
+    bookId: string,
+    targetId: string,
+    targetKind: SnapshotTargetKind = "chapter",
+  ) =>
+    invoke<boolean>("create_manual_snapshot", {
+      bookId,
+      chapterId: targetKind === "chapter" ? targetId : null,
+      targetKind,
+      targetId,
+    }),
+  restoreSnapshot: (
+    bookId: string,
+    targetId: string,
+    snapshotId: string,
+    targetKind: SnapshotTargetKind = "chapter",
+  ) =>
+    invoke<string>("restore_snapshot", {
+      bookId,
+      chapterId: targetKind === "chapter" ? targetId : null,
+      targetKind,
+      targetId,
+      snapshotId,
+    }),
+  deleteSnapshot: (
+    bookId: string,
+    targetId: string,
+    snapshotId: string,
+    targetKind: SnapshotTargetKind = "chapter",
+  ) =>
+    invoke<boolean>("delete_snapshot", {
+      bookId,
+      chapterId: targetKind === "chapter" ? targetId : null,
+      targetKind,
+      targetId,
+      snapshotId,
+    }),
 
   listTrash: () => invoke<TrashItem[]>("list_trash"),
   restoreTrashItem: (trashId: string) => invoke<TrashItem>("restore_trash_item", { trashId }),

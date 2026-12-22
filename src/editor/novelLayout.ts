@@ -113,8 +113,8 @@ export const outlineLayoutTheme: Extension = EditorView.theme({
     height: "100%",
     backgroundColor: "transparent",
     color: "var(--text-primary)",
-    fontFamily: "var(--font-sans)",
-    fontSize: "15px",
+    fontFamily: "var(--editor-font-family)",
+    fontSize: "var(--editor-font-size)",
   },
   "&.cm-focused": {
     outline: "none",
@@ -122,8 +122,8 @@ export const outlineLayoutTheme: Extension = EditorView.theme({
   ".cm-scroller": {
     overflow: "auto",
     cursor: "text",
-    fontFamily: "var(--font-sans)",
-    lineHeight: "1.85",
+    fontFamily: "var(--editor-font-family)",
+    lineHeight: "var(--editor-line-height)",
     padding: "6px 0 60px",
   },
   ".cm-content": {
@@ -134,7 +134,7 @@ export const outlineLayoutTheme: Extension = EditorView.theme({
   },
   ".cm-line": {
     padding: "0",
-    marginBottom: "6px",
+    marginBottom: "var(--editor-paragraph-spacing)",
     textIndent: "0",
     wordBreak: "break-word",
   },
