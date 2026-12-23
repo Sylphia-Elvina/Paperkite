@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { formatErrorMessage } from "@/utils/error";
+import { resolveOutlineTarget } from "@/utils/outlineScope";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minimize2, X } from "@lucide/vue";
 import AppConfirmDialog from "@/components/common/AppConfirmDialog.vue";
@@ -122,44 +122,13 @@ async function handleStatusSyncClick() {
     const report = await sync.triggerSync(true);
     if (report) ws.showToast(report.message);
   } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
+    ws.setError(err);
   }
 }
 
 async function handleGlobalSearchNavigate(match: WorkspaceSearchMatch) {
   showGlobalSearch.value = false;
   await ws.openBookInTab(match.bookId);
-
-  const resolveOutlineTarget = () => {
-    if (match.targetId.startsWith("book:")) {
-      const oid = match.targetId.slice(5);
-      const bo = ws.currentBook?.bookOutlines.find((o) => o.id === oid);
-      return {
-        scope: { book: { outlineId: oid } },
-        scopeKey: `book:${oid}`,
-        title: bo?.title ? `总纲 · ${bo.title}` : "总纲",
-      };
-    }
-    if (match.targetId.startsWith("vol:")) {
-      const vid = match.targetId.slice(4);
-      const vol = ws.currentBook?.volumes.find((v) => v.id === vid);
-      return {
-        scope: { volume: { volumeId: vid } },
-        scopeKey: `vol:${vid}`,
-        title: `卷纲 · ${vol?.title ?? "分卷"}`,
-      };
-    }
-    if (match.targetId.startsWith("chap:")) {
-      const cid = match.targetId.slice(5);
-      const ch = ws.currentBook?.chapters.find((c) => c.id === cid);
-      return {
-        scope: { chapter: { chapterId: cid } },
-        scopeKey: `chap:${cid}`,
-        title: `章纲 · ${ch?.title ?? "章节"}`,
-      };
-    }
-    return null;
-  };
 
   if (ui.isMobileViewport) {
     if (match.scope === "chapters") {
@@ -169,7 +138,7 @@ async function handleGlobalSearchNavigate(match: WorkspaceSearchMatch) {
     } else if (match.scope === "notes") {
       ui.openMobileDetailPage({ kind: "note", id: match.targetId });
     } else if (match.scope === "outlines") {
-      const target = resolveOutlineTarget();
+      const target = resolveOutlineTarget(match.targetId, ws.currentBook);
       if (target) ui.openMobileDetailPage({ kind: "outline", ...target });
     }
     return;
@@ -182,7 +151,7 @@ async function handleGlobalSearchNavigate(match: WorkspaceSearchMatch) {
   } else if (match.scope === "notes") {
     await ws.openNoteTab(match.targetId);
   } else if (match.scope === "outlines") {
-    const target = resolveOutlineTarget();
+    const target = resolveOutlineTarget(match.targetId, ws.currentBook);
     if (target) await ws.openOutlineTab(target.scope, target.title);
   }
 }
@@ -204,7 +173,7 @@ async function openSnapshotModal(request?: SnapshotModalRequest) {
     title: ws.currentChapter.title,
     currentContent: ws.chapterContent,
     onRestored: async (content) => {
-      ws.chapterContent = content;
+      ws.applyRestoredChapterContent(content);
       await ws.refreshCurrentBookTree();
       ws.notifyMutation();
     },

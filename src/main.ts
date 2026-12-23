@@ -6,6 +6,7 @@ import { installGlobalErrorLogging } from "./utils/logger";
 import "lxgw-wenkai-screen-webfont/lxgwwenkaiscreen.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/modal.css";
 
 const app = createApp(App);
 installGlobalErrorLogging(app);

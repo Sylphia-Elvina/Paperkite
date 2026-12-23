@@ -347,8 +347,6 @@ export const api = {
     invoke<WorkspaceSearchMatch[]>("search_workspace", params),
   getWorkspaceStats: () => invoke<WorkspaceStatsOverview>("get_workspace_stats"),
   openWorkspaceFolder: () => invoke<void>("open_workspace_folder"),
-  saveExportFile: (filename: string, content: string) =>
-    invoke<string>("save_export_file", { filename, content }),
   checkAppUpdate: () => invoke<UpdateCheckResult>("check_app_update"),
   downloadAndInstallUpdate: (downloadUrl: string, assetName?: string | null) =>
     invoke<void>("download_and_install_update", {

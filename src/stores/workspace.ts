@@ -7,6 +7,7 @@ import { useUiStore, type LobbyTab } from "@/stores/ui";
 import { useBookContentActions } from "@/stores/workspace/useBookContentActions";
 import { useCatalogActions } from "@/stores/workspace/useCatalogActions";
 import { useChapterDraft } from "@/stores/workspace/useChapterDraft";
+import { useOutlineAndTagActions } from "@/stores/workspace/useOutlineAndTagActions";
 import {
   outlineScopeToKey,
   useWorkspaceTabs,
@@ -70,6 +71,23 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     for (const cb of mutationListeners) {
       cb(kind);
     }
+  }
+
+  function setError(err: unknown) {
+    errorMessage.value = formatErrorMessage(err);
+  }
+
+  function clearError() {
+    errorMessage.value = null;
+  }
+
+  function setSnapshots(list: SnapshotMeta[]) {
+    snapshots.value = list;
+  }
+
+  async function refreshWorkspace() {
+    if (!isTauriRuntime()) return;
+    workspace.value = await api.getWorkspace();
   }
 
   function showToast(
@@ -199,6 +217,20 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     openChapterTab: tabs.openChapterTab,
     closeTab: tabs.closeTab,
     updateTabTitle: tabs.updateTabTitle,
+    showToast,
+    notifyMutation,
+  });
+
+  // Domain 5: Book outlines CRUD/batch/reorder and entity/note tag ordering & deletion
+  const outlineAndTag = useOutlineAndTagActions({
+    currentBook,
+    entities,
+    bookNotes,
+    currentChapterId: draft.currentChapterId,
+    setChapterOutlineContent: draft.setChapterOutlineContent,
+    refreshCurrentBookTree,
+    updateTabTitle: tabs.updateTabTitle,
+    closeTab: tabs.closeTab,
     showToast,
     notifyMutation,
   });
@@ -459,145 +491,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     ui.surface = "lobby";
   }
 
-  const orderedBookOutlines = computed(() => {
-    if (!currentBook.value) return [];
-    return [...(currentBook.value.bookOutlines ?? [])].sort((a, b) => a.order - b.order);
-  });
-
-  async function createBookOutline(title: string) {
-    if (!currentBook.value) return null;
-    const created = await api.createBookOutline(currentBook.value.id, title);
-    await refreshCurrentBookTree();
-    showToast(`已新建总纲「${created.title}」`);
-    notifyMutation();
-    return created;
-  }
-
-  async function renameBookOutline(outlineId: string, title: string) {
-    if (!currentBook.value) return null;
-    const updated = await api.updateBookOutline(currentBook.value.id, outlineId, title);
-    await refreshCurrentBookTree();
-    tabs.updateTabTitle(`outline:book:${outlineId}`, `总纲 · ${updated.title}`);
-    notifyMutation();
-    return updated;
-  }
-
-  async function deleteBookOutline(outlineId: string) {
-    if (!currentBook.value) return;
-    currentBook.value = await api.deleteBookOutline(currentBook.value.id, outlineId);
-    await tabs.closeTab(`outline:book:${outlineId}`);
-    showToast("已删除总纲");
-    notifyMutation();
-  }
-
-  async function batchDeleteBookOutlines(outlineIds: string[]) {
-    if (!currentBook.value || outlineIds.length === 0) return;
-    const bookId = currentBook.value.id;
-    for (const id of outlineIds) {
-      currentBook.value = await api.deleteBookOutline(bookId, id);
-      await tabs.closeTab(`outline:book:${id}`);
-    }
-    showToast(`已删除 ${outlineIds.length} 份总纲`);
-    notifyMutation();
-  }
-
-  async function batchClearOutlines(scopes: import("@/types/models").OutlineScope[]) {
-    if (!currentBook.value || scopes.length === 0) return;
-    const bookId = currentBook.value.id;
-    for (const scope of scopes) {
-      await api.saveOutline(bookId, scope, "");
-      if ("chapter" in scope && draft.currentChapterId.value === scope.chapter.chapterId) {
-        draft.chapterOutline.value = "";
-      }
-    }
-    showToast(`已清空 ${scopes.length} 篇大纲内容`);
-    notifyMutation();
-  }
-
-  async function reorderBookOutlines(outlineIds: string[]) {
-    if (!currentBook.value) return;
-    const prev = [...(currentBook.value.bookOutlines ?? [])];
-    const byId = new Map(prev.map((o) => [o.id, o]));
-    const optimistic = [];
-    for (const id of outlineIds) {
-      const item = byId.get(id);
-      if (item) {
-        optimistic.push({ ...item, order: optimistic.length });
-        byId.delete(id);
-      }
-    }
-    for (const rest of byId.values()) {
-      optimistic.push({ ...rest, order: optimistic.length });
-    }
-    currentBook.value = { ...currentBook.value, bookOutlines: optimistic };
-    try {
-      const next = await api.reorderBookOutlines(currentBook.value.id, outlineIds);
-      if (currentBook.value) {
-        currentBook.value = { ...currentBook.value, bookOutlines: next };
-      }
-      notifyMutation();
-    } catch (err) {
-      if (currentBook.value) {
-        currentBook.value = { ...currentBook.value, bookOutlines: prev };
-      }
-      throw err;
-    }
-  }
-
-  async function saveTagOrder(kind: "entity" | "note", order: string[]) {
-    if (!currentBook.value) return;
-    const updated = await api.updateBook(
-      kind === "entity"
-        ? { bookId: currentBook.value.id, entityTagOrder: order }
-        : { bookId: currentBook.value.id, noteTagOrder: order },
-    );
-    currentBook.value = updated;
-    notifyMutation();
-  }
-
-  async function deleteTagAcrossItems(kind: "entity" | "note", tag: string) {
-    if (!currentBook.value) return;
-    const bid = currentBook.value.id;
-    if (kind === "entity") {
-      const affected = entities.value.filter((e) => e.tags.includes(tag));
-      for (const card of affected) {
-        await api.saveEntity(bid, {
-          id: card.id,
-          name: card.name,
-          icon: card.icon,
-          aliases: card.aliases,
-          highlightEnabled: card.highlightEnabled,
-          colorToken: card.colorToken,
-          summaryFields: card.summaryFields,
-          detailMarkdown: card.detailMarkdown,
-          tags: card.tags.filter((t) => t !== tag),
-          extensions: card.extensions,
-        });
-      }
-      entities.value = await api.listEntities(bid);
-      const nextOrder = (currentBook.value.entityTagOrder ?? []).filter((t) => t !== tag);
-      await saveTagOrder("entity", nextOrder);
-    } else {
-      const affected = bookNotes.value.filter((n) => n.tags.includes(tag));
-      for (const note of affected) {
-        await api.saveNote({
-          id: note.id,
-          scope: "book",
-          bookId: bid,
-          title: note.title,
-          tags: note.tags.filter((t) => t !== tag),
-          content: note.content,
-          extensions: note.extensions,
-        });
-      }
-      bookNotes.value = await api.listNotes("book", bid);
-      const nextOrder = (currentBook.value.noteTagOrder ?? []).filter((t) => t !== tag);
-      await saveTagOrder("note", nextOrder);
-    }
-    showToast(`已删除标签「${tag}」`);
-    notifyMutation();
-  }
-
   async function selectBook(bookId: string, restoreDesktopTabs = !ui.isMobileViewport) {
     const leavingBook = currentBook.value !== null && currentBook.value.id !== bookId;
     if (leavingBook) {
@@ -713,7 +606,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     trashConfig,
     rootChapters: catalog.rootChapters,
     orderedVolumes: catalog.orderedVolumes,
-    orderedBookOutlines,
+    orderedBookOutlines: outlineAndTag.orderedBookOutlines,
     chaptersInVolume: catalog.chaptersInVolume,
     currentBookNumberingOverride: catalog.currentBookNumberingOverride,
     effectiveNumberingConfig: catalog.effectiveNumberingConfig,
@@ -724,6 +617,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     sortCatalogByOrdinal: catalog.sortCatalogByOrdinal,
     previewCatalogRenumber: catalog.previewCatalogRenumber,
     applyCatalogRenumber: catalog.applyCatalogRenumber,
+    setError,
+    clearError,
+    setSnapshots,
+    refreshWorkspace,
     showToast,
     triggerToastAction,
     registerMutationListener,
@@ -757,14 +654,14 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     closeTab: tabs.closeTab,
     closeOtherTabs: tabs.closeOtherTabs,
     closeAllTabs: tabs.closeAllTabs,
-    createBookOutline,
-    renameBookOutline,
-    deleteBookOutline,
-    batchDeleteBookOutlines,
-    batchClearOutlines,
-    reorderBookOutlines,
-    saveTagOrder,
-    deleteTagAcrossItems,
+    createBookOutline: outlineAndTag.createBookOutline,
+    renameBookOutline: outlineAndTag.renameBookOutline,
+    deleteBookOutline: outlineAndTag.deleteBookOutline,
+    batchDeleteBookOutlines: outlineAndTag.batchDeleteBookOutlines,
+    batchClearOutlines: outlineAndTag.batchClearOutlines,
+    reorderBookOutlines: outlineAndTag.reorderBookOutlines,
+    saveTagOrder: outlineAndTag.saveTagOrder,
+    deleteTagAcrossItems: outlineAndTag.deleteTagAcrossItems,
     createBook,
     updateBookMeta,
     updateCurrentBook,
@@ -776,6 +673,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     updateChapterOutlineDraft: draft.updateChapterOutlineDraft,
     saveCurrentOutlineNow: draft.saveCurrentOutlineNow,
     syncChapterOutlineFromTab: draft.syncChapterOutlineFromTab,
+    setChapterOutlineContent: draft.setChapterOutlineContent,
+    applyRestoredChapterContent: draft.applyRestoredChapterContent,
     createVolume: catalog.createVolume,
     toggleVolumeCollapse: catalog.toggleVolumeCollapse,
     renameVolume: catalog.renameVolume,

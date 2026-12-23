@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -66,9 +67,60 @@ pub struct TrashItem {
 }
 
 impl WorkspaceStore {
+    pub(crate) fn write_chapter_trash_entry(
+        &self,
+        book_id: &str,
+        book_title: &str,
+        ch: ChapterMeta,
+    ) -> PaperkiteResult<TrashItem> {
+        let trash_id = new_prefixed_id("tr");
+        let item_dir = self.trash_dir().join(&trash_id);
+        fs::create_dir_all(&item_dir)?;
+
+        let ch_path = self.chapter_path(book_id, &ch.id)?;
+        let content = if ch_path.exists() {
+            fs::read(&ch_path)?
+        } else {
+            Vec::new()
+        };
+        atomic_write_bytes(&item_dir.join("content.txt"), &content)?;
+        let _ = fs::remove_file(&ch_path);
+
+        let outline_path = self.outline_path(
+            book_id,
+            &OutlineScope::Chapter {
+                chapter_id: ch.id.clone(),
+            },
+        )?;
+        if outline_path.exists() {
+            let outline_bytes = fs::read(&outline_path)?;
+            atomic_write_bytes(&item_dir.join("outline.md"), &outline_bytes)?;
+            let _ = fs::remove_file(&outline_path);
+        }
+
+        let item = TrashItem {
+            schema_version: SCHEMA_VERSION,
+            id: trash_id,
+            kind: TrashItemKind::Chapter,
+            title: ch.title.clone(),
+            book_id: Some(book_id.to_string()),
+            book_title: Some(book_title.to_string()),
+            deleted_at: Utc::now(),
+            chapter_meta: Some(ch),
+            book_summary: None,
+        };
+        atomic_write_json(&item_dir.join("meta.json"), &item)?;
+        Ok(item)
+    }
+
     pub fn move_book_to_trash(&self, book_id: &str) -> PaperkiteResult<TrashItem> {
+        let book_lock = self.book_mutex(book_id);
+        let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ws_guard = self.lock_workspace();
+
         let book = self.get_book_tree(book_id)?;
-        let mut ws = self.get_workspace()?;
+        let mut ws: crate::models::workspace::WorkspaceIndex =
+            read_json_file(&self.workspace_index_path())?;
         let summary = ws
             .books
             .iter()
@@ -93,7 +145,7 @@ impl WorkspaceStore {
         fs::rename(&src_dir, &dst_dir)?;
 
         ws.books.retain(|b| b.id != book_id);
-        self.save_workspace(&ws)?;
+        self.save_workspace_unlocked(&ws)?;
 
         let item = TrashItem {
             schema_version: SCHEMA_VERSION,
@@ -115,56 +167,25 @@ impl WorkspaceStore {
         book_id: &str,
         chapter_id: &str,
     ) -> PaperkiteResult<TrashItem> {
-        let mut book = self.get_book_tree(book_id)?;
-        let idx = book
-            .chapters
-            .iter()
-            .position(|c| c.id == chapter_id)
-            .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
-        let ch = book.chapters.remove(idx);
+        let (item, total_words) = {
+            let book_lock = self.book_mutex(book_id);
+            let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut book = self.get_book_tree(book_id)?;
+            let idx = book
+                .chapters
+                .iter()
+                .position(|c| c.id == chapter_id)
+                .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
+            let ch = book.chapters.remove(idx);
+            let book_title = book.title.clone();
+            let item = self.write_chapter_trash_entry(book_id, &book_title, ch)?;
 
-        let trash_id = new_prefixed_id("tr");
-        let item_dir = self.trash_dir().join(&trash_id);
-        fs::create_dir_all(&item_dir)?;
-
-        let ch_path = self.chapter_path(book_id, chapter_id)?;
-        let content = if ch_path.exists() {
-            fs::read(&ch_path)?
-        } else {
-            Vec::new()
+            book.updated_at = Utc::now();
+            self.save_book_tree_unlocked(&book)?;
+            let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+            (item, total_words)
         };
-        atomic_write_bytes(&item_dir.join("content.txt"), &content)?;
-        let _ = fs::remove_file(&ch_path);
-
-        let outline_path = self.outline_path(
-            book_id,
-            &OutlineScope::Chapter {
-                chapter_id: chapter_id.to_string(),
-            },
-        )?;
-        if outline_path.exists() {
-            let outline_bytes = fs::read(&outline_path)?;
-            atomic_write_bytes(&item_dir.join("outline.md"), &outline_bytes)?;
-            let _ = fs::remove_file(&outline_path);
-        }
-
-        book.updated_at = Utc::now();
-        self.save_book_tree(&book)?;
-        let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
         let _ = self.sync_book_summary_words(book_id, total_words);
-
-        let item = TrashItem {
-            schema_version: SCHEMA_VERSION,
-            id: trash_id,
-            kind: TrashItemKind::Chapter,
-            title: ch.title.clone(),
-            book_id: Some(book_id.to_string()),
-            book_title: Some(book.title),
-            deleted_at: Utc::now(),
-            chapter_meta: Some(ch),
-            book_summary: None,
-        };
-        atomic_write_json(&item_dir.join("meta.json"), &item)?;
         Ok(item)
     }
 
@@ -200,20 +221,15 @@ impl WorkspaceStore {
 
     pub fn move_note_to_trash(
         &self,
-        scope: &NoteScope,
+        _scope: &NoteScope,
         book_id: Option<&str>,
         note_id: &str,
     ) -> PaperkiteResult<TrashItem> {
-        let (path, book_title) = match scope {
-            NoteScope::Global => (self.global_note_path(note_id)?, None),
-            NoteScope::Book => {
-                let bid = book_id.ok_or_else(|| {
-                    PaperkiteError::InvalidInput("删除本书笔记时缺少 bookId".into())
-                })?;
-                let book = self.get_book_tree(bid)?;
-                (self.book_note_path(bid, note_id)?, Some(book.title))
-            }
-        };
+        let bid = book_id
+            .ok_or_else(|| PaperkiteError::InvalidInput("删除本书笔记时缺少 bookId".into()))?;
+        let book = self.get_book_tree(bid)?;
+        let path = self.book_note_path(bid, note_id)?;
+        let book_title = Some(book.title);
 
         let note: NoteItem = read_json_file(&path)?;
         let trash_id = new_prefixed_id("tr");
@@ -231,7 +247,7 @@ impl WorkspaceStore {
             } else {
                 note.title
             },
-            book_id: book_id.map(|s| s.to_string()),
+            book_id: Some(bid.to_string()),
             book_title,
             deleted_at: Utc::now(),
             chapter_meta: None,
@@ -262,12 +278,31 @@ impl WorkspaceStore {
             schema_version: SCHEMA_VERSION,
             auto_purge_days,
         };
-        atomic_write_json(&self.trash_config_path(), &cfg)?;
+        {
+            let _ws_guard = self.lock_workspace();
+            atomic_write_json(&self.trash_config_path(), &cfg)?;
+        }
         let _ = self.purge_expired_trash();
         Ok(cfg)
     }
 
+    fn purge_trash_dir_unlocked(&self, item_dir: &Path) -> PaperkiteResult<bool> {
+        if !item_dir.exists() {
+            return Ok(false);
+        }
+        let meta = read_json_file::<TrashItem>(&item_dir.join("meta.json")).ok();
+        let note_ref = meta
+            .as_ref()
+            .and_then(|item| read_trash_note_ref(item_dir, item));
+        fs::remove_dir_all(item_dir)?;
+        if let Some(item) = meta {
+            self.cleanup_artifacts_for_trash_item(&item, note_ref);
+        }
+        Ok(true)
+    }
+
     pub fn purge_expired_trash(&self) -> PaperkiteResult<usize> {
+        let _ws_guard = self.lock_workspace();
         let cfg = self.get_trash_config()?;
         if cfg.auto_purge_days == 0 {
             return Ok(0);
@@ -286,12 +321,9 @@ impl WorkspaceStore {
                 continue;
             }
             if let Ok(item) = read_json_file::<TrashItem>(&meta_path) {
-                if item.deleted_at <= cutoff {
-                    let note_ref = read_trash_note_ref(&path, &item);
-                    if fs::remove_dir_all(&path).is_ok() {
-                        self.cleanup_snapshots_for_trash_item(&item, note_ref);
-                        purged += 1;
-                    }
+                if item.deleted_at <= cutoff && self.purge_trash_dir_unlocked(&path).unwrap_or(false)
+                {
+                    purged += 1;
                 }
             }
         }
@@ -329,6 +361,10 @@ impl WorkspaceStore {
                     .book_id
                     .as_deref()
                     .ok_or_else(|| PaperkiteError::InvalidInput("损坏的书籍回收站条目".into()))?;
+                let book_lock = self.book_mutex(bid);
+                let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ws_guard = self.lock_workspace();
+
                 let dst = self.book_dir(bid)?;
                 if dst.exists() {
                     return Err(PaperkiteError::InvalidInput("目标书籍目录已存在".into()));
@@ -336,7 +372,8 @@ impl WorkspaceStore {
                 fs::rename(item_dir.join("book"), &dst)?;
 
                 let book = self.get_book_tree(bid)?;
-                let mut ws = self.get_workspace()?;
+                let mut ws: crate::models::workspace::WorkspaceIndex =
+                    read_json_file(&self.workspace_index_path())?;
                 if !ws.books.iter().any(|b| b.id == bid) {
                     let next_order = ws.books.iter().map(|b| b.order).max().unwrap_or(-1) + 1;
                     let total_words = book.chapters.iter().map(|c| c.word_count).sum();
@@ -349,7 +386,7 @@ impl WorkspaceStore {
                         total_words,
                         cover_path: None,
                     }));
-                    self.save_workspace(&ws)?;
+                    self.save_workspace_unlocked(&ws)?;
                 }
             }
             TrashItemKind::Chapter => {
@@ -361,34 +398,38 @@ impl WorkspaceStore {
                     .chapter_meta
                     .clone()
                     .ok_or_else(|| PaperkiteError::InvalidInput("缺少章节元数据".into()))?;
-                let mut book = self.get_book_tree(bid)?;
+                let total_words = {
+                    let book_lock = self.book_mutex(bid);
+                    let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut book = self.get_book_tree(bid)?;
 
-                // Fall back to root chapter if the original volume was deleted.
-                if let Some(ref vid) = ch.volume_id {
-                    if !book.volumes.iter().any(|v| &v.id == vid) {
-                        ch.volume_id = None;
+                    // Fall back to root chapter if the original volume was deleted.
+                    if let Some(ref vid) = ch.volume_id {
+                        if !book.volumes.iter().any(|v| &v.id == vid) {
+                            ch.volume_id = None;
+                        }
                     }
-                }
-                let content = fs::read(item_dir.join("content.txt")).unwrap_or_default();
-                atomic_write_bytes(&self.chapter_path(bid, &ch.id)?, &content)?;
+                    let content = fs::read(item_dir.join("content.txt")).unwrap_or_default();
+                    atomic_write_bytes(&self.chapter_path(bid, &ch.id)?, &content)?;
 
-                let outline_src = item_dir.join("outline.md");
-                if outline_src.exists() {
-                    let outline_bytes = fs::read(&outline_src)?;
-                    let outline_dst = self.outline_path(
-                        bid,
-                        &OutlineScope::Chapter {
-                            chapter_id: ch.id.clone(),
-                        },
-                    )?;
-                    atomic_write_bytes(&outline_dst, &outline_bytes)?;
-                }
+                    let outline_src = item_dir.join("outline.md");
+                    if outline_src.exists() {
+                        let outline_bytes = fs::read(&outline_src)?;
+                        let outline_dst = self.outline_path(
+                            bid,
+                            &OutlineScope::Chapter {
+                                chapter_id: ch.id.clone(),
+                            },
+                        )?;
+                        atomic_write_bytes(&outline_dst, &outline_bytes)?;
+                    }
 
-                ch.updated_at = Utc::now();
-                book.chapters.push(ch);
-                book.updated_at = Utc::now();
-                self.save_book_tree(&book)?;
-                let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+                    ch.updated_at = Utc::now();
+                    book.chapters.push(ch);
+                    book.updated_at = Utc::now();
+                    self.save_book_tree_unlocked(&book)?;
+                    book.chapters.iter().map(|c| c.word_count).sum()
+                };
                 let _ = self.sync_book_summary_words(bid, total_words);
             }
             TrashItemKind::Entity => {
@@ -402,15 +443,12 @@ impl WorkspaceStore {
             }
             TrashItemKind::Note => {
                 let note: NoteItem = read_json_file(&item_dir.join("note.json"))?;
-                let dst = match note.scope {
-                    NoteScope::Global => self.global_note_path(&note.id)?,
-                    NoteScope::Book => {
-                        let bid = note.book_id.as_deref().ok_or_else(|| {
-                            PaperkiteError::InvalidInput("笔记缺少所属书籍 ID".into())
-                        })?;
-                        self.book_note_path(bid, &note.id)?
-                    }
-                };
+                let bid = note
+                    .book_id
+                    .as_deref()
+                    .or(item.book_id.as_deref())
+                    .ok_or_else(|| PaperkiteError::InvalidInput("笔记缺少所属书籍 ID".into()))?;
+                let dst = self.book_note_path(bid, &note.id)?;
                 atomic_write_json(&dst, &note)?;
             }
         }
@@ -421,32 +459,21 @@ impl WorkspaceStore {
 
     pub fn purge_trash_item(&self, trash_id: &str) -> PaperkiteResult<()> {
         validate_id(trash_id)?;
+        let _ws_guard = self.lock_workspace();
         let item_dir = self.trash_dir().join(trash_id);
-        if item_dir.exists() {
-            let meta = read_json_file::<TrashItem>(&item_dir.join("meta.json")).ok();
-            let note_ref = meta.as_ref().and_then(|item| read_trash_note_ref(&item_dir, item));
-            fs::remove_dir_all(&item_dir)?;
-            if let Some(item) = meta {
-                self.cleanup_snapshots_for_trash_item(&item, note_ref);
-            }
-        }
+        let _ = self.purge_trash_dir_unlocked(&item_dir)?;
         Ok(())
     }
 
     pub fn empty_trash(&self) -> PaperkiteResult<()> {
+        let _ws_guard = self.lock_workspace();
         let dir = self.trash_dir();
         if dir.exists() {
             for entry in fs::read_dir(&dir)? {
                 let entry = entry?;
                 let path = entry.path();
                 if path.is_dir() {
-                    let meta = read_json_file::<TrashItem>(&path.join("meta.json")).ok();
-                    let note_ref = meta.as_ref().and_then(|item| read_trash_note_ref(&path, item));
-                    if fs::remove_dir_all(path).is_ok() {
-                        if let Some(item) = meta {
-                            self.cleanup_snapshots_for_trash_item(&item, note_ref);
-                        }
-                    }
+                    let _ = self.purge_trash_dir_unlocked(&path);
                 } else {
                     let _ = fs::remove_file(path);
                 }
@@ -455,7 +482,7 @@ impl WorkspaceStore {
         Ok(())
     }
 
-    fn cleanup_snapshots_for_trash_item(
+    fn cleanup_artifacts_for_trash_item(
         &self,
         item: &TrashItem,
         note_ref: Option<(Option<String>, String)>,
@@ -464,6 +491,7 @@ impl WorkspaceStore {
             TrashItemKind::Book => {
                 if let Some(ref bid) = item.book_id {
                     let _ = self.remove_book_snapshots(bid);
+                    let _ = self.remove_sync_book_base(bid);
                 }
             }
             TrashItemKind::Chapter => {
@@ -490,7 +518,7 @@ impl WorkspaceStore {
 }
 
 fn read_trash_note_ref(
-    item_dir: &std::path::Path,
+    item_dir: &Path,
     item: &TrashItem,
 ) -> Option<(Option<String>, String)> {
     if item.kind != TrashItemKind::Note {
@@ -498,7 +526,6 @@ fn read_trash_note_ref(
     }
     read_json_file::<NoteItem>(&item_dir.join("note.json"))
         .ok()
-        .filter(|note| note.scope == NoteScope::Book)
         .map(|note| (note.book_id, note.id))
 }
 

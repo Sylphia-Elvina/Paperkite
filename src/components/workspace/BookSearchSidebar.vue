@@ -20,6 +20,7 @@ import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { OutlineScope, SearchMatch, SearchScope } from "@/types/models";
+import { resolveOutlineTarget as resolveOutlineTargetUtil } from "@/utils/outlineScope";
 
 const ui = useUiStore();
 const ws = useWorkspaceStore();
@@ -226,52 +227,20 @@ async function runReplaceSelected() {
     if (ws.currentChapterId) {
       await ws.selectChapter(ws.currentChapterId);
     }
-    ws.entities = await api.listEntities(ws.currentBook.id);
-    ws.bookNotes = await api.listNotes("book", ws.currentBook.id);
-    ws.notifyMutation();
-    ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
-    await runSearch();
-  } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
-  } finally {
-    replacing.value = false;
+      await ws.refreshEntities();
+      await ws.refreshBookNotes();
+      ws.notifyMutation();
+      ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
+      await runSearch();
+    } catch (err) {
+      ws.setError(err);
+    } finally {
+      replacing.value = false;
+    }
   }
-}
 
-function resolveOutlineTarget(targetId: string): {
-  scope: OutlineScope;
-  scopeKey: string;
-  title: string;
-} | null {
-  if (!ws.currentBook) return null;
-  if (targetId.startsWith("book:")) {
-    const oid = targetId.slice(5);
-    const bo = ws.currentBook.bookOutlines.find((o) => o.id === oid);
-    return {
-      scope: { book: { outlineId: oid } },
-      scopeKey: `book:${oid}`,
-      title: `总纲 · ${bo?.title ?? "作品总纲"}`,
-    };
-  }
-  if (targetId.startsWith("vol:")) {
-    const vid = targetId.slice(4);
-    const vol = ws.currentBook.volumes.find((v) => v.id === vid);
-    return {
-      scope: { volume: { volumeId: vid } },
-      scopeKey: `vol:${vid}`,
-      title: `卷纲 · ${vol?.title ?? "分卷"}`,
-    };
-  }
-  if (targetId.startsWith("chap:")) {
-    const cid = targetId.slice(5);
-    const ch = ws.currentBook.chapters.find((c) => c.id === cid);
-    return {
-      scope: { chapter: { chapterId: cid } },
-      scopeKey: `chap:${cid}`,
-      title: `章纲 · ${ch?.title ?? "章节"}`,
-    };
-  }
-  return null;
+function resolveOutlineTarget(targetId: string) {
+  return resolveOutlineTargetUtil(targetId, ws.currentBook);
 }
 
 async function openMatch(m: SearchMatch) {

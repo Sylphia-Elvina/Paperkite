@@ -555,4 +555,74 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn bundle_zip_validation_allows_dots_in_filename_and_rejects_future_schema() {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        // 1. Filename containing `..` (not a `..` segment) is allowed.
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("manifest.json", opts).unwrap();
+            zw.write_all(
+                r#"{
+                    "schemaVersion": 1,
+                    "format": "paperkite-book-bundle",
+                    "book": { "title": "点号测试", "author": "", "summary": "", "status": "ongoing" },
+                    "volumes": [],
+                    "chapters": [{ "oldId": "ch_1", "volumeOldId": null, "title": "等等..", "order": 0, "entryPath": "chapters/001_等等..txt" }],
+                    "bookOutlines": [],
+                    "volumeOutlines": [],
+                    "chapterOutlines": []
+                }"#
+                .as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("chapters/001_等等..txt", opts).unwrap();
+            zw.write_all("正文内容".as_bytes()).unwrap();
+            zw.finish().unwrap();
+        }
+        let preview = preview_import_book_bundle(&buf.into_inner()).unwrap();
+        assert_eq!(preview.chapter_count, 1);
+        assert_eq!(preview.total_words, 4);
+
+        // 2. Path traversal segment `..` is still rejected.
+        let mut bad_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut bad_buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("chapters/../evil.txt", opts).unwrap();
+            zw.write_all(b"x").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(preview_import_book_bundle(&bad_buf.into_inner()).is_err());
+
+        // 3. Future schemaVersion > SCHEMA_VERSION is rejected.
+        let mut future_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut future_buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("manifest.json", opts).unwrap();
+            zw.write_all(
+                r#"{
+                    "schemaVersion": 999,
+                    "format": "paperkite-book-bundle",
+                    "book": { "title": "未来版本", "author": "", "summary": "", "status": "ongoing" },
+                    "volumes": [],
+                    "chapters": [],
+                    "bookOutlines": [],
+                    "volumeOutlines": [],
+                    "chapterOutlines": []
+                }"#
+                .as_bytes(),
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(preview_import_book_bundle(&future_buf.into_inner()).is_err());
+    }
 }

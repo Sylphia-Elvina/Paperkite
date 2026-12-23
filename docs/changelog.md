@@ -5,6 +5,34 @@
 
 ---
 
+## 2026-12-24 — v1.3.1：全栈架构重构、后端隐藏缺陷修复与历史遗留清理
+
+### 缺陷修复与并发安全加固
+- **实现 `book.json` 同步真三路合并**（`storage/mod.rs`, `sync/engine.rs`, `storage/trash.rs`）：新增本机运行态基线 `.paperkite/sync-bases/<bookId>.json`（不参与同步），在 `run_incremental_sync` 全部收敛出口维护基线并在 Case 3B 合并时传入 `Some(&base)`，根治双端离线删除分卷/章节被另一端静默复活的问题；彻底清理回收站书籍时同步删除孤儿基线。
+- **补齐 `WorkspaceStore` 三层无环并发写锁**（`storage/{mod,workspace,catalog,outline,note,snapshot,trash}.rs`, `sync/{engine,conflict}.rs`）：引入严格单向加锁顺序（`book_lock -> workspace_lock -> snapshot_lock`，网络 I/O 期间零持锁），防止后台同步/导出与前台保存并发读写 `book.json`/`workspace.json`/`daily-stats.json`/快照 `index.json` 丢更新。
+- **修复冲突解决、书包校验、检索替换与笔记导入细节**（`sync/conflict.rs`, `transfer/bundle.rs`, `search/mod.rs`, `storage/catalog.rs`, `storage/snapshot.rs`, `TransferDialog.vue`）：
+  - `resolve_conflict` 补齐大纲与笔记的 `pre-conflict-resolve` 快照及 `\r\n`/`\r` 统一行尾规范化，并将章节冲突重算收窄为单书目录扫描；
+  - `validate_zip_entry_path` 改为按路径段拒绝 `..`（避免误杀文件名含 `..` 的合法章节），`parse_manifest` 补充 `schemaVersion <= SCHEMA_VERSION` 校验；
+  - `replace_in_book` 预编译正则复用并通过内部无自动快照保存路径消除大批量替换产生的冗余 `auto` 快照；
+  - `delete_volume(..., delete_chapters: true)` 消除 N+1 次重读/重存 `book.json`；`delete_snapshot_for_target` 改为先原子更新 `index.json` 再删正文文件；补齐 `TransferDialog` 笔记导入成功后自动关闭弹窗。
+
+### 全栈架构重构
+- **Rust 后端模块化拆分与去重**：
+  - 新增 `src-tauri/src/util.rs` 统一收口 `sha256_hex`、`normalize_line_endings`、`safe_resolve_rel_path` 与摘录截取；`error.rs` 剥离 `Serialize` I/O 副作用，由 `commands/mod.rs` 的 `log_cmd_result` 在 IPC 边界统一记录错误日志；
+  - 将 `commands/mod.rs`（1019 行）按业务域拆分为 `system`/`workspace`/`catalog`/`content`/`snapshot`/`trash`/`search`/`transfer`/`sync` 9 个子模块，抽取 `open_directory` helper，并将大体积 `.zip` 书包预览与导入移入 `spawn_blocking`；
+  - 将 `sync/engine.rs` 拆出 `sync/merge.rs` 与 `sync/path_filter.rs`；将 `transfer/structured.rs` 拆分为 `transfer/structured/{mod,entities,outlines,notes}.rs` 并去除冲突与分卷/章节大纲导入重复代码及 3 处无用 `_as_markdown` 形参；收敛 `storage/trash.rs` 三处清理逻辑为 `purge_trash_dir_unlocked`。
+- **前端核心架构全收口（P1–P6）**：
+  - 公共层：新增 `src/utils/{outlineScope,dateFormat,wordCount,mobilePunctuation}.ts`、`src/composables/usePrivacyFocusArbitration.ts`、`src/styles/modal.css` 与 `base.css` 共享 `.pk-drag-ghost`，并将 `CatalogRenumberModal.vue` 样式收敛为 `scoped`；
+  - Store 层：将 `src/stores/ui.ts`（1231 行）拆分为 99 行零破坏薄门面 + `src/stores/ui/{storage,useAppearanceSettings,useEditorPreferences,useSidebarViewState,useMobileNavigation}.ts`（隐私纯配置与计算迁入 `src/editor/privacyMode.ts`）；将 `workspace.ts` 总纲/标签操作下沉至 `src/stores/workspace/useOutlineAndTagActions.ts` 并新增 `setError`/`clearError`/`refreshWorkspace`/`setSnapshots`/`applyRestoredChapterContent`/`setChapterOutlineContent` 收口全仓直接写状态；
+  - 组件层：抽离 `useAssistPanelModel.ts`、`AssistAppearanceSection.vue` 与 `useSheetDragGesture.ts` 消除 `RightAssistPanel.vue` 与 `MobileBottomSheet.vue` 双端逻辑重复；将 `TransferDialog.vue` 拆分为 `transferHelpers.ts` + `Transfer{ExportPanel,ImportPanel,PreviewList}.vue`；将 `resolveSubsetMoveIndices` 迁入 `listReorder.ts`，抽离 `useTaggedListSidebar.ts` 与 `src/styles/sidebarList.css` 收敛 `EntityListSidebar`/`NoteListSidebar`；将 `OutlineListSidebar.vue` 三视图拆分为 `outline/Outline{Book,Volume,Chapter}Group.vue`。
+
+### 变更与废弃清理
+- **移除 `save_export_file` IPC 命令**（`commands/`, `lib.rs`, `src/api/tauri.ts`, `docs/interfaces.md`，IPC 总数由 79 精简为 78）：原因——已全面由支持双端原生选路径的 `export_and_save` 取代，前端 `src/` 零调用。
+- **彻底移除 `NoteScope::Global` 与 `global-notes/` 分支**（`models/note.rs`, `storage/{mod,workspace,note,trash}.rs`, `sync/{engine,conflict}.rs`, `src/types/models.ts`）：原因——产品架构明确收敛在单书维度「不做全局笔记」，清理遗留空目录创建与死分支。
+- **下线 `src/components/catalog/CatalogContextMenu.vue`**（`CatalogSidebar.vue`）：原因——目录右键菜单已全面迁移至全站统一的 `useContextMenuStore` / `AppContextMenu.vue`，同时消除非 `scoped` 全局 `.ctx-menu` 样式与常驻全局点击监听。
+
+---
+
 ## 2026-12-23 — v1.3.0：大纲快照修复、四类列表批量选择与排序模式重构、全站导入导出重构及双端原生选路径
 
 ### 缺陷修复

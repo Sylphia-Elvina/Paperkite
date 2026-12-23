@@ -1,6 +1,6 @@
 export type BookStatus = "ongoing" | "completed" | "paused" | "archived";
 export type ChapterFormat = "plain" | "markdown";
-export type NoteScope = "book" | "global";
+export type NoteScope = "book";
 export type TrashItemKind = "book" | "chapter" | "entity" | "note";
 export type SearchScope = "all" | "chapters" | "outlines" | "entities" | "notes";
 export type ExportFormat = "txt" | "markdown" | "paperkiteZip";

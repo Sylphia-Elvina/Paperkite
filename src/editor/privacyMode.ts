@@ -19,6 +19,76 @@ export type PrivacyFocusScope =
   | "sentence"
   | "paragraph";
 
+export interface PrivacyModeSettings {
+  enabled: boolean;
+  fadeEnabled: boolean;
+  focusFadeIntensity: number;
+  dimFadeIntensity: number;
+  blurEnabled: boolean;
+  blurIntensity: number;
+  focusScope: PrivacyFocusScope;
+}
+
+export const DEFAULT_PRIVACY_SETTINGS: PrivacyModeSettings = {
+  enabled: false,
+  fadeEnabled: true,
+  focusFadeIntensity: 35,
+  dimFadeIntensity: 82,
+  blurEnabled: false,
+  blurIntensity: 55,
+  focusScope: "visual-line",
+};
+
+export const VALID_PRIVACY_SCOPES = new Set<PrivacyFocusScope>([
+  "visual-line",
+  "visual-line-prev",
+  "sentence",
+  "paragraph",
+]);
+
+export function clampPrivacyFadeIntensity(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+export function clampPrivacyBlurIntensity(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(1, Math.min(100, Math.round(num)));
+}
+
+export function calcPrivacyFadeMix(intensity: number): number {
+  const clamped = clampPrivacyFadeIntensity(intensity, 0);
+  return Math.round((100 - clamped * 0.99) * 10) / 10;
+}
+
+export function migrateLegacyPrivacyFade(legacyFadeIntensity: unknown): {
+  focusFadeIntensity: number;
+  dimFadeIntensity: number;
+} {
+  const num = Number(legacyFadeIntensity);
+  if (!Number.isFinite(num)) {
+    return {
+      focusFadeIntensity: DEFAULT_PRIVACY_SETTINGS.focusFadeIntensity,
+      dimFadeIntensity: DEFAULT_PRIVACY_SETTINGS.dimFadeIntensity,
+    };
+  }
+  const fadeT = Math.max(1, Math.min(100, Math.round(num))) / 100;
+  const legacyDimMix = 34 - fadeT * 29;
+  const legacyFocusMix = 78 - fadeT * 48;
+  return {
+    focusFadeIntensity: clampPrivacyFadeIntensity(
+      (100 - legacyFocusMix) / 0.99,
+      DEFAULT_PRIVACY_SETTINGS.focusFadeIntensity,
+    ),
+    dimFadeIntensity: clampPrivacyFadeIntensity(
+      (100 - legacyDimMix) / 0.99,
+      DEFAULT_PRIVACY_SETTINGS.dimFadeIntensity,
+    ),
+  };
+}
+
 export interface PrivacyEditorConfig {
   active: boolean;
   fadeEnabled: boolean;

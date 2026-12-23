@@ -240,4 +240,101 @@ describe("ui store privacy & persistence", () => {
     expect(fakeDom.cssVars.get("--privacy-dim-color")).toContain("color-mix");
     expect(fakeDom.cssVars.get("--privacy-dim-blur")).not.toBe("0px");
   });
+
+  it("handles mobile page stack push/replace/pop, dedup, and overlay mutual exclusion", () => {
+    const ui = useUiStore();
+    ui.enterMobileBookHub();
+    expect(ui.surface).toBe("book");
+    expect(ui.mobileBookPage).toBe("hub");
+
+    // Overlays are mutually exclusive
+    ui.openMobileLeftDrawer("entities");
+    expect(ui.mobileLeftDrawerOpen).toBe(true);
+    expect(ui.bookLeftTool).toBe("entities");
+    expect(ui.mobileBottomSheetOpen).toBe(false);
+
+    ui.openMobileBottomSheet("appearance");
+    expect(ui.mobileBottomSheetOpen).toBe(true);
+    expect(ui.bookRightTab).toBe("appearance");
+    expect(ui.mobileLeftDrawerOpen).toBe(false);
+    expect(ui.mobileEntityPreview).toBeNull();
+
+    ui.openMobileEntityPreview({ entityId: "ent_1", term: "角色甲" });
+    expect(ui.mobileEntityPreview).toEqual({ entityId: "ent_1", term: "角色甲" });
+    expect(ui.mobileBottomSheetOpen).toBe(false);
+    expect(ui.mobileLeftDrawerOpen).toBe(false);
+
+    // Push clears active overlays and deduplicates identical top detail frame
+    ui.pushMobilePage({
+      page: "detail",
+      detail: { kind: "entity", id: "ent_1" },
+    });
+    expect(ui.mobileEntityPreview).toBeNull();
+    expect(ui.mobileBookPageStack).toHaveLength(1);
+
+    ui.pushMobilePage({
+      page: "detail",
+      detail: { kind: "entity", id: "ent_1" },
+    });
+    expect(ui.mobileBookPageStack).toHaveLength(1);
+
+    // Replace top frame updates current detail in place
+    ui.replaceTopMobilePage({
+      page: "detail",
+      detail: { kind: "note", id: "note_9" },
+    });
+    expect(ui.mobileBookPageStack).toHaveLength(1);
+    expect(ui.mobileBookDetail).toEqual({ kind: "note", id: "note_9" });
+
+    // Appearances detail pushes instead of resetting stack
+    ui.openMobileDetailPage(
+      { kind: "entity-appearances", id: "ent_1", name: "角色甲" },
+    );
+    expect(ui.mobileBookPageStack).toHaveLength(2);
+
+    const back = ui.popMobilePage();
+    expect(back).toEqual({ page: "detail", detail: { kind: "note", id: "note_9" } });
+    expect(ui.mobileBookPageStack).toHaveLength(1);
+
+    ui.leaveMobileBookToLobby();
+    expect(ui.surface).toBe("lobby");
+    expect(ui.mobileBookPageStack).toHaveLength(0);
+    expect(ui.mobileBookPage).toBe("hub");
+  });
+
+  it("isolates per-book sidebar view states across books", () => {
+    const ui = useUiStore();
+    ui.setOutlineGroup("bk_1", "volume");
+    ui.toggleOutlineVolumeCollapse("bk_1", "vol_1");
+    ui.setEntityTagGroup("bk_1", "标签一");
+    ui.setEntityFilterText("bk_1", "角色甲");
+    ui.setNoteTagGroup("bk_1", "标签二");
+    ui.setNoteFilterText("bk_1", "笔记甲");
+
+    const state1 = ui.getBookSidebarState("bk_1");
+    const state2 = ui.getBookSidebarState("bk_2");
+
+    expect(state1).toEqual({
+      outlineGroup: "volume",
+      outlineCollapsedVolumeIds: ["vol_1"],
+      entityTagGroup: "标签一",
+      entityFilterText: "角色甲",
+      noteTagGroup: "标签二",
+      noteFilterText: "笔记甲",
+    });
+    expect(state2).toEqual({
+      outlineGroup: "book",
+      outlineCollapsedVolumeIds: [],
+      entityTagGroup: "__all__",
+      entityFilterText: "",
+      noteTagGroup: "__all__",
+      noteFilterText: "",
+    });
+    expect(ui.isOutlineVolumeCollapsed("bk_1", "vol_1")).toBe(true);
+    expect(ui.isOutlineVolumeCollapsed("bk_2", "vol_1")).toBe(false);
+    expect(ui.isOutlineVolumeCollapsed(null, "vol_1")).toBe(false);
+
+    ui.expandOutlineVolume("bk_1", "vol_1");
+    expect(ui.isOutlineVolumeCollapsed("bk_1", "vol_1")).toBe(false);
+  });
 });

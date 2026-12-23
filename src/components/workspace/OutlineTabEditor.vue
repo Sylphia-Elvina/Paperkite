@@ -4,7 +4,7 @@ import { Eraser, History, Pencil, Trash2, Upload } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import { formatErrorMessage } from "@/utils/error";
 import NovelEditor from "@/components/NovelEditor.vue";
-import { countNovelWords } from "@/editor/createEditor";
+import { countNovelWords } from "@/utils/wordCount";
 import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
 import type { NovelFormatOptions } from "@/editor/novelFormatting";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
@@ -159,9 +159,7 @@ function handleInput(val: string) {
   saveState.value = "dirty";
   const scope = loadedScope ?? props.scope;
   if ("chapter" in scope) {
-    if (ws.currentChapterId === scope.chapter.chapterId) {
-      ws.chapterOutline = val;
-    }
+    ws.setChapterOutlineContent(scope.chapter.chapterId, val);
   }
   emitState();
   if (saveTimer !== null) window.clearTimeout(saveTimer);
@@ -202,8 +200,8 @@ function applyRestoredContent(nextContent: string) {
   content.value = nextContent;
   saveState.value = "saved";
   const scope = loadedScope ?? props.scope;
-  if ("chapter" in scope && ws.currentChapterId === scope.chapter.chapterId) {
-    ws.chapterOutline = nextContent;
+  if ("chapter" in scope) {
+    ws.syncChapterOutlineFromTab(scope.chapter.chapterId, nextContent);
   }
   emitState();
 }
@@ -280,8 +278,8 @@ async function handleClearOutline() {
   if (!ok) return;
   content.value = "";
   const scope = loadedScope ?? props.scope;
-  if ("chapter" in scope && ws.currentChapterId === scope.chapter.chapterId) {
-    ws.chapterOutline = "";
+  if ("chapter" in scope) {
+    ws.setChapterOutlineContent(scope.chapter.chapterId, "");
   }
   await saveNow();
 }

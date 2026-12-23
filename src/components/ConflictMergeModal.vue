@@ -2,9 +2,9 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { AlertTriangle, Check, GitMerge, X } from "@lucide/vue";
 import { useSyncStore } from "@/stores/sync";
-import { formatErrorMessage } from "@/utils/error";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { ConflictItem } from "@/types/models";
+import { formatShortDateTime } from "@/utils/dateFormat";
 import { computeSideBySideBlocks } from "@/utils/diff";
 
 const props = defineProps<{
@@ -105,19 +105,14 @@ async function handleResolve() {
       emit("close");
     }
   } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
+    ws.setError(err);
   } finally {
     resolving.value = false;
   }
 }
 
 function formatTime(iso: string): string {
-  return new Date(iso).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatShortDateTime(iso);
 }
 
 onMounted(async () => {

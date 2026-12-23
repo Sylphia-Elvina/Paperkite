@@ -11,10 +11,10 @@ use crate::models::workspace::BookStatus;
 use crate::models::entity::EntityCard;
 use crate::models::note::{NoteItem, NoteScope};
 use crate::models::{default_schema_version, Extensions, SCHEMA_VERSION};
-use crate::storage::catalog::normalize_line_endings;
 use crate::storage::entity::SaveEntityInput;
 use crate::storage::note::SaveNoteInput;
 use crate::storage::{base64_encode, count_novel_words, WorkspaceStore};
+use crate::util::normalize_line_endings;
 
 use super::chapters::ordered_book_chapters;
 use super::structured::{render_entities_text, render_notes_text};
@@ -321,7 +321,7 @@ pub fn export_book_bundle_zip(
             writer.write_all(&json_bytes)?;
             entities_json_entry = Some(json_path);
 
-            let readable = render_entities_text(&entities, true);
+            let readable = render_entities_text(&entities);
             writer
                 .start_file("entities/设定集.md", file_opts)
                 .map_err(|e| PaperkiteError::InvalidInput(format!("写入可读设定集失败: {e}")))?;
@@ -342,7 +342,7 @@ pub fn export_book_bundle_zip(
             writer.write_all(&json_bytes)?;
             notes_json_entry = Some(json_path);
 
-            let readable = render_notes_text(&notes, true);
+            let readable = render_notes_text(&notes);
             writer
                 .start_file("notes/笔记.md", file_opts)
                 .map_err(|e| PaperkiteError::InvalidInput(format!("写入可读笔记失败: {e}")))?;
@@ -392,15 +392,17 @@ pub fn export_book_bundle_zip(
 }
 
 fn validate_zip_entry_path(path: &str) -> PaperkiteResult<()> {
-    if path.is_empty()
-        || path.starts_with('/')
-        || path.starts_with('\\')
-        || path.contains("..")
-        || path.contains(':')
-    {
+    if path.is_empty() || path.starts_with('/') || path.starts_with('\\') || path.contains(':') {
         return Err(PaperkiteError::InvalidInput(format!(
             "书包包含非法路径: {path}"
         )));
+    }
+    for seg in path.split(|c| c == '/' || c == '\\') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "书包包含非法路径片段: {path}"
+            )));
+        }
     }
     Ok(())
 }
@@ -451,6 +453,12 @@ fn parse_manifest(entries: &HashMap<String, Vec<u8>>) -> PaperkiteResult<BundleM
         return Err(PaperkiteError::InvalidInput(
             "不支持的书包格式标识".into(),
         ));
+    }
+    if manifest.schema_version > SCHEMA_VERSION {
+        return Err(PaperkiteError::UnsupportedSchemaVersion {
+            found: manifest.schema_version,
+            supported: SCHEMA_VERSION,
+        });
     }
     Ok(manifest)
 }

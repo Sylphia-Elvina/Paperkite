@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { moveIdInSubset, reorderSubsetInGlobalList } from "@/utils/listReorder";
+import {
+  moveIdInSubset,
+  reorderSubsetInGlobalList,
+  resolveSubsetMoveIndices,
+} from "@/utils/listReorder";
 
 describe("listReorder", () => {
   it("reorders items directly when visible list equals global list", () => {
@@ -30,5 +34,16 @@ describe("listReorder", () => {
     expect(moveIdInSubset(all, visible, "c", 1)).toBeNull();
     expect(moveIdInSubset(all, visible, "b", -1)).toEqual(["b", "x", "a", "y", "c"]);
     expect(moveIdInSubset(all, visible, "b", 1)).toEqual(["a", "x", "c", "y", "b"]);
+  });
+
+  it("resolves single-item subset move indices and rejects invalid diffs", () => {
+    expect(resolveSubsetMoveIndices(["a", "b", "c", "d"], ["b", "c", "a", "d"])).toEqual([0, 2]);
+    expect(resolveSubsetMoveIndices(["a", "b", "c", "d"], ["a", "d", "b", "c"])).toEqual([3, 1]);
+    expect(resolveSubsetMoveIndices(["a", "b", "c"], ["b", "a", "c"])).toEqual([0, 1]);
+    expect(resolveSubsetMoveIndices(["a", "b", "c"], ["a", "b", "c"])).toBeNull();
+    expect(resolveSubsetMoveIndices([], [])).toBeNull();
+    expect(resolveSubsetMoveIndices(["a"], ["a"])).toBeNull();
+    expect(resolveSubsetMoveIndices(["a", "b"], ["a", "b", "c"])).toBeNull();
+    expect(resolveSubsetMoveIndices(["a", "b", "c", "d"], ["b", "a", "d", "c"])).toBeNull();
   });
 });

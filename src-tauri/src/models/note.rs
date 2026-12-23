@@ -8,7 +8,6 @@ use super::{default_schema_version, Extensions};
 pub enum NoteScope {
     #[default]
     Book,
-    Global,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

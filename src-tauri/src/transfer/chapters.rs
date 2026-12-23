@@ -3,7 +3,7 @@ use regex::Regex;
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::{BookMeta, ChapterMeta};
 use crate::models::note::NoteScope;
-use crate::storage::catalog::normalize_line_endings;
+use crate::util::normalize_line_endings;
 use crate::storage::{count_novel_words, WorkspaceStore};
 
 use super::structured::{render_entities_text, render_notes_text, render_outlines_text};
@@ -205,7 +205,7 @@ pub fn export_text_common(
 
             if options.include_outlines {
                 let (outlines_text, _, outline_words, _) =
-                    render_outlines_text(store, book_id, None, as_markdown)?;
+                    render_outlines_text(store, book_id, None)?;
                 if !outlines_text.trim().is_empty() {
                     word_count += outline_words;
                     if as_markdown {
@@ -219,7 +219,7 @@ pub fn export_text_common(
             if options.include_entities {
                 let entities = store.list_entities(book_id)?;
                 if !entities.is_empty() {
-                    let entities_text = render_entities_text(&entities, as_markdown);
+                    let entities_text = render_entities_text(&entities);
                     word_count += count_novel_words(&entities_text);
                     if as_markdown {
                         parts.push(format!("# 附录：设定集\n\n{entities_text}"));
@@ -232,7 +232,7 @@ pub fn export_text_common(
             if options.include_notes {
                 let notes = store.list_notes(NoteScope::Book, Some(book_id))?;
                 if !notes.is_empty() {
-                    let notes_text = render_notes_text(&notes, as_markdown);
+                    let notes_text = render_notes_text(&notes);
                     word_count += count_novel_words(&notes_text);
                     if as_markdown {
                         parts.push(format!("# 附录：笔记\n\n{notes_text}"));
@@ -259,7 +259,7 @@ pub fn export_text_common(
             if selected.is_empty() {
                 return Err(PaperkiteError::InvalidInput("当前没有可导出的设定".into()));
             }
-            let content = render_entities_text(&selected, as_markdown);
+            let content = render_entities_text(&selected);
             let words = count_novel_words(&content);
             let base = if selected.len() == 1 {
                 sanitize_filename(&selected[0].name)
@@ -275,7 +275,7 @@ pub fn export_text_common(
         }
         ExportScope::Outlines { scopes } => {
             let (content, count, words, suggested_base) =
-                render_outlines_text(store, book_id, scopes.as_deref(), as_markdown)?;
+                render_outlines_text(store, book_id, scopes.as_deref())?;
             if count == 0 {
                 return Err(PaperkiteError::InvalidInput("当前没有可导出的大纲".into()));
             }
@@ -301,7 +301,7 @@ pub fn export_text_common(
             if selected.is_empty() {
                 return Err(PaperkiteError::InvalidInput("当前没有可导出的笔记".into()));
             }
-            let content = render_notes_text(&selected, as_markdown);
+            let content = render_notes_text(&selected);
             let words = count_novel_words(&content);
             let base = if selected.len() == 1 {
                 sanitize_filename(&selected[0].title)

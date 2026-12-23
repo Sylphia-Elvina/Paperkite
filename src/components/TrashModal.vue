@@ -6,7 +6,7 @@ import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.v
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { TrashItemKind } from "@/types/models";
-import { formatErrorMessage } from "@/utils/error";
+import { formatShortDateTime } from "@/utils/dateFormat";
 
 const emit = defineEmits<{
   (e: "close"): void;
@@ -34,12 +34,7 @@ const KIND_LABEL: Record<TrashItemKind, string> = {
 };
 
 function formatTime(iso: string): string {
-  return new Date(iso).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatShortDateTime(iso);
 }
 
 function remainingRetentionLabel(deletedAt: string): string | null {
@@ -81,7 +76,7 @@ async function handleRetentionChange(nextRaw: string) {
   }
 
   if (!isTauriRuntime()) {
-    ws.trashConfig = { ...ws.trashConfig, autoPurgeDays: nextDays };
+    await ws.updateTrashConfig(nextDays);
     return;
   }
 
@@ -89,7 +84,7 @@ async function handleRetentionChange(nextRaw: string) {
   try {
     await ws.updateTrashConfig(nextDays);
   } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
+    ws.setError(err);
   } finally {
     updatingRetention.value = false;
   }

@@ -34,12 +34,13 @@
 | `docs/progress.md` | 当前版本、已完成的重大功能总览与后续计划 |
 | `docs/interfaces.md` | 现行 Tauri IPC 命令、核心数据 Schema 与后端 Trait 台账 |
 | `docs/changelog.md` | 近期功能演进、接口变更及废弃原因记录（较早历史归档至 `docs/archive/`） |
+| `docs/issues.md` | 日常问题清单与功能灵感收集本 |
 
 ## 跨对话协作与文档维护约定
 
 - **开工同步**：新对话承接开发任务前，先阅读 `docs/progress.md` 了解当前状态，再按涉及模块查阅 `docs/design.md` 与 `docs/interfaces.md`。
 - **变更回写流程**：凡本次改动涉及任一现行文档（含 `docs/` 下各文档及 `AGENTS.md` 本身）所记载的功能架构、接口与 Schema、工程约定、开发/构建/发版流程或阶段状态，必须在同一轮变更中当场同步回写所有受影响的文档（不得留待后续补充），并在回复中列出更新的文档清单与改动摘要。
 - **文档瘦身与历史留存**：
-  - `AGENTS.md`（建议 ≤ 150 行）、`docs/progress.md`（建议 ≤ 120 行）、`docs/interfaces.md` 与 `docs/design.md` 均只保留当前有效内容；已完成阶段的细碎任务在阶段结束时浓缩为一行里程碑。
+  - `AGENTS.md`（建议 ≤ 150 行）、`docs/progress.md`（建议 ≤ 80 行，仅保留版本状态、一句话能力索引与待办，不复述设计细节）、`docs/interfaces.md` 与 `docs/design.md`（只记产品边界、架构协议与防踩坑不变量，不抄源码像素/菜单/微交互实现细节）均只保留当前有效内容。
   - 从现行文档移除废弃接口、作废方案或旧约定时，同步在 `docs/changelog.md` 留下一条简明的变更与原因记录。
   - `docs/changelog.md` 超过约 300 行时，可将较早阶段记录归档至 `docs/archive/`并在回复中列出（归档目录日常开发无需加载）。

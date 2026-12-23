@@ -26,8 +26,8 @@ import NoteTabEditor from "@/components/workspace/NoteTabEditor.vue";
 import OutlineListSidebar from "@/components/workspace/OutlineListSidebar.vue";
 import OutlineTabEditor from "@/components/workspace/OutlineTabEditor.vue";
 import RightAssistPanel from "@/components/workspace/RightAssistPanel.vue";
+import { usePrivacyFocusArbitration } from "@/composables/usePrivacyFocusArbitration";
 import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
-import type { PrivacyEditorConfig } from "@/editor/privacyMode";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useUiStore, type BookLeftTool } from "@/stores/ui";
 import { useWorkspaceStore, type EditorTab } from "@/stores/workspace";
@@ -56,42 +56,13 @@ const docTabsRef = ref<HTMLElement | null>(null);
 const canScrollTabsLeft = ref(false);
 const canScrollTabsRight = ref(false);
 let tabsResizeObserver: ResizeObserver | null = null;
-const privacyFocusTarget = ref<"body" | "title" | "plot">("body");
-
-const bodyPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
-  active: ui.isPrivacyActive,
-  fadeEnabled: ui.privacy.fadeEnabled,
-  blurEnabled: ui.privacy.blurEnabled,
-  focusScope: ui.privacy.focusScope,
-  dimWhenUnfocused: false,
-  forceDimAll: privacyFocusTarget.value !== "body",
-}));
-
-const plotPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
-  active: ui.isPrivacyActive,
-  fadeEnabled: ui.privacy.fadeEnabled,
-  blurEnabled: ui.privacy.blurEnabled,
-  focusScope: ui.privacy.focusScope,
-  dimWhenUnfocused: true,
-  forceDimAll: false,
-}));
-
-function handleChapterTitleBlur() {
-  if (privacyFocusTarget.value === "title") {
-    privacyFocusTarget.value = "body";
-  }
-  void commitChapterTitle();
-}
-
-function handlePlotFocusOut(event: FocusEvent) {
-  const host = event.currentTarget as HTMLElement | null;
-  const next = event.relatedTarget as Node | null;
-  if (!host || !next || !host.contains(next)) {
-    if (privacyFocusTarget.value === "plot") {
-      privacyFocusTarget.value = "body";
-    }
-  }
-}
+const {
+  privacyFocusTarget,
+  bodyPrivacyConfig,
+  plotPrivacyConfig,
+  handleChapterTitleBlur,
+  handlePlotFocusOut,
+} = usePrivacyFocusArbitration(() => commitChapterTitle());
 
 const leftTools: Array<{ id: BookLeftTool; label: string; icon: typeof FileText }> = [
   { id: "catalog", label: "章节", icon: FileText },

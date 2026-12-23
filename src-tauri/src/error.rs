@@ -38,12 +38,9 @@ struct SerializedError {
     message: String,
 }
 
-impl Serialize for PaperkiteError {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let code = match self {
+impl PaperkiteError {
+    pub fn code(&self) -> &'static str {
+        match self {
             PaperkiteError::Io(_) => "IO_ERROR",
             PaperkiteError::Serde(_) => "SERDE_ERROR",
             PaperkiteError::NotFound(_) => "NOT_FOUND",
@@ -52,10 +49,20 @@ impl Serialize for PaperkiteError {
             PaperkiteError::Sync(_) => "SYNC_ERROR",
             PaperkiteError::Network(_) => "NETWORK_ERROR",
             PaperkiteError::RateLimited { .. } => "RATE_LIMITED",
-        };
-        let message = self.to_string();
-        crate::logging::log_backend_error(code, &message);
-        SerializedError { code, message }.serialize(serializer)
+        }
+    }
+}
+
+impl Serialize for PaperkiteError {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        SerializedError {
+            code: self.code(),
+            message: self.to_string(),
+        }
+        .serialize(serializer)
     }
 }
 

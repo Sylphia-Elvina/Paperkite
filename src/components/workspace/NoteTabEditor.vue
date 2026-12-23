@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { History, Trash2, Upload } from "@lucide/vue";
 import NovelEditor from "@/components/NovelEditor.vue";
 import ChipListEditor from "@/components/common/ChipListEditor.vue";
-import { countNovelWords } from "@/editor/createEditor";
+import { countNovelWords } from "@/utils/wordCount";
 import type { NovelFormatOptions } from "@/editor/novelFormatting";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";

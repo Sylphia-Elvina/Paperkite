@@ -1,39 +1,19 @@
 <script setup lang="ts">
-import { computed, ref, watch, type Component } from "vue";
-import { copyTextToClipboard } from "@/utils/clipboard";
-import { formatErrorMessage } from "@/utils/error";
+import { ref, watch } from "vue";
 import {
-  AlignLeft,
-  Copy,
-  Eye,
-  EyeOff,
-  History,
   LayoutGrid,
   Maximize2,
   Palette,
-  PanelTopClose,
-  PanelTopOpen,
-  RotateCcw,
   Search,
-  Shield,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
 } from "@lucide/vue";
-import { api } from "@/api/tauri";
+import AssistAppearanceSection from "@/components/workspace/AssistAppearanceSection.vue";
 import PrivacyModePanel from "@/components/workspace/PrivacyModePanel.vue";
-import QuickToolsConfigModal, {
-  type QuickToolMeta,
-} from "@/components/workspace/QuickToolsConfigModal.vue";
-import { countMentionedEntities } from "@/editor/entityMatcher";
-import {
-  useUiStore,
-  type BookRightTab,
-  type FontPreset,
-  type QuickToolId,
-} from "@/stores/ui";
+import QuickToolsConfigModal from "@/components/workspace/QuickToolsConfigModal.vue";
+import { useAssistPanelModel } from "@/composables/useAssistPanelModel";
+import { useUiStore, type BookRightTab } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { EntityCard } from "@/types/models";
 
 const props = withDefaults(
   defineProps<{
@@ -69,54 +49,53 @@ const railTabs: Array<{ id: BookRightTab; label: string; icon: typeof LayoutGrid
   { id: "appearance", label: "外观", icon: Palette },
 ];
 
-const fontOptions: Array<{ value: FontPreset; label: string }> = [
-  { value: "sans", label: "黑体" },
-  { value: "serif", label: "宋体" },
-  { value: "kai", label: "文楷" },
-];
-
-const todayMinutes = computed(() => Math.floor(ws.todayActiveSeconds / 60));
 const showToolsConfig = ref(false);
 const generalSubpage = ref<"root" | "privacy">("root");
 
-const effectiveDocKind = computed(() => props.activeDocKind ?? ws.activeTab?.kind ?? null);
+function openBookSearch() {
+  ui.bookLeftTool = "search";
+  ui.leftSidebarOpen = true;
+}
 
-const isChapterDoc = computed(() => effectiveDocKind.value === "chapter" && Boolean(ws.currentChapter));
-const isOutlineDoc = computed(() => effectiveDocKind.value === "outline");
-const isNoteDoc = computed(() => effectiveDocKind.value === "note");
-const isWritableTextDoc = computed(() => isChapterDoc.value || isOutlineDoc.value || isNoteDoc.value);
-
-const docWordLabel = computed(() => {
-  if (isOutlineDoc.value) return "大纲字数";
-  if (isNoteDoc.value) return "笔记字数";
-  return "本章字数";
-});
-
-const docWordCount = computed(() => {
-  if (isChapterDoc.value) return ws.currentChapterWords;
-  if (isOutlineDoc.value || isNoteDoc.value) return props.activeDocWordCount;
-  return 0;
-});
-
-const appearancesTitle = computed(() => {
-  if (isOutlineDoc.value) return "大纲出场设定";
-  if (isNoteDoc.value) return "笔记出场设定";
-  return "本章出场设定";
-});
-
-const mentionedEntities = computed<Array<{ card: EntityCard; count: number }>>(() => {
-  if (isChapterDoc.value) {
-    return ws.mentionedEntitiesInCurrentChapter;
-  }
-  if (!isOutlineDoc.value && !isNoteDoc.value) return [];
-  const counts = countMentionedEntities(ws.entityMatcher, props.activeDocContent);
-  const items: Array<{ card: EntityCard; count: number }> = [];
-  for (const [id, count] of counts.entries()) {
-    const card = ws.entityById.get(id);
-    if (card) items.push({ card, count });
-  }
-  items.sort((a, b) => b.count - a.count);
-  return items;
+const {
+  isChapterDoc,
+  isWritableTextDoc,
+  docWordLabel,
+  docWordCount,
+  appearancesTitle,
+  mentionedEntities,
+  todayMinutes,
+  toolMetas,
+  visibleTools,
+} = useAssistPanelModel({
+  docKind: () => props.activeDocKind ?? ws.activeTab?.kind ?? null,
+  docWordCount: () => props.activeDocWordCount,
+  docContent: () => props.activeDocContent,
+  canOpenSnapshots: () => props.canOpenSnapshots,
+  canFormatDoc: () => props.canFormatDoc,
+  canCopyDoc: () => props.canCopyDoc,
+  onCopyDoc: () => emit("copy-doc"),
+  onOpenSnapshots: () => emit("open-snapshots"),
+  onFormatDoc: () => emit("format-doc"),
+  onOpenPrivacy: () => {
+    generalSubpage.value = "privacy";
+  },
+  extraTools: () => ({
+    focus: {
+      id: "focus",
+      label: "专注模式",
+      icon: Maximize2,
+      title: "沉浸专注写作模式 (Esc 退出)",
+      onClick: () => ui.toggleFocusMode(),
+    },
+    search: {
+      id: "search",
+      label: "本书查找",
+      icon: Search,
+      title: "在本书内查找或批量替换",
+      onClick: () => openBookSearch(),
+    },
+  }),
 });
 
 watch(
@@ -127,157 +106,6 @@ watch(
     }
   },
 );
-
-interface DesktopQuickToolItem extends QuickToolMeta {
-  title: string;
-  disabled?: boolean;
-  active?: boolean;
-  displayLabel?: string;
-  displayIcon?: Component;
-  onClick: () => void;
-}
-
-async function handleQuickCopyChapter() {
-  if (!isChapterDoc.value) {
-    if (isOutlineDoc.value || isNoteDoc.value) {
-      emit("copy-doc");
-      return;
-    }
-    ws.showToast("请先打开章节、大纲或笔记再复制");
-    return;
-  }
-  if (!ws.currentBook || !ws.currentChapterId) {
-    ws.showToast("请先打开一个章节再复制");
-    return;
-  }
-  await ws.flushPendingSaves();
-  try {
-    const out = await api.exportBook({
-      bookId: ws.currentBook.id,
-      scope: { chapter: { chapterId: ws.currentChapterId } },
-      format: "txt",
-      options: {
-        indentParagraphs: ui.typography.firstLineIndent,
-        blankLineBetweenParagraphs: ui.typography.paragraphBlankLine,
-        includeTitles: true,
-      },
-    });
-    const copied = await copyTextToClipboard(out.content);
-    if (!copied) {
-      throw new Error("写入剪贴板失败，请重试");
-    }
-    ws.showToast(`已复制本章全文（${out.wordCount.toLocaleString()} 字）`);
-  } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
-  }
-}
-
-function openBookSearch() {
-  ui.bookLeftTool = "search";
-  ui.leftSidebarOpen = true;
-}
-
-const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | undefined>>(() => ({
-  copy: {
-    id: "copy",
-    label: "一键复制",
-    icon: Copy,
-    title: isOutlineDoc.value
-      ? "一键复制当前大纲内容"
-      : isNoteDoc.value
-        ? "一键复制当前笔记内容"
-        : "一键复制当前章节正文",
-    disabled: !(isChapterDoc.value || props.canCopyDoc),
-    onClick: () => void handleQuickCopyChapter(),
-  },
-  snapshots: {
-    id: "snapshots",
-    label: "历史快照",
-    icon: History,
-    title: "查看当前文档历史快照与差异对比",
-    disabled: !(isChapterDoc.value || props.canOpenSnapshots),
-    onClick: () => emit("open-snapshots"),
-  },
-  pure: {
-    id: "pure",
-    label: "纯净模式",
-    displayLabel: ui.pureMode ? "纯净已开" : "纯净模式",
-    icon: Eye,
-    displayIcon: ui.pureMode ? EyeOff : Eye,
-    active: ui.pureMode && (isChapterDoc.value || isOutlineDoc.value),
-    disabled: !(isChapterDoc.value || isOutlineDoc.value),
-    title: "纯净模式：一键隐藏或恢复设定词高亮（适用于章节与大纲）",
-    onClick: () => {
-      ui.pureMode = !ui.pureMode;
-    },
-  },
-  privacy: {
-    id: "privacy",
-    label: "隐私模式",
-    displayLabel: ui.isPrivacyActive ? "隐私已开" : "隐私模式",
-    icon: Shield,
-    displayIcon: ui.isPrivacyActive ? ShieldCheck : Shield,
-    active: ui.isPrivacyActive && isChapterDoc.value,
-    disabled: !isChapterDoc.value,
-    title: "隐私模式：配置淡色隐身、景深模糊与焦点范围（仅正文页生效）",
-    onClick: () => {
-      generalSubpage.value = "privacy";
-    },
-  },
-  plot: {
-    id: "plot",
-    label: "章纲",
-    icon: PanelTopOpen,
-    displayIcon: ui.plotCardHidden ? PanelTopClose : PanelTopOpen,
-    active: !ui.plotCardHidden && isChapterDoc.value,
-    disabled: !isChapterDoc.value,
-    title: "章纲：显示或隐藏正文顶部的「章纲」栏（仅正文页生效）",
-    onClick: () => {
-      ui.plotCardHidden = !ui.plotCardHidden;
-    },
-  },
-  focus: {
-    id: "focus",
-    label: "专注模式",
-    icon: Maximize2,
-    title: "沉浸专注写作模式 (Esc 退出)",
-    onClick: () => ui.toggleFocusMode(),
-  },
-  search: {
-    id: "search",
-    label: "本书查找",
-    icon: Search,
-    title: "在本书内查找或批量替换",
-    onClick: () => openBookSearch(),
-  },
-  format: {
-    id: "format",
-    label: "一键排版",
-    icon: AlignLeft,
-    title: "按当前缩进与段间空行设置规范排版当前文档（支持 Ctrl+Z 撤销）",
-    disabled: !(isChapterDoc.value || props.canFormatDoc),
-    onClick: () => emit("format-doc"),
-  },
-  theme: undefined,
-  trash: undefined,
-}));
-
-const desktopToolMetas = computed<QuickToolMeta[]>(() =>
-  Object.values(desktopToolRegistry.value)
-    .filter((item): item is DesktopQuickToolItem => Boolean(item))
-    .map(({ id, label, icon }) => ({ id, label, icon })),
-);
-
-const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
-  const hidden = new Set(ui.hiddenQuickTools);
-  const items: DesktopQuickToolItem[] = [];
-  for (const id of ui.quickToolOrder) {
-    if (hidden.has(id)) continue;
-    const item = desktopToolRegistry.value[id];
-    if (item) items.push(item);
-  }
-  return items;
-});
 </script>
 
 <template>
@@ -352,12 +180,12 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
               </button>
             </div>
 
-            <div v-if="visibleDesktopTools.length === 0" class="muted-note">
+            <div v-if="visibleTools.length === 0" class="muted-note">
               已隐藏全部常用功能，点击右上角「自定义」重新开启。
             </div>
             <div v-else class="tools-grid">
               <button
-                v-for="tool in visibleDesktopTools"
+                v-for="tool in visibleTools"
                 :key="tool.id"
                 class="tool-tile"
                 :class="{ active: tool.active }"
@@ -406,115 +234,7 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
 
       <!-- Tab 3: Appearance (Inline Typography & Daytime Theme preference) -->
       <div v-else class="panel-scroll">
-        <div class="block-head">
-          <span>外观与排版</span>
-          <button class="tiny-link" title="恢复默认排版" @click="ui.resetTypography()">
-            <RotateCcw :size="12" />
-            <span>重置</span>
-          </button>
-        </div>
-
-        <div class="ctrl-group">
-          <span class="ctrl-lbl">主题</span>
-          <div class="seg-row">
-            <button
-              class="seg-btn"
-              :class="{ active: ui.theme === 'light' }"
-              @click="ui.setTheme('light')"
-            >
-              纯白
-            </button>
-            <button
-              class="seg-btn"
-              :class="{ active: ui.theme === 'paper' }"
-              @click="ui.setTheme('paper')"
-            >
-              暖纸
-            </button>
-            <button
-              class="seg-btn"
-              :class="{ active: ui.theme === 'dark' }"
-              @click="ui.setTheme('dark')"
-            >
-              暗黑
-            </button>
-          </div>
-        </div>
-
-        <div class="ctrl-group">
-          <span class="ctrl-lbl">正文字体</span>
-          <div class="seg-row">
-            <button
-              v-for="opt in fontOptions"
-              :key="opt.value"
-              class="seg-btn"
-              :class="{ active: ui.typography.fontPreset === opt.value }"
-              @click="ui.typography.fontPreset = opt.value"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
-        </div>
-
-        <label class="ctrl-group">
-          <div class="ctrl-row-head">
-            <span>字号</span>
-            <strong>{{ ui.typography.fontSize }}px</strong>
-          </div>
-          <input v-model.number="ui.typography.fontSize" type="range" min="13" max="24" step="1" />
-        </label>
-
-        <label class="ctrl-group">
-          <div class="ctrl-row-head">
-            <span>行距</span>
-            <strong>{{ ui.typography.lineHeight.toFixed(2) }}</strong>
-          </div>
-          <input
-            v-model.number="ui.typography.lineHeight"
-            type="range"
-            min="1.4"
-            max="2.4"
-            step="0.05"
-          />
-        </label>
-
-        <label class="ctrl-group">
-          <div class="ctrl-row-head">
-            <span>段距</span>
-            <strong>{{ ui.typography.paragraphSpacing.toFixed(1) }}em</strong>
-          </div>
-          <input
-            v-model.number="ui.typography.paragraphSpacing"
-            type="range"
-            min="0"
-            max="2.0"
-            step="0.1"
-          />
-        </label>
-
-        <label class="ctrl-group">
-          <div class="ctrl-row-head">
-            <span>版心宽度</span>
-            <strong>{{ ui.typography.maxWidth }}px</strong>
-          </div>
-          <input
-            v-model.number="ui.typography.maxWidth"
-            type="range"
-            min="560"
-            max="960"
-            step="20"
-          />
-        </label>
-
-        <label class="check-row">
-          <input v-model="ui.typography.firstLineIndent" type="checkbox" />
-          <span>首行缩进</span>
-        </label>
-
-        <label class="check-row">
-          <input v-model="ui.typography.paragraphBlankLine" type="checkbox" />
-          <span>段间空行</span>
-        </label>
+        <AssistAppearanceSection show-max-width compact-labels />
       </div>
     </aside>
 
@@ -535,7 +255,7 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
 
     <QuickToolsConfigModal
       v-if="showToolsConfig"
-      :tools="desktopToolMetas"
+      :tools="toolMetas"
       @close="showToolsConfig = false"
     />
   </div>
@@ -734,62 +454,6 @@ const visibleDesktopTools = computed<DesktopQuickToolItem[]>(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.ctrl-group {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.ctrl-lbl {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.ctrl-row-head {
-  display: flex;
-  justify-content: space-between;
-}
-
-.ctrl-row-head strong {
-  color: var(--text-primary);
-  font-weight: 500;
-}
-
-.seg-row {
-  display: flex;
-  gap: 4px;
-  padding: 3px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-card);
-}
-
-.seg-btn {
-  flex: 1;
-  padding: 5px 4px;
-  border-radius: 4px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.seg-btn.active {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-}
-
-.check-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  padding-top: 4px;
 }
 
 .right-rail {

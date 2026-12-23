@@ -24,8 +24,8 @@ import MobileEntityPreviewSheet from "@/components/mobile/MobileEntityPreviewShe
 import MobileLeftDrawer from "@/components/mobile/MobileLeftDrawer.vue";
 import MobilePunctuationBar from "@/components/mobile/MobilePunctuationBar.vue";
 import { useMobileEdgeSwipe } from "@/composables/useMobileEdgeSwipe";
+import { usePrivacyFocusArbitration } from "@/composables/usePrivacyFocusArbitration";
 import type { EntityCursorPayload } from "@/editor/entityHighlight";
-import type { PrivacyEditorConfig } from "@/editor/privacyMode";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
@@ -57,43 +57,14 @@ const novelEditorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
 const canUndo = ref(false);
 const canRedo = ref(false);
 const cursorEntityHit = ref<EntityCursorPayload | null>(null);
-const privacyFocusTarget = ref<"body" | "title" | "plot">("body");
 const moveVolumeChapter = ref<ChapterMeta | null>(null);
-
-const bodyPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
-  active: ui.isPrivacyActive,
-  fadeEnabled: ui.privacy.fadeEnabled,
-  blurEnabled: ui.privacy.blurEnabled,
-  focusScope: ui.privacy.focusScope,
-  dimWhenUnfocused: false,
-  forceDimAll: privacyFocusTarget.value !== "body",
-}));
-
-const plotPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
-  active: ui.isPrivacyActive,
-  fadeEnabled: ui.privacy.fadeEnabled,
-  blurEnabled: ui.privacy.blurEnabled,
-  focusScope: ui.privacy.focusScope,
-  dimWhenUnfocused: true,
-  forceDimAll: false,
-}));
-
-function handleChapterTitleBlur() {
-  if (privacyFocusTarget.value === "title") {
-    privacyFocusTarget.value = "body";
-  }
-  void commitChapterTitle();
-}
-
-function handlePlotFocusOut(event: FocusEvent) {
-  const host = event.currentTarget as HTMLElement | null;
-  const next = event.relatedTarget as Node | null;
-  if (!host || !next || !host.contains(next)) {
-    if (privacyFocusTarget.value === "plot") {
-      privacyFocusTarget.value = "body";
-    }
-  }
-}
+const {
+  privacyFocusTarget,
+  bodyPrivacyConfig,
+  plotPrivacyConfig,
+  handleChapterTitleBlur,
+  handlePlotFocusOut,
+} = usePrivacyFocusArbitration(() => commitChapterTitle());
 
 const cursorEntityCard = computed<EntityCard | null>(() => {
   if (!cursorEntityHit.value) return null;

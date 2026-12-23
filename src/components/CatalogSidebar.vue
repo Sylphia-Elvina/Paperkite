@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -15,19 +15,18 @@ import {
   FolderPlus,
   GripVertical,
   Hash,
+  History,
   ListChecks,
   ListOrdered,
   MinusSquare,
   MoreHorizontal,
   MoreVertical,
+  Pencil,
   Sparkles,
   Square,
   Trash2,
   Upload,
 } from "@lucide/vue";
-import CatalogContextMenu, {
-  type CatalogContextMenuState,
-} from "@/components/catalog/CatalogContextMenu.vue";
 import CatalogNumberingPopover from "@/components/catalog/CatalogNumberingPopover.vue";
 import CatalogRenumberModal from "@/components/catalog/CatalogRenumberModal.vue";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
@@ -80,12 +79,19 @@ const renameValue = ref("");
 let submittingRename = false;
 
 // Popover, menu, sort & batch selection states
-const contextMenu = ref<CatalogContextMenuState | null>(null);
+const menuTargetKey = ref<string | null>(null);
 const showNumberingPopover = ref(false);
 const renumberPreviewItems = ref<RenumberChangeItem[] | null>(null);
 const applyingRenumber = ref(false);
 const sortMode = ref(false);
 const showBatchMoveModal = ref(false);
+
+watch(
+  () => ctxMenu.menu,
+  (m) => {
+    if (!m) menuTargetKey.value = null;
+  },
+);
 
 const selection = useListSelection({
   longPressEnabled: () =>
@@ -117,7 +123,7 @@ const {
     selection.active.value,
   disableTouchBodyDrag: () => true,
   onDragActivated: () => {
-    closeContextMenu();
+    ctxMenu.close();
     showNumberingPopover.value = false;
   },
   getCurrentBook: () => ws.currentBook,
@@ -143,14 +149,14 @@ function volumeChapterIds(volumeId: string): string[] {
 }
 
 function enterSelectionMode() {
-  closeContextMenu();
+  ctxMenu.close();
   showNumberingPopover.value = false;
   sortMode.value = false;
   selection.enter();
 }
 
 function enterSortMode() {
-  closeContextMenu();
+  ctxMenu.close();
   showNumberingPopover.value = false;
   selection.exit();
   sortMode.value = true;
@@ -182,7 +188,7 @@ function exitActiveMode(): boolean {
 
 function openImportChapters() {
   if (!ws.currentBook) return;
-  closeContextMenu();
+  ctxMenu.close();
   launcher.openTransfer({
     mode: "import-chapters",
     bookId: ws.currentBook.id,
@@ -192,7 +198,7 @@ function openImportChapters() {
 
 function openExportAllChapters() {
   if (!ws.currentBook) return;
-  closeContextMenu();
+  ctxMenu.close();
   launcher.openTransfer({
     mode: "export-chapters",
     bookId: ws.currentBook.id,
@@ -203,7 +209,7 @@ function openExportAllChapters() {
 }
 
 function toggleNumberingPopover() {
-  closeContextMenu();
+  ctxMenu.close();
   showNumberingPopover.value = !showNumberingPopover.value;
 }
 
@@ -271,15 +277,15 @@ function buildCatalogMoreItems(includeNewVolume: boolean): ContextMenuEntry[] {
 }
 
 function openDesktopCatalogMenu(event: MouseEvent) {
-  closeContextMenu();
   showNumberingPopover.value = false;
+  menuTargetKey.value = null;
   const btn = event.currentTarget as HTMLElement | null;
   ctxMenu.toggleNearElement(btn, buildCatalogMoreItems(false), { align: "right", menuWidth: 196 });
 }
 
 function openDrawerCatalogMenu(event: MouseEvent) {
-  closeContextMenu();
   showNumberingPopover.value = false;
+  menuTargetKey.value = null;
   const btn = event.currentTarget as HTMLElement | null;
   ctxMenu.toggleNearElement(btn, buildCatalogMoreItems(true), { align: "right", menuWidth: 196 });
 }
@@ -314,13 +320,13 @@ async function handleSaveNumberingOverride(next: BookNumberingOverride) {
 }
 
 function openCreateVolumeModal() {
-  closeContextMenu();
+  ctxMenu.close();
   showNumberingPopover.value = false;
   createModalState.value = { kind: "volume" };
 }
 
 function openCreateChapterModal(volumeId?: string | null) {
-  closeContextMenu();
+  ctxMenu.close();
   showNumberingPopover.value = false;
   createModalState.value = { kind: "chapter", defaultVolumeId: volumeId };
 }
@@ -349,7 +355,7 @@ async function handleCreateModalSubmit(payload: CreateModalPayload) {
 }
 
 async function startRename(kind: "volume" | "chapter", id: string, currentTitle: string) {
-  closeContextMenu();
+  ctxMenu.close();
   renamingTarget.value = { kind, id };
   renameValue.value = currentTitle;
   submittingRename = false;
@@ -390,7 +396,7 @@ async function handleSelectChapter(ch: ChapterMeta) {
     selection.toggle(ch.id);
     return;
   }
-  closeContextMenu();
+  ctxMenu.close();
   if (ui.isMobileViewport) {
     if (ui.mobileLeftDrawerOpen) {
       ui.openMobileLeftDetail({ kind: "chapter", chapterId: ch.id });
@@ -406,12 +412,12 @@ async function handleSelectChapter(ch: ChapterMeta) {
 
 function handleToggleVolume(vol: VolumeMeta) {
   if (consumeSuppressedClick()) return;
-  closeContextMenu();
+  ctxMenu.close();
   void ws.toggleVolumeCollapse(vol.id);
 }
 
 async function handleDeleteVolume(vol: VolumeMeta) {
-  closeContextMenu();
+  ctxMenu.close();
   const chs = ws.chaptersInVolume(vol.id);
   if (chs.length === 0) {
     const ok = await dialog.confirm({
@@ -442,7 +448,7 @@ async function handleDeleteVolume(vol: VolumeMeta) {
 }
 
 async function handleDeleteChapter(ch: ChapterMeta) {
-  closeContextMenu();
+  ctxMenu.close();
   const ok = await dialog.confirm({
     title: "移入回收站",
     message: `确定将章节「${ch.title}」移入回收站吗？`,
@@ -454,13 +460,13 @@ async function handleDeleteChapter(ch: ChapterMeta) {
 }
 
 function handleOpenChapterSnapshots(ch: ChapterMeta) {
-  closeContextMenu();
+  ctxMenu.close();
   if (!ws.currentBook) return;
   void launcher.openChapterSnapshots(ws.currentBook.id, ch.id, ch.title);
 }
 
 function handleExportVolume(vol: VolumeMeta) {
-  closeContextMenu();
+  ctxMenu.close();
   if (!ws.currentBook) return;
   launcher.openTransfer({
     mode: "export-chapters",
@@ -472,7 +478,7 @@ function handleExportVolume(vol: VolumeMeta) {
 }
 
 function handleExportChapter(ch: ChapterMeta) {
-  closeContextMenu();
+  ctxMenu.close();
   if (!ws.currentBook) return;
   launcher.openTransfer({
     mode: "export-chapters",
@@ -541,29 +547,142 @@ async function handleBatchDeleteChapters() {
 }
 
 // ---------- Row Context Menu ----------
+function buildVolumeMenuItems(vol: VolumeMeta): ContextMenuEntry[] {
+  return [
+    {
+      id: "cat-vol-new-chapter",
+      label: "在此卷新建章节",
+      icon: FilePlus,
+      action: () => openCreateChapterModal(vol.id),
+    },
+    {
+      id: "cat-vol-rename",
+      label: "重命名分卷",
+      icon: Pencil,
+      action: () => startRename("volume", vol.id, vol.title),
+    },
+    {
+      id: "cat-vol-export",
+      label: "导出分卷",
+      icon: Upload,
+      action: () => handleExportVolume(vol),
+    },
+    { type: "divider" },
+    {
+      id: "cat-vol-delete",
+      label: "删除分卷",
+      icon: Trash2,
+      danger: true,
+      action: () => handleDeleteVolume(vol),
+    },
+  ];
+}
+
+function buildChapterMenuItems(ch: ChapterMeta): ContextMenuEntry[] {
+  const items: ContextMenuEntry[] = [
+    {
+      id: "cat-ch-rename",
+      label: "重命名章节",
+      icon: Pencil,
+      action: () => startRename("chapter", ch.id, ch.title),
+    },
+  ];
+  if (ws.orderedVolumes.length > 0 || ch.volumeId !== null) {
+    items.push({
+      id: "cat-ch-move-vol",
+      label: "移至分卷",
+      icon: FolderInput,
+      action: () => openMoveToVolumeModal(ch),
+    });
+  }
+  items.push(
+    {
+      id: "cat-ch-snapshots",
+      label: "历史快照",
+      icon: History,
+      action: () => handleOpenChapterSnapshots(ch),
+    },
+    {
+      id: "cat-ch-export",
+      label: "导出章节",
+      icon: Upload,
+      action: () => handleExportChapter(ch),
+    },
+    { type: "divider" },
+    {
+      id: "cat-ch-delete",
+      label: "移入回收站",
+      icon: Trash2,
+      danger: true,
+      action: () => handleDeleteChapter(ch),
+    },
+  );
+  return items;
+}
+
+function resolveRowMenuItems(kind: "volume" | "chapter", id: string): ContextMenuEntry[] {
+  if (!ws.currentBook) return [];
+  if (kind === "volume") {
+    const vol = ws.currentBook.volumes.find((v) => v.id === id);
+    return vol ? buildVolumeMenuItems(vol) : [];
+  }
+  const ch = ws.currentBook.chapters.find((c) => c.id === id);
+  return ch ? buildChapterMenuItems(ch) : [];
+}
+
 function handleRowContextMenu(event: MouseEvent, kind: "volume" | "chapter", id: string) {
   if (ui.isMobileViewport || selection.active.value || sortMode.value) {
     event.preventDefault();
     return;
   }
-  openContextMenu(event, kind, id);
+  showNumberingPopover.value = false;
+  const items = resolveRowMenuItems(kind, id);
+  if (items.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  menuTargetKey.value = kind === "volume" ? `vol:${id}` : `chap:${id}`;
+  ctxMenu.open(event, items);
 }
 
-function openContextMenu(event: MouseEvent, kind: "volume" | "chapter", id: string) {
-  event.preventDefault();
-  event.stopPropagation();
+function openRowMobileMenu(event: MouseEvent, kind: "volume" | "chapter", id: string) {
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el) return;
   showNumberingPopover.value = false;
-  const menuWidth = 166;
-  const menuHeight = kind === "volume" ? 168 : 204;
-  const x = Math.min(event.clientX, window.innerWidth - menuWidth - 8);
-  const y = Math.min(event.clientY, window.innerHeight - menuHeight - 8);
-  contextMenu.value = { kind, id, x: Math.max(8, x), y: Math.max(8, y) };
+  const items = resolveRowMenuItems(kind, id);
+  if (items.length === 0) return;
+  menuTargetKey.value = kind === "volume" ? `vol:${id}` : `chap:${id}`;
+  ctxMenu.toggleNearElement(el, items, { align: "right" });
+  if (!ctxMenu.menu) menuTargetKey.value = null;
+}
+
+function handleBlankContextMenu(event: MouseEvent) {
+  if (ui.isMobileViewport || selection.active.value || sortMode.value) {
+    event.preventDefault();
+    return;
+  }
+  showNumberingPopover.value = false;
+  menuTargetKey.value = null;
+  ctxMenu.open(event, [
+    {
+      id: "cat-blank-new-chapter",
+      label: "新建章节",
+      icon: FilePlus,
+      action: () => openCreateChapterModal(),
+    },
+    {
+      id: "cat-blank-new-volume",
+      label: "新建分卷",
+      icon: FolderPlus,
+      action: () => openCreateVolumeModal(),
+    },
+  ]);
 }
 
 const moveTargetChapter = ref<ChapterMeta | null>(null);
 
 function openMoveToVolumeModal(ch: ChapterMeta) {
-  closeContextMenu();
+  ctxMenu.close();
   moveTargetChapter.value = ch;
 }
 
@@ -571,23 +690,9 @@ async function handleSelectTargetVolume(targetVolumeId: string | null) {
   const ch = moveTargetChapter.value;
   moveTargetChapter.value = null;
   if (!ch) return;
-  closeContextMenu();
+  ctxMenu.close();
   await ws.moveChapterToVolume(ch.id, targetVolumeId);
 }
-
-function closeContextMenu() {
-  contextMenu.value = null;
-}
-
-const contextVolume = computed<VolumeMeta | null>(() => {
-  if (contextMenu.value?.kind !== "volume" || !ws.currentBook) return null;
-  return ws.currentBook.volumes.find((v) => v.id === contextMenu.value?.id) ?? null;
-});
-
-const contextChapter = computed<ChapterMeta | null>(() => {
-  if (contextMenu.value?.kind !== "chapter" || !ws.currentBook) return null;
-  return ws.currentBook.chapters.find((c) => c.id === contextMenu.value?.id) ?? null;
-});
 
 function handleChapterPointerDown(event: PointerEvent, ch: ChapterMeta) {
   if (selection.active.value) return;
@@ -605,17 +710,23 @@ function handleVolumePointerDown(event: PointerEvent, vol: VolumeMeta) {
   startPointerTrack(event, "volume", vol.id, vol.title, null);
 }
 
-function onGlobalClick() {
-  closeContextMenu();
+function handlePopoverOutsidePointerDown(event: PointerEvent) {
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+  if (target.closest(".numbering-popover") || target.closest(".app-select-dropdown")) return;
   showNumberingPopover.value = false;
 }
 
-onMounted(() => {
-  window.addEventListener("click", onGlobalClick);
+watch(showNumberingPopover, (open) => {
+  if (open) {
+    window.addEventListener("pointerdown", handlePopoverOutsidePointerDown, true);
+  } else {
+    window.removeEventListener("pointerdown", handlePopoverOutsidePointerDown, true);
+  }
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("click", onGlobalClick);
+  window.removeEventListener("pointerdown", handlePopoverOutsidePointerDown, true);
   cleanupDrag();
 });
 
@@ -705,7 +816,7 @@ defineExpose({
       @close="showNumberingPopover = false"
     />
 
-    <div ref="listRef" class="catalog-list">
+    <div ref="listRef" class="catalog-list" @contextmenu.self="handleBlankContextMenu">
       <!-- Root (unassigned) chapters -->
       <div v-for="ch in ws.rootChapters" :key="ch.id" class="chapter-wrap">
         <div
@@ -713,7 +824,7 @@ defineExpose({
           :class="{
             active: !selection.active.value && ws.activeTab?.kind === 'chapter' && ws.activeTab.id === ch.id,
             selected: selection.active.value && selection.isSelected(ch.id),
-            'is-menu-target': contextMenu?.kind === 'chapter' && contextMenu.id === ch.id,
+            'is-menu-target': menuTargetKey === `chap:${ch.id}`,
             dragging:
               dragSession?.active && dragSession.kind === 'chapter' && dragSession.id === ch.id,
             'drop-before': isDropState('chapter', ch.id, 'before'),
@@ -771,7 +882,7 @@ defineExpose({
             class="row-more-btn"
             title="章节操作"
             @pointerdown.stop
-            @click.stop="openContextMenu($event, 'chapter', ch.id)"
+            @click.stop="openRowMobileMenu($event, 'chapter', ch.id)"
           >
             <MoreVertical :size="14" />
           </button>
@@ -783,7 +894,7 @@ defineExpose({
         <div
           class="volume-row"
           :class="{
-            'is-menu-target': contextMenu?.kind === 'volume' && contextMenu.id === vol.id,
+            'is-menu-target': menuTargetKey === `vol:${vol.id}`,
             dragging:
               dragSession?.active && dragSession.kind === 'volume' && dragSession.id === vol.id,
             'drop-before': isDropState('volume', vol.id, 'before'),
@@ -845,7 +956,7 @@ defineExpose({
             class="row-more-btn"
             title="分卷操作"
             @pointerdown.stop
-            @click.stop="openContextMenu($event, 'volume', vol.id)"
+            @click.stop="openRowMobileMenu($event, 'volume', vol.id)"
           >
             <MoreVertical :size="14" />
           </button>
@@ -858,7 +969,7 @@ defineExpose({
               :class="{
                 active: !selection.active.value && ws.activeTab?.kind === 'chapter' && ws.activeTab.id === ch.id,
                 selected: selection.active.value && selection.isSelected(ch.id),
-                'is-menu-target': contextMenu?.kind === 'chapter' && contextMenu.id === ch.id,
+                'is-menu-target': menuTargetKey === `chap:${ch.id}`,
                 dragging:
                   dragSession?.active && dragSession.kind === 'chapter' && dragSession.id === ch.id,
                 'drop-before': isDropState('chapter', ch.id, 'before'),
@@ -916,7 +1027,7 @@ defineExpose({
                 class="row-more-btn"
                 title="章节操作"
                 @pointerdown.stop
-                @click.stop="openContextMenu($event, 'chapter', ch.id)"
+                @click.stop="openRowMobileMenu($event, 'chapter', ch.id)"
               >
                 <MoreVertical :size="14" />
               </button>
@@ -936,23 +1047,6 @@ defineExpose({
       :actions="batchActions"
       @toggle-all="selection.toggleAll(allChapterIds)"
       @exit="selection.exit()"
-    />
-
-    <!-- Context Menu -->
-    <CatalogContextMenu
-      v-if="contextMenu"
-      :menu="contextMenu"
-      :volume="contextVolume"
-      :chapter="contextChapter"
-      :ordered-volumes="ws.orderedVolumes"
-      @create-in-volume="(vid) => openCreateChapterModal(vid)"
-      @rename="startRename"
-      @open-move-to-volume="openMoveToVolumeModal"
-      @open-snapshots="handleOpenChapterSnapshots"
-      @export-volume="handleExportVolume"
-      @export-chapter="handleExportChapter"
-      @delete-volume="handleDeleteVolume"
-      @delete-chapter="handleDeleteChapter"
     />
 
     <MoveToVolumeModal
@@ -985,7 +1079,7 @@ defineExpose({
     <Teleport to="body">
       <div
         v-if="dragSession?.active"
-        class="drag-ghost"
+        class="pk-drag-ghost"
         :style="{ left: `${dragSession.x + 12}px`, top: `${dragSession.y + 10}px` }"
       >
         <FolderOpen v-if="dragSession.kind === 'volume'" :size="13" />
@@ -1364,28 +1458,5 @@ defineExpose({
   position: sticky;
   bottom: 0;
   z-index: 12;
-}
-</style>
-
-<style>
-.drag-ghost {
-  position: fixed;
-  z-index: 9999;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 220px;
-  padding: 6px 10px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: 1px solid var(--accent);
-  box-shadow: var(--shadow-popover);
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 </style>

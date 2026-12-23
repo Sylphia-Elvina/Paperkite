@@ -1,23 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import {
-  Archive,
-  CheckCircle2,
-  Download,
-  FileArchive,
-  FileText,
-  FolderOpen,
-  Upload,
-  X,
-} from "@lucide/vue";
+import { Download, FileText, Upload, X } from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
-import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
+import type { AppSelectOption } from "@/components/common/AppSelect.vue";
+import TransferExportPanel from "@/components/transfer/TransferExportPanel.vue";
+import TransferImportPanel from "@/components/transfer/TransferImportPanel.vue";
 import type { TransferDialogRequest } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type {
   ExportFormat,
-  ExportScope,
   ImportBookBundlePreview,
   ImportChapterPreview,
   ImportConflictStrategy,
@@ -26,6 +18,20 @@ import type {
   ImportOutlinePreview,
 } from "@/types/models";
 import { formatErrorMessage } from "@/utils/error";
+import {
+  arrayBufferToBase64,
+  buildExportScope,
+  formatBatchResult,
+  getDefaultExportFormat,
+  getExportFormatOptions,
+  getImportFileAccept,
+  getTransferDialogTitle,
+  getTransferTargetSummary,
+  isExportTransferMode,
+  mergeStructuredImportFiles,
+  stripTextExtension,
+  triggerBrowserDownload,
+} from "@/utils/transferHelpers";
 
 const props = defineProps<{
   request: TransferDialogRequest;
@@ -38,45 +44,9 @@ const emit = defineEmits<{
 const ws = useWorkspaceStore();
 const ui = useUiStore();
 
-const isExportMode = computed(() => props.request.mode.startsWith("export-"));
-
-const dialogTitle = computed(() => {
-  switch (props.request.mode) {
-    case "import-book":
-      return "导入书籍";
-    case "export-book":
-      return "导出书籍";
-    case "import-chapters":
-      return "导入章节";
-    case "export-chapters":
-      return props.request.scopeLabel.startsWith("分卷") ? "导出分卷" : "导出章节";
-    case "import-entities":
-      return "导入设定";
-    case "export-entities":
-      return "导出设定";
-    case "import-outlines":
-      return "导入大纲";
-    case "export-outlines":
-      return "导出大纲";
-    case "import-notes":
-      return "导入笔记";
-    case "export-notes":
-      return "导出笔记";
-  }
-});
-
-const targetBookSummary = computed(() => {
-  if (props.request.mode === "export-book") {
-    return `《${props.request.book.title}》 · 整本书`;
-  }
-  if (props.request.mode === "import-book") {
-    return "";
-  }
-  if ("scopeLabel" in props.request) {
-    return `《${props.request.bookTitle}》 · ${props.request.scopeLabel}`;
-  }
-  return `《${props.request.bookTitle}》`;
-});
+const isExportMode = computed(() => isExportTransferMode(props.request.mode));
+const dialogTitle = computed(() => getTransferDialogTitle(props.request));
+const targetBookSummary = computed(() => getTransferTargetSummary(props.request));
 
 // ---------- Export State ----------
 const exportFormat = ref<ExportFormat>("txt");
@@ -88,25 +58,9 @@ const includeOutlines = ref(false);
 const includeNotes = ref(false);
 const exporting = ref(false);
 
-const exportFormatOptions = computed<AppSelectOption[]>(() => {
-  if (props.request.mode === "export-book") {
-    return [
-      { value: "txt", label: "TXT 纯文本 (.txt)", hint: "通用阅读" },
-      { value: "markdown", label: "Markdown (.md)", hint: "带标题层级" },
-      { value: "paperkiteZip", label: "Paperkite 书包 (.zip)", hint: "完整无损" },
-    ];
-  }
-  if (props.request.mode === "export-chapters") {
-    return [
-      { value: "txt", label: "TXT 纯文本 (.txt)" },
-      { value: "markdown", label: "Markdown (.md)" },
-    ];
-  }
-  return [
-    { value: "markdown", label: "Markdown (.md)", hint: "推荐，便于阅读与导回" },
-    { value: "txt", label: "TXT 纯文本 (.txt)" },
-  ];
-});
+const exportFormatOptions = computed<AppSelectOption[]>(() =>
+  getExportFormatOptions(props.request.mode),
+);
 
 const showTypographyOptions = computed(
   () =>
@@ -114,15 +68,51 @@ const showTypographyOptions = computed(
     exportFormat.value !== "paperkiteZip",
 );
 
+// ---------- Import State ----------
+const importTitle = ref("");
+const importRawText = ref("");
+const importFilename = ref<string | null>(null);
+const importPattern = ref("");
+const importVolumeId = ref("");
+const importStrategy = ref<ImportConflictStrategy>("keepBoth");
+const importing = ref(false);
+const previewing = ref(false);
+const errorMsg = ref<string | null>(null);
+
+const chapterPreviews = ref<ImportChapterPreview[]>([]);
+const entityPreviews = ref<ImportEntityPreview[]>([]);
+const outlinePreviews = ref<ImportOutlinePreview[]>([]);
+const notePreviews = ref<ImportNotePreview[]>([]);
+
+// Zip book bundle state (import-book only)
+const zipBase64 = ref<string | null>(null);
+const zipFilename = ref("");
+const bundlePreview = ref<ImportBookBundlePreview | null>(null);
+const bundleIncludeEntities = ref(true);
+const bundleIncludeOutlines = ref(true);
+const bundleIncludeNotes = ref(true);
+const bundleIncludeCover = ref(true);
+
+const isBundleSelected = computed(
+  () => props.request.mode === "import-book" && Boolean(zipBase64.value && bundlePreview.value),
+);
+
+const fileAccept = computed(() => getImportFileAccept(props.request.mode));
+
+const volumeOptions = computed<AppSelectOption[]>(() => {
+  const opts: AppSelectOption[] = [{ value: "", label: "无卷直属" }];
+  const vols = [...(ws.currentBook?.volumes ?? [])].sort((a, b) => a.order - b.order);
+  for (const v of vols) {
+    opts.push({ value: v.id, label: v.title });
+  }
+  return opts;
+});
+
 watch(
   () => props.request,
   (req) => {
     errorMsg.value = null;
-    if (req.mode === "export-entities" || req.mode === "export-outlines" || req.mode === "export-notes") {
-      exportFormat.value = "markdown";
-    } else {
-      exportFormat.value = "txt";
-    }
+    exportFormat.value = getDefaultExportFormat(req.mode);
     indentParagraphs.value = ui.typography.firstLineIndent;
     blankLineBetweenParagraphs.value = ui.typography.paragraphBlankLine;
     includeTitles.value = true;
@@ -153,76 +143,12 @@ watch(
 );
 
 watch(exportFormat, (fmt, prev) => {
-  if (props.request.mode === "export-book") {
-    if (fmt === "paperkiteZip" && prev !== "paperkiteZip") {
-      includeEntities.value = true;
-      includeOutlines.value = true;
-      includeNotes.value = true;
-    }
+  if (props.request.mode === "export-book" && fmt === "paperkiteZip" && prev !== "paperkiteZip") {
+    includeEntities.value = true;
+    includeOutlines.value = true;
+    includeNotes.value = true;
   }
 });
-
-// ---------- Import State ----------
-const fileInputRef = ref<HTMLInputElement | null>(null);
-const importTitle = ref("");
-const importRawText = ref("");
-const importFilename = ref<string | null>(null);
-const importPattern = ref("");
-const importVolumeId = ref("");
-const importStrategy = ref<ImportConflictStrategy>("keepBoth");
-const importing = ref(false);
-const previewing = ref(false);
-const errorMsg = ref<string | null>(null);
-
-const chapterPreviews = ref<ImportChapterPreview[]>([]);
-const entityPreviews = ref<ImportEntityPreview[]>([]);
-const outlinePreviews = ref<ImportOutlinePreview[]>([]);
-const notePreviews = ref<ImportNotePreview[]>([]);
-
-// Zip book bundle state (import-book only)
-const zipBase64 = ref<string | null>(null);
-const zipFilename = ref("");
-const bundlePreview = ref<ImportBookBundlePreview | null>(null);
-const bundleIncludeEntities = ref(true);
-const bundleIncludeOutlines = ref(true);
-const bundleIncludeNotes = ref(true);
-const bundleIncludeCover = ref(true);
-
-const isBundleSelected = computed(
-  () => props.request.mode === "import-book" && Boolean(zipBase64.value && bundlePreview.value),
-);
-
-const fileAccept = computed(() => {
-  if (props.request.mode === "import-book") {
-    return ".txt,.md,.markdown,.zip,text/plain,application/zip";
-  }
-  return ".txt,.md,.markdown,text/plain";
-});
-
-const volumeOptions = computed<AppSelectOption[]>(() => {
-  const opts: AppSelectOption[] = [{ value: "", label: "无卷直属" }];
-  const vols = [...(ws.currentBook?.volumes ?? [])].sort((a, b) => a.order - b.order);
-  for (const v of vols) {
-    opts.push({ value: v.id, label: v.title });
-  }
-  return opts;
-});
-
-const conflictStrategyOptions: AppSelectOption[] = [
-  { value: "keepBoth", label: "保留两份", hint: "重名自动加序号" },
-  { value: "overwrite", label: "覆盖同名项", hint: "替换现有内容" },
-  { value: "skip", label: "跳过同名项", hint: "仅导入新条目" },
-];
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
 
 function clearBundleSelection() {
   zipBase64.value = null;
@@ -270,28 +196,15 @@ async function handleFilePicked(event: Event) {
   if (files.length === 1) {
     importFilename.value = first.name;
     if (props.request.mode === "import-book" && !importTitle.value.trim()) {
-      importTitle.value = first.name.replace(/\.(txt|md|markdown)$/i, "");
+      importTitle.value = stripTextExtension(first.name);
     }
     importRawText.value = await first.text();
   } else {
-    // Multiple structured files picked (entities / outlines / notes)
-    const mergedParts: string[] = [];
-    for (const file of files) {
-      const text = (await file.text()).trim();
-      if (!text) continue;
-      const stem = file.name.replace(/\.(txt|md|markdown)$/i, "");
-      if (props.request.mode === "import-entities" && !text.includes("=== 设定")) {
-        mergedParts.push(`=== 设定：${stem} ===\n名称: ${stem}\n---\n${text}`);
-      } else if (props.request.mode === "import-outlines" && !text.includes("=== 大纲")) {
-        mergedParts.push(`=== 大纲：${stem} ===\n类型: 总纲\n标题: ${stem}\n---\n${text}`);
-      } else if (props.request.mode === "import-notes" && !text.includes("=== 笔记")) {
-        mergedParts.push(`=== 笔记：${stem} ===\n标题: ${stem}\n---\n${text}`);
-      } else {
-        mergedParts.push(text);
-      }
-    }
+    const fileContents = await Promise.all(
+      files.map(async (file) => ({ name: file.name, content: await file.text() })),
+    );
     importFilename.value = files[0].name;
-    importRawText.value = mergedParts.join("\n\n\n");
+    importRawText.value = mergeStructuredImportFiles(props.request.mode, fileContents);
   }
 
   await runPreview();
@@ -345,34 +258,8 @@ async function runPreview() {
   }
 }
 
-function buildExportRequest(): { bookId: string; scope: ExportScope } | null {
-  switch (props.request.mode) {
-    case "export-book":
-      return { bookId: props.request.book.id, scope: "book" };
-    case "export-chapters":
-      return { bookId: props.request.bookId, scope: props.request.scope };
-    case "export-entities":
-      return {
-        bookId: props.request.bookId,
-        scope: { entities: { entityIds: props.request.entityIds } },
-      };
-    case "export-outlines":
-      return {
-        bookId: props.request.bookId,
-        scope: { outlines: { scopes: props.request.scopes } },
-      };
-    case "export-notes":
-      return {
-        bookId: props.request.bookId,
-        scope: { notes: { noteIds: props.request.noteIds } },
-      };
-    default:
-      return null;
-  }
-}
-
 async function handleExport() {
-  const req = buildExportRequest();
+  const req = buildExportScope(props.request);
   if (!req || exporting.value) return;
   errorMsg.value = null;
   exporting.value = true;
@@ -411,15 +298,7 @@ async function handleExport() {
         format: exportFormat.value === "paperkiteZip" ? "markdown" : exportFormat.value,
         options,
       });
-      const blob = new Blob([out.content], { type: "text/plain;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = out.suggestedFilename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      triggerBrowserDownload(out.suggestedFilename, out.content);
       ws.showToast(`已导出 ${out.suggestedFilename}`);
       emit("close");
     }
@@ -458,7 +337,7 @@ async function handleImportSubmit() {
             includeCover: bundleIncludeCover.value,
           },
         });
-        ws.workspace = await api.getWorkspace();
+        await ws.refreshWorkspace();
         ws.notifyMutation();
         emit("close");
         await ws.openBookInTab(created.id);
@@ -475,7 +354,7 @@ async function handleImportSubmit() {
         pattern: importPattern.value.trim() || null,
         fallbackTitle: title,
       });
-      ws.workspace = await api.getWorkspace();
+      await ws.refreshWorkspace();
       ws.notifyMutation();
       emit("close");
       await ws.openBookInTab(created.id);
@@ -489,7 +368,7 @@ async function handleImportSubmit() {
         volumeId: importVolumeId.value || null,
         rawText: importRawText.value,
         pattern: importPattern.value.trim() || null,
-        fallbackTitle: importFilename.value?.replace(/\.(txt|md|markdown)$/i, "") || null,
+        fallbackTitle: importFilename.value ? stripTextExtension(importFilename.value) : null,
       });
       await ws.refreshCurrentBookTree();
       ws.notifyMutation();
@@ -544,17 +423,6 @@ async function handleImportSubmit() {
     importing.value = false;
   }
 }
-
-function formatBatchResult(
-  label: string,
-  res: { importedCount: number; overwrittenCount: number; skippedCount: number },
-): string {
-  const parts: string[] = [];
-  if (res.importedCount > 0) parts.push(`新增 ${res.importedCount}`);
-  if (res.overwrittenCount > 0) parts.push(`覆盖 ${res.overwrittenCount}`);
-  if (res.skippedCount > 0) parts.push(`跳过 ${res.skippedCount}`);
-  return parts.length > 0 ? `${label}导入完成：${parts.join("，")}` : `未导入新的${label}`;
-}
 </script>
 
 <template>
@@ -577,275 +445,47 @@ function formatBatchResult(
           <span>{{ targetBookSummary }}</span>
         </div>
 
-        <!-- Export Panel -->
-        <template v-if="isExportMode">
-          <div class="td-field">
-            <span class="td-label">导出格式</span>
-            <AppSelect v-model="exportFormat" :options="exportFormatOptions" />
-          </div>
+        <TransferExportPanel
+          v-if="isExportMode"
+          v-model:export-format="exportFormat"
+          v-model:include-titles="includeTitles"
+          v-model:indent-paragraphs="indentParagraphs"
+          v-model:blank-line-between-paragraphs="blankLineBetweenParagraphs"
+          v-model:include-entities="includeEntities"
+          v-model:include-outlines="includeOutlines"
+          v-model:include-notes="includeNotes"
+          :mode="request.mode"
+          :export-format-options="exportFormatOptions"
+          :show-typography-options="showTypographyOptions"
+        />
 
-          <div v-if="request.mode === 'export-book'" class="td-section">
-            <span class="td-label">附加内容</span>
-            <div class="td-check-group">
-              <label class="td-check">
-                <input v-model="includeEntities" type="checkbox" />
-                <span>同时导出设定集</span>
-              </label>
-              <label class="td-check">
-                <input v-model="includeOutlines" type="checkbox" />
-                <span>同时导出大纲（总纲 / 卷纲 / 章纲）</span>
-              </label>
-              <label class="td-check">
-                <input v-model="includeNotes" type="checkbox" />
-                <span>同时导出笔记</span>
-              </label>
-            </div>
-            <p class="td-hint">
-              {{
-                exportFormat === "paperkiteZip"
-                  ? "书包归档为标准 .zip 压缩文件，解压可直接阅读目录内容，并可在主界面一键无损导回。"
-                  : "勾选的附加内容将以清晰分区排版附于文末。"
-              }}
-            </p>
-          </div>
-
-          <div v-if="showTypographyOptions" class="td-section">
-            <span class="td-label">排版选项</span>
-            <div class="td-check-group">
-              <label class="td-check">
-                <input v-model="includeTitles" type="checkbox" />
-                <span>包含标题</span>
-              </label>
-              <label class="td-check">
-                <input v-model="indentParagraphs" type="checkbox" />
-                <span>段落首行空两格（全角缩进）</span>
-              </label>
-              <label class="td-check">
-                <input v-model="blankLineBetweenParagraphs" type="checkbox" />
-                <span>段落之间空一行</span>
-              </label>
-            </div>
-          </div>
-
-          <p v-if="request.mode === 'export-entities'" class="td-hint">
-            导出文件采用可读键值对头部与 Markdown 正文，便于查阅编辑并支持再次无损导回。
-          </p>
-          <p v-else-if="request.mode === 'export-outlines' || request.mode === 'export-notes'" class="td-hint">
-            导出文件保留结构化标题与标签元信息，既可直接阅读也支持导回软件。
-          </p>
-        </template>
-
-        <!-- Import Panel -->
-        <template v-else>
-          <input
-            ref="fileInputRef"
-            type="file"
-            :accept="fileAccept"
-            :multiple="request.mode !== 'import-book' && request.mode !== 'import-chapters'"
-            class="hidden-input"
-            @change="handleFilePicked"
-          />
-
-          <div class="td-pick-row">
-            <button class="td-btn-outline" @click="fileInputRef?.click()">
-              <FolderOpen :size="14" />
-              <span>{{ request.mode === "import-book" ? "选择本地文本或 .zip 书包" : "选择本地文件" }}</span>
-            </button>
-            <span v-if="zipFilename" class="td-file-tag">
-              <FileArchive :size="13" />
-              <span>{{ zipFilename }}</span>
-              <button class="td-file-clear" title="清除已选书包" @click="clearBundleSelection">
-                <X :size="12" />
-              </button>
-            </span>
-            <span v-else-if="importFilename" class="td-file-tag">
-              <FileText :size="13" />
-              <span>{{ importFilename }}</span>
-            </span>
-          </div>
-
-          <!-- Zip Book Bundle Preview -->
-          <template v-if="isBundleSelected && bundlePreview">
-            <div class="td-field">
-              <span class="td-label">导入后的书名</span>
-              <input v-model="importTitle" type="text" class="td-input" placeholder="输入导入后的书名" />
-            </div>
-
-            <div class="td-bundle-card">
-              <div class="td-bundle-head">
-                <Archive :size="15" />
-                <span>已识别 Paperkite 完整书包</span>
-              </div>
-              <div class="td-bundle-stats">
-                <span>{{ bundlePreview.volumeCount }} 个分卷</span>
-                <span>·</span>
-                <span>{{ bundlePreview.chapterCount }} 个章节</span>
-                <span>·</span>
-                <span>{{ bundlePreview.totalWords.toLocaleString() }} 字</span>
-              </div>
-              <div class="td-check-group">
-                <label v-if="bundlePreview.entityCount > 0" class="td-check">
-                  <input v-model="bundleIncludeEntities" type="checkbox" />
-                  <span>导入设定集（{{ bundlePreview.entityCount }} 项）</span>
-                </label>
-                <label v-if="bundlePreview.outlineCount > 0" class="td-check">
-                  <input v-model="bundleIncludeOutlines" type="checkbox" />
-                  <span>导入大纲（{{ bundlePreview.outlineCount }} 篇）</span>
-                </label>
-                <label v-if="bundlePreview.noteCount > 0" class="td-check">
-                  <input v-model="bundleIncludeNotes" type="checkbox" />
-                  <span>导入笔记（{{ bundlePreview.noteCount }} 条）</span>
-                </label>
-                <label v-if="bundlePreview.hasCover" class="td-check">
-                  <input v-model="bundleIncludeCover" type="checkbox" />
-                  <span>导入书籍封面</span>
-                </label>
-              </div>
-            </div>
-          </template>
-
-          <!-- Plain Text / Structured Import -->
-          <template v-else>
-            <div v-if="request.mode === 'import-book'" class="td-field">
-              <span class="td-label">新书书名</span>
-              <input v-model="importTitle" type="text" class="td-input" placeholder="输入导入后的书名" />
-            </div>
-
-            <div v-if="request.mode === 'import-chapters'" class="td-field">
-              <span class="td-label">导入至分卷</span>
-              <AppSelect v-model="importVolumeId" :options="volumeOptions" />
-            </div>
-
-            <div
-              v-if="
-                request.mode === 'import-entities' ||
-                request.mode === 'import-outlines' ||
-                request.mode === 'import-notes'
-              "
-              class="td-field"
-            >
-              <span class="td-label">同名或冲突处理</span>
-              <AppSelect v-model="importStrategy" :options="conflictStrategyOptions" />
-            </div>
-
-            <div
-              v-if="request.mode === 'import-book' || request.mode === 'import-chapters'"
-              class="td-field"
-            >
-              <span class="td-label">自定义分章正则表达式（可选）</span>
-              <div class="td-inline-row">
-                <input
-                  v-model="importPattern"
-                  type="text"
-                  class="td-input"
-                  placeholder="留空使用默认分章识别规则"
-                />
-                <button class="td-btn-outline" :disabled="previewing" @click="runPreview">
-                  {{ previewing ? "识别中…" : "预览切分" }}
-                </button>
-              </div>
-            </div>
-
-            <div class="td-field">
-              <div class="td-label-row">
-                <span class="td-label">或直接粘贴内容</span>
-                <button
-                  v-if="
-                    request.mode === 'import-entities' ||
-                    request.mode === 'import-outlines' ||
-                    request.mode === 'import-notes'
-                  "
-                  class="td-link-btn"
-                  :disabled="previewing || !importRawText.trim()"
-                  @click="runPreview"
-                >
-                  {{ previewing ? "解析中…" : "刷新预览" }}
-                </button>
-              </div>
-              <textarea
-                v-model="importRawText"
-                rows="5"
-                class="td-textarea"
-                :placeholder="
-                  request.mode === 'import-book' || request.mode === 'import-chapters'
-                    ? '在此粘贴小说正文，点击「预览切分」查看自动识别的章节……'
-                    : '在此粘贴本软件导出的结构化文本或普通纯文本……'
-                "
-              />
-            </div>
-
-            <!-- Chapter Split Preview -->
-            <div v-if="chapterPreviews.length > 0" class="td-preview-box">
-              <div class="td-preview-head">
-                <CheckCircle2 :size="13" />
-                <span>已识别 {{ chapterPreviews.length }} 个章节</span>
-              </div>
-              <div class="td-preview-list">
-                <div v-for="(ch, idx) in chapterPreviews.slice(0, 15)" :key="idx" class="td-preview-row">
-                  <span class="td-pv-title">{{ ch.title }}</span>
-                  <span class="td-pv-meta">{{ ch.wordCount.toLocaleString() }} 字</span>
-                </div>
-                <div v-if="chapterPreviews.length > 15" class="td-preview-more">
-                  其余 {{ chapterPreviews.length - 15 }} 章将在导入时一并创建
-                </div>
-              </div>
-            </div>
-
-            <!-- Entity Preview -->
-            <div v-if="entityPreviews.length > 0" class="td-preview-box">
-              <div class="td-preview-head">
-                <CheckCircle2 :size="13" />
-                <span>已解析 {{ entityPreviews.length }} 条设定</span>
-              </div>
-              <div class="td-preview-list">
-                <div v-for="(item, idx) in entityPreviews.slice(0, 20)" :key="idx" class="td-preview-row">
-                  <span class="td-pv-title">{{ item.name }}</span>
-                  <div class="td-pv-badges">
-                    <span v-if="item.fieldCount > 0" class="td-badge">{{ item.fieldCount }} 项属性</span>
-                    <span v-if="item.hasConflict" class="td-badge warn">同名</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Outline Preview -->
-            <div v-if="outlinePreviews.length > 0" class="td-preview-box">
-              <div class="td-preview-head">
-                <CheckCircle2 :size="13" />
-                <span>已解析 {{ outlinePreviews.length }} 篇大纲</span>
-              </div>
-              <div class="td-preview-list">
-                <div v-for="(item, idx) in outlinePreviews.slice(0, 20)" :key="idx" class="td-preview-row col">
-                  <div class="td-pv-top">
-                    <span class="td-pv-title">{{ item.title }}</span>
-                    <div class="td-pv-badges">
-                      <span class="td-badge">{{ item.targetLabel }}</span>
-                      <span v-if="item.hasConflict" class="td-badge warn">已有内容</span>
-                    </div>
-                  </div>
-                  <span v-if="item.note" class="td-pv-note">{{ item.note }}</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- Note Preview -->
-            <div v-if="notePreviews.length > 0" class="td-preview-box">
-              <div class="td-preview-head">
-                <CheckCircle2 :size="13" />
-                <span>已解析 {{ notePreviews.length }} 条笔记</span>
-              </div>
-              <div class="td-preview-list">
-                <div v-for="(item, idx) in notePreviews.slice(0, 20)" :key="idx" class="td-preview-row">
-                  <span class="td-pv-title">{{ item.title }}</span>
-                  <div class="td-pv-badges">
-                    <span class="td-pv-meta">{{ item.wordCount.toLocaleString() }} 字</span>
-                    <span v-if="item.hasConflict" class="td-badge warn">同名</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </template>
-        </template>
+        <TransferImportPanel
+          v-else
+          v-model:bundle-include-entities="bundleIncludeEntities"
+          v-model:bundle-include-outlines="bundleIncludeOutlines"
+          v-model:bundle-include-notes="bundleIncludeNotes"
+          v-model:bundle-include-cover="bundleIncludeCover"
+          v-model:import-title="importTitle"
+          v-model:import-volume-id="importVolumeId"
+          v-model:import-strategy="importStrategy"
+          v-model:import-pattern="importPattern"
+          v-model:import-raw-text="importRawText"
+          :mode="request.mode"
+          :file-accept="fileAccept"
+          :is-bundle-selected="isBundleSelected"
+          :zip-filename="zipFilename"
+          :import-filename="importFilename"
+          :bundle-preview="bundlePreview"
+          :volume-options="volumeOptions"
+          :previewing="previewing"
+          :chapter-previews="chapterPreviews"
+          :entity-previews="entityPreviews"
+          :outline-previews="outlinePreviews"
+          :note-previews="notePreviews"
+          @file-picked="handleFilePicked"
+          @clear-bundle="clearBundleSelection"
+          @run-preview="runPreview"
+        />
 
         <p v-if="errorMsg" class="td-error">{{ errorMsg }}</p>
       </div>
@@ -967,237 +607,6 @@ function formatBatchResult(
   color: var(--text-primary);
 }
 
-.td-field,
-.td-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.td-label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.td-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.td-input,
-.td-textarea {
-  width: 100%;
-  padding: 8px 11px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-size: 13px;
-}
-
-.td-input:focus,
-.td-textarea:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.td-textarea {
-  resize: vertical;
-  line-height: 1.55;
-  font-family: inherit;
-}
-
-.td-inline-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.td-inline-row .td-input {
-  flex: 1;
-}
-
-.td-pick-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.td-file-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  font-size: 12px;
-  color: var(--text-secondary);
-  max-width: 100%;
-}
-
-.td-file-tag span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 260px;
-}
-
-.td-file-clear {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-}
-
-.td-check-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-}
-
-.td-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.td-hint {
-  font-size: 12px;
-  color: var(--text-muted);
-  line-height: 1.5;
-}
-
-.td-bundle-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border-radius: var(--radius-md);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-strong);
-}
-
-.td-bundle-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--accent);
-}
-
-.td-bundle-stats {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.td-preview-box {
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  overflow: hidden;
-}
-
-.td-preview-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.td-preview-list {
-  max-height: 180px;
-  overflow-y: auto;
-  padding: 6px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.td-preview-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--text-primary);
-}
-
-.td-preview-row.col {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-}
-
-.td-pv-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.td-pv-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.td-pv-meta {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.td-pv-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-}
-
-.td-badge {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-hover);
-  color: var(--text-secondary);
-}
-
-.td-badge.warn {
-  background: rgba(217, 119, 6, 0.14);
-  color: var(--warning, #b45309);
-}
-
-.td-pv-note {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.td-preview-more {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  padding-top: 2px;
-}
-
 .td-error {
   font-size: 12.5px;
   color: var(--danger);
@@ -1215,7 +624,6 @@ function formatBatchResult(
 }
 
 .td-btn-primary,
-.td-btn-outline,
 .td-btn-ghost {
   display: inline-flex;
   align-items: center;
@@ -1242,16 +650,6 @@ function formatBatchResult(
   cursor: not-allowed;
 }
 
-.td-btn-outline {
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-}
-
-.td-btn-outline:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
 .td-btn-ghost {
   color: var(--text-secondary);
 }
@@ -1259,20 +657,6 @@ function formatBatchResult(
 .td-btn-ghost:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.td-link-btn {
-  font-size: 12px;
-  color: var(--accent);
-}
-
-.td-link-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.hidden-input {
-  display: none;
 }
 
 @media (max-width: 767px) {
@@ -1290,11 +674,6 @@ function formatBatchResult(
     border: none;
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
-  }
-
-  .td-inline-row {
-    flex-direction: column;
-    align-items: stretch;
   }
 }
 </style>

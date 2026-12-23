@@ -7,6 +7,7 @@ use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::entity::{EntityCard, SummaryField};
 use crate::models::{Extensions, SCHEMA_VERSION};
 use crate::storage::{atomic_write_json, new_prefixed_id, read_json_file, WorkspaceStore};
+use crate::util::extract_excerpt;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -239,24 +240,6 @@ impl WorkspaceStore {
 
         Ok(appearances)
     }
-}
-
-pub fn extract_excerpt(text: &str, byte_start: usize, byte_end: usize, radius_chars: usize) -> String {
-    let prefix = &text[..byte_start];
-    let matched = &text[byte_start..byte_end];
-    let suffix = &text[byte_end..];
-
-    let before: String = prefix
-        .chars()
-        .rev()
-        .take(radius_chars)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    let after: String = suffix.chars().take(radius_chars).collect();
-
-    format!("{before}{matched}{after}").replace('\n', " ")
 }
 
 fn cmp_entity_order(a: &EntityCard, b: &EntityCard) -> std::cmp::Ordering {

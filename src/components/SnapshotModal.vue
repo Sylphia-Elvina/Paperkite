@@ -6,6 +6,7 @@ import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { SnapshotMeta, SnapshotModalRequest, SnapshotRecord } from "@/types/models";
+import { formatShortDateTime } from "@/utils/dateFormat";
 import { computeLineDiff } from "@/utils/diff";
 import { formatErrorMessage } from "@/utils/error";
 
@@ -102,7 +103,7 @@ function syncWorkspaceSnapshotsCache(list: SnapshotMeta[]) {
     ws.currentBook?.id === props.request.bookId &&
     ws.currentChapterId === props.request.targetId
   ) {
-    ws.snapshots = list;
+    ws.setSnapshots(list);
   }
 }
 
@@ -307,14 +308,7 @@ defineExpose({
 });
 
 function formatTime(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return formatShortDateTime(iso, { includeSeconds: true });
 }
 
 onMounted(() => {

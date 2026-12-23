@@ -11,6 +11,7 @@ import {
   AlertCircle,
 } from "@lucide/vue";
 import { useSyncStore } from "@/stores/sync";
+import { formatShortDateTime } from "@/utils/dateFormat";
 import { formatErrorMessage } from "@/utils/error";
 import { useWorkspaceStore } from "@/stores/workspace";
 
@@ -132,14 +133,7 @@ async function handleSyncNow() {
 }
 
 function formatTime(iso: string | null): string {
-  if (!iso) return "尚未同步";
-  return new Date(iso).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return formatShortDateTime(iso, { includeSeconds: true, emptyFallback: "尚未同步" });
 }
 
 function extractErr(err: unknown): string {

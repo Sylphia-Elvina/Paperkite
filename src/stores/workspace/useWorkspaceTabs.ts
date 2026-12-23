@@ -1,30 +1,22 @@
 import { computed, ref, type ComputedRef, type Ref } from "vue";
 import type { BookMeta, EntityCard, NoteItem, OutlineScope } from "@/types/models";
+import {
+  outlineScopeKeyToSnapshotTargetId,
+  outlineScopeToKey,
+  outlineScopeToSnapshotTargetId,
+} from "@/utils/outlineScope";
+
+export {
+  outlineScopeKeyToSnapshotTargetId,
+  outlineScopeToKey,
+  outlineScopeToSnapshotTargetId,
+};
 
 export type EditorTab =
   | { key: string; kind: "chapter"; id: string; title: string }
   | { key: string; kind: "entity"; id: string; title: string }
   | { key: string; kind: "outline"; scopeKey: string; scope: OutlineScope; title: string }
   | { key: string; kind: "note"; id: string; title: string };
-
-export function outlineScopeToKey(scope: OutlineScope): string {
-  if ("book" in scope) return `book:${scope.book.outlineId}`;
-  if ("volume" in scope) return `vol:${scope.volume.volumeId}`;
-  return `chap:${scope.chapter.chapterId}`;
-}
-
-export function outlineScopeToSnapshotTargetId(scope: OutlineScope): string {
-  if ("book" in scope) return `book_${scope.book.outlineId}`;
-  if ("volume" in scope) return `vol_${scope.volume.volumeId}`;
-  return `chap_${scope.chapter.chapterId}`;
-}
-
-export function outlineScopeKeyToSnapshotTargetId(scopeKey: string): string {
-  if (scopeKey.startsWith("book:")) return `book_${scopeKey.slice("book:".length)}`;
-  if (scopeKey.startsWith("vol:")) return `vol_${scopeKey.slice("vol:".length)}`;
-  if (scopeKey.startsWith("chap:")) return `chap_${scopeKey.slice("chap:".length)}`;
-  return scopeKey;
-}
 
 export interface UseWorkspaceTabsDeps {
   currentBook: Ref<BookMeta | null>;

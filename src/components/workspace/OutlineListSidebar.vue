@@ -1,29 +1,21 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   ArrowUpDown,
   BookOpen,
   Check,
-  CheckSquare,
-  ChevronDown,
-  ChevronRight,
   Download,
   Eraser,
   FileText,
   FolderInput,
   FolderOpen,
-  GripVertical,
   History,
   ListChecks,
-  MinusSquare,
   MoreHorizontal,
-  MoreVertical,
   Pencil,
   Plus,
-  Square,
   Trash2,
   Upload,
-  X,
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
@@ -35,6 +27,9 @@ import CreateItemModal, {
 import ListBatchActionBar, {
   type BatchActionItem,
 } from "@/components/workspace/ListBatchActionBar.vue";
+import OutlineBookGroup from "@/components/workspace/outline/OutlineBookGroup.vue";
+import OutlineChapterGroup from "@/components/workspace/outline/OutlineChapterGroup.vue";
+import OutlineVolumeGroup from "@/components/workspace/outline/OutlineVolumeGroup.vue";
 import { useCatalogDrag } from "@/composables/useCatalogDrag";
 import { useListDragReorder } from "@/composables/useListDragReorder";
 import { useListSelection } from "@/composables/useListSelection";
@@ -54,8 +49,6 @@ const launcher = useModalLauncherStore();
 const treeRef = ref<HTMLElement | null>(null);
 const createModalKind = ref<CreateModalKind | null>(null);
 const renamingOutlineId = ref<string | null>(null);
-const renameDraft = ref("");
-const renameInputRef = ref<HTMLInputElement[] | null>(null);
 const moveTargetChapter = ref<ChapterMeta | null>(null);
 const showBatchMoveModal = ref(false);
 const sortMode = ref(false);
@@ -164,14 +157,14 @@ onBeforeUnmount(() => {
   catalogDrag.cleanupDrag();
 });
 
-function isActiveOutline(scopeKey: string): boolean {
-  if (selection.active.value) return false;
+const activeScopeKey = computed<string | null>(() => {
+  if (selection.active.value) return null;
   if (ui.isMobileViewport) {
     const active = ui.mobileLeftDrawerOpen ? ui.mobileLeftDetail : ui.mobileBookDetail;
-    return active?.kind === "outline" && active.scopeKey === scopeKey;
+    return active?.kind === "outline" ? active.scopeKey : null;
   }
-  return ws.activeTab?.kind === "outline" && ws.activeTab.scopeKey === scopeKey;
-}
+  return ws.activeTab?.kind === "outline" ? ws.activeTab.scopeKey : null;
+});
 
 function openOutline(scope: OutlineScope, scopeKey: string, title: string, itemId: string) {
   if (
@@ -344,19 +337,12 @@ async function handleCreateSubmit(payload: CreateModalPayload) {
   }
 }
 
-async function startRenameOutline(item: BookOutlineMeta) {
+function startRenameOutline(item: BookOutlineMeta) {
   renamingOutlineId.value = item.id;
-  renameDraft.value = item.title;
-  await nextTick();
-  const el = renameInputRef.value?.[0];
-  if (el) {
-    el.focus();
-    el.select();
-  }
 }
 
-async function submitRenameOutline(item: BookOutlineMeta) {
-  const next = renameDraft.value.trim();
+async function submitRenameOutline(item: BookOutlineMeta, nextTitle: string) {
+  const next = nextTitle.trim();
   renamingOutlineId.value = null;
   if (!next || next === item.title) return;
   await ws.renameBookOutline(item.id, next);
@@ -364,7 +350,6 @@ async function submitRenameOutline(item: BookOutlineMeta) {
 
 function cancelRenameOutline() {
   renamingOutlineId.value = null;
-  renameDraft.value = "";
 }
 
 async function handleDeleteOutline(item: BookOutlineMeta) {
@@ -831,303 +816,117 @@ defineExpose({
     </div>
 
     <div ref="treeRef" class="outline-tree">
-      <!-- Book Outlines -->
-      <template v-if="activeGroup === 'book'">
-        <div v-if="ws.orderedBookOutlines.length === 0" class="muted-empty">
-          暂无总纲，点击右上角新建作品总纲。
-        </div>
-        <div
-          v-for="item in ws.orderedBookOutlines"
-          :key="item.id"
-          :data-drag-item-id="item.id"
-          role="button"
-          tabindex="0"
-          class="outline-row"
-          :class="{
-            active: isActiveOutline(`book:${item.id}`),
-            selected: selection.active.value && selection.isSelected(item.id),
-            'is-menu-target': menuTargetKey === `book:${item.id}`,
-            dragging: bookOutlineDrag.isDragging(item.id),
-            'drop-before': bookOutlineDrag.isDropState(item.id, 'before'),
-            'drop-after': bookOutlineDrag.isDropState(item.id, 'after'),
-          }"
-          @pointerdown="handleBookOutlinePointerDown($event, item)"
-          @pointermove="selection.onItemPointerMove($event)"
-          @pointerup="selection.onItemPointerEnd($event)"
-          @pointercancel="selection.onItemPointerEnd($event)"
-          @click="
-            renamingOutlineId !== item.id &&
-              openOutline(
-                { book: { outlineId: item.id } },
-                `book:${item.id}`,
-                `总纲 · ${item.title}`,
-                item.id,
-              )
-          "
-          @dblclick="!selection.active.value && !sortMode && renamingOutlineId !== item.id && startRenameOutline(item)"
-          @contextmenu="handleBookOutlineContextMenu($event, item)"
-        >
-          <div v-if="renamingOutlineId === item.id" class="rename-box" @click.stop @pointerdown.stop>
-            <input
-              ref="renameInputRef"
-              v-model="renameDraft"
-              type="text"
-              class="rename-input"
-              @keyup.enter="submitRenameOutline(item)"
-              @keyup.esc="cancelRenameOutline"
-            />
-            <button class="mini-icon-btn" title="保存" @click="submitRenameOutline(item)">
-              <Check :size="13" />
-            </button>
-            <button class="mini-icon-btn" title="取消" @click="cancelRenameOutline">
-              <X :size="13" />
-            </button>
-          </div>
-          <template v-else>
-            <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(item.id) }">
-              <CheckSquare v-if="selection.isSelected(item.id)" :size="15" />
-              <Square v-else :size="15" />
-            </span>
-            <BookOpen v-else :size="14" class="row-icon" />
-            <span class="row-text" :title="item.title">{{ item.title }}</span>
-            <button
-              v-if="sortMode"
-              type="button"
-              class="drag-handle-btn"
-              title="按住拖动排序"
-              @click.stop
-              @pointerdown.stop="bookOutlineDrag.startPointerTrack($event, item.id, item.title, { fromHandle: true })"
-            >
-              <GripVertical :size="15" />
-            </button>
-            <button
-              v-else-if="ui.isMobileViewport && !selection.active.value"
-              type="button"
-              class="row-more-btn"
-              title="总纲操作"
-              @pointerdown.stop
-              @click.stop="openBookOutlineMobileMenu($event, item)"
-            >
-              <MoreVertical :size="14" />
-            </button>
-          </template>
-        </div>
-      </template>
+      <OutlineBookGroup
+        v-if="activeGroup === 'book'"
+        :items="ws.orderedBookOutlines"
+        :active-scope-key="activeScopeKey"
+        :selection-active="selection.active.value"
+        :selected-ids="selection.selectedIds.value"
+        :menu-target-key="menuTargetKey"
+        :sort-mode="sortMode"
+        :is-mobile-viewport="ui.isMobileViewport"
+        :renaming-outline-id="renamingOutlineId"
+        :is-dragging="bookOutlineDrag.isDragging"
+        :is-drop-state="bookOutlineDrag.isDropState"
+        @open="
+          (item) =>
+            openOutline(
+              { book: { outlineId: item.id } },
+              `book:${item.id}`,
+              `总纲 · ${item.title}`,
+              item.id,
+            )
+        "
+        @start-rename="startRenameOutline"
+        @submit-rename="submitRenameOutline"
+        @cancel-rename="cancelRenameOutline"
+        @pointer-down="handleBookOutlinePointerDown"
+        @pointer-move="selection.onItemPointerMove($event)"
+        @pointer-end="selection.onItemPointerEnd($event)"
+        @handle-pointer-down="
+          (event, item) =>
+            bookOutlineDrag.startPointerTrack(event, item.id, item.title, { fromHandle: true })
+        "
+        @context-menu="handleBookOutlineContextMenu"
+        @more-click="openBookOutlineMobileMenu"
+      />
 
-      <!-- Volume Outlines -->
-      <template v-else-if="activeGroup === 'volume'">
-        <div v-if="ws.orderedVolumes.length === 0" class="muted-empty">
-          暂无分卷，点击右上角新建分卷并编辑卷纲。
-        </div>
-        <div
-          v-for="vol in ws.orderedVolumes"
-          :key="vol.id"
-          data-drop-kind="volume"
-          :data-drop-id="vol.id"
-          role="button"
-          tabindex="0"
-          class="outline-row"
-          :class="{
-            active: isActiveOutline(`vol:${vol.id}`),
-            selected: selection.active.value && selection.isSelected(vol.id),
-            'is-menu-target': menuTargetKey === `vol:${vol.id}`,
-            dragging: catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.id === vol.id,
-            'drop-before': catalogDrag.isDropState('volume', vol.id, 'before'),
-            'drop-after': catalogDrag.isDropState('volume', vol.id, 'after'),
-          }"
-          @pointerdown="handleVolumePointerDown($event, vol)"
-          @pointermove="selection.onItemPointerMove($event)"
-          @pointerup="selection.onItemPointerEnd($event)"
-          @pointercancel="selection.onItemPointerEnd($event)"
-          @click="
+      <OutlineVolumeGroup
+        v-else-if="activeGroup === 'volume'"
+        :volumes="ws.orderedVolumes"
+        :active-scope-key="activeScopeKey"
+        :selection-active="selection.active.value"
+        :selected-ids="selection.selectedIds.value"
+        :menu-target-key="menuTargetKey"
+        :sort-mode="sortMode"
+        :is-mobile-viewport="ui.isMobileViewport"
+        :dragging-id="
+          catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.kind === 'volume'
+            ? catalogDrag.dragSession.value.id
+            : null
+        "
+        :is-drop-state="(id, pos) => catalogDrag.isDropState('volume', id, pos)"
+        @open="
+          (vol) =>
             openOutline({ volume: { volumeId: vol.id } }, `vol:${vol.id}`, `卷纲 · ${vol.title}`, vol.id)
-          "
-          @contextmenu="handleVolumeOutlineContextMenu($event, vol)"
-        >
-          <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(vol.id) }">
-            <CheckSquare v-if="selection.isSelected(vol.id)" :size="15" />
-            <Square v-else :size="15" />
-          </span>
-          <FolderOpen v-else :size="14" class="row-icon" />
-          <span class="row-text" :title="vol.title">{{ vol.title }}</span>
-          <button
-            v-if="sortMode"
-            type="button"
-            class="drag-handle-btn"
-            title="按住拖动分卷排序"
-            @click.stop
-            @pointerdown.stop="catalogDrag.startPointerTrack($event, 'volume', vol.id, vol.title, null, { fromHandle: true })"
-          >
-            <GripVertical :size="15" />
-          </button>
-          <button
-            v-else-if="ui.isMobileViewport && !selection.active.value"
-            type="button"
-            class="row-more-btn"
-            title="卷纲操作"
-            @pointerdown.stop
-            @click.stop="openVolumeOutlineMobileMenu($event, vol)"
-          >
-            <MoreVertical :size="14" />
-          </button>
-        </div>
-      </template>
+        "
+        @pointer-down="handleVolumePointerDown"
+        @pointer-move="selection.onItemPointerMove($event)"
+        @pointer-end="selection.onItemPointerEnd($event)"
+        @handle-pointer-down="
+          (event, vol) =>
+            catalogDrag.startPointerTrack(event, 'volume', vol.id, vol.title, null, {
+              fromHandle: true,
+            })
+        "
+        @context-menu="handleVolumeOutlineContextMenu"
+        @more-click="openVolumeOutlineMobileMenu"
+      />
 
-      <!-- Chapter Outlines -->
-      <template v-else>
-        <div v-if="chapterTotalCount === 0" class="muted-empty">
-          暂无章节，点击右上角新建章节并编辑章纲。
-        </div>
-
-        <div
-          v-for="ch in ws.rootChapters"
-          :key="ch.id"
-          data-drop-kind="chapter"
-          :data-drop-id="ch.id"
-          role="button"
-          tabindex="0"
-          class="outline-row"
-          :class="{
-            active: isActiveOutline(`chap:${ch.id}`),
-            selected: selection.active.value && selection.isSelected(ch.id),
-            'is-menu-target': menuTargetKey === `chap:${ch.id}`,
-            dragging: catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.id === ch.id,
-            'drop-before': catalogDrag.isDropState('chapter', ch.id, 'before'),
-            'drop-after': catalogDrag.isDropState('chapter', ch.id, 'after'),
-          }"
-          @pointerdown="handleChapterPointerDown($event, ch)"
-          @pointermove="selection.onItemPointerMove($event)"
-          @pointerup="selection.onItemPointerEnd($event)"
-          @pointercancel="selection.onItemPointerEnd($event)"
-          @click="
-            openOutline({ chapter: { chapterId: ch.id } }, `chap:${ch.id}`, `章纲 · ${ch.title}`, ch.id)
-          "
-          @contextmenu="handleChapterOutlineContextMenu($event, ch)"
-        >
-          <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(ch.id) }">
-            <CheckSquare v-if="selection.isSelected(ch.id)" :size="15" />
-            <Square v-else :size="15" />
-          </span>
-          <FileText v-else :size="14" class="row-icon" />
-          <span class="row-text" :title="ch.title">{{ ch.title }}</span>
-          <button
-            v-if="sortMode"
-            type="button"
-            class="drag-handle-btn"
-            title="按住拖动排序"
-            @click.stop
-            @pointerdown.stop="catalogDrag.startPointerTrack($event, 'chapter', ch.id, ch.title, null, { fromHandle: true })"
-          >
-            <GripVertical :size="15" />
-          </button>
-          <button
-            v-else-if="ui.isMobileViewport && !selection.active.value"
-            type="button"
-            class="row-more-btn"
-            title="章纲操作"
-            @pointerdown.stop
-            @click.stop="openChapterOutlineMobileMenu($event, ch)"
-          >
-            <MoreVertical :size="14" />
-          </button>
-        </div>
-
-        <template v-for="vol in ws.orderedVolumes" :key="`chgrp-${vol.id}`">
-          <div
-            v-if="ws.chaptersInVolume(vol.id).length > 0 || sortMode"
-            data-drop-kind="volume"
-            :data-drop-id="vol.id"
-            role="button"
-            tabindex="0"
-            class="sub-vol-header"
-            :class="{ 'drop-inside': catalogDrag.isDropState('volume', vol.id, 'inside') }"
-            @click="toggleVolumeCollapse(vol.id)"
-          >
-            <button
-              v-if="selection.active.value && volumeChapterIds(vol.id).length > 0"
-              type="button"
-              class="vol-select-btn"
-              :class="{
-                checked:
-                  selection.isGroupFullySelected(volumeChapterIds(vol.id)) ||
-                  selection.isGroupPartiallySelected(volumeChapterIds(vol.id)),
-              }"
-              title="全选或取消本卷章纲"
-              @pointerdown.stop
-              @click.stop="selection.toggleGroup(volumeChapterIds(vol.id))"
-            >
-              <CheckSquare v-if="selection.isGroupFullySelected(volumeChapterIds(vol.id))" :size="15" />
-              <MinusSquare v-else-if="selection.isGroupPartiallySelected(volumeChapterIds(vol.id))" :size="15" />
-              <Square v-else :size="15" />
-            </button>
-            <ChevronRight v-if="isVolumeCollapsed(vol.id)" :size="14" class="vol-chevron" />
-            <ChevronDown v-else :size="14" class="vol-chevron" />
-            <span class="vol-title" :title="vol.title">{{ vol.title }}</span>
-            <span class="vol-count">{{ ws.chaptersInVolume(vol.id).length }}</span>
-          </div>
-
-          <template v-if="!isVolumeCollapsed(vol.id)">
-            <div
-              v-for="ch in ws.chaptersInVolume(vol.id)"
-              :key="ch.id"
-              data-drop-kind="chapter"
-              :data-drop-id="ch.id"
-              role="button"
-              tabindex="0"
-              class="outline-row indented"
-              :class="{
-                active: isActiveOutline(`chap:${ch.id}`),
-                selected: selection.active.value && selection.isSelected(ch.id),
-                'is-menu-target': menuTargetKey === `chap:${ch.id}`,
-                dragging:
-                  catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.id === ch.id,
-                'drop-before': catalogDrag.isDropState('chapter', ch.id, 'before'),
-                'drop-after': catalogDrag.isDropState('chapter', ch.id, 'after'),
-              }"
-              @pointerdown="handleChapterPointerDown($event, ch)"
-              @pointermove="selection.onItemPointerMove($event)"
-              @pointerup="selection.onItemPointerEnd($event)"
-              @pointercancel="selection.onItemPointerEnd($event)"
-              @click="
-                openOutline(
-                  { chapter: { chapterId: ch.id } },
-                  `chap:${ch.id}`,
-                  `章纲 · ${ch.title}`,
-                  ch.id,
-                )
-              "
-              @contextmenu="handleChapterOutlineContextMenu($event, ch)"
-            >
-              <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(ch.id) }">
-                <CheckSquare v-if="selection.isSelected(ch.id)" :size="15" />
-                <Square v-else :size="15" />
-              </span>
-              <FileText v-else :size="14" class="row-icon" />
-              <span class="row-text" :title="ch.title">{{ ch.title }}</span>
-              <button
-                v-if="sortMode"
-                type="button"
-                class="drag-handle-btn"
-                title="按住拖动排序"
-                @click.stop
-                @pointerdown.stop="catalogDrag.startPointerTrack($event, 'chapter', ch.id, ch.title, vol.id, { fromHandle: true })"
-              >
-                <GripVertical :size="15" />
-              </button>
-              <button
-                v-else-if="ui.isMobileViewport && !selection.active.value"
-                type="button"
-                class="row-more-btn"
-                title="章纲操作"
-                @pointerdown.stop
-                @click.stop="openChapterOutlineMobileMenu($event, ch)"
-              >
-                <MoreVertical :size="14" />
-              </button>
-            </div>
-          </template>
-        </template>
-      </template>
+      <OutlineChapterGroup
+        v-else
+        :chapter-total-count="chapterTotalCount"
+        :root-chapters="ws.rootChapters"
+        :volumes="ws.orderedVolumes"
+        :get-chapters-in-volume="(vid) => ws.chaptersInVolume(vid)"
+        :is-volume-collapsed="isVolumeCollapsed"
+        :active-scope-key="activeScopeKey"
+        :selection-active="selection.active.value"
+        :selected-ids="selection.selectedIds.value"
+        :is-group-fully-selected="selection.isGroupFullySelected"
+        :is-group-partially-selected="selection.isGroupPartiallySelected"
+        :menu-target-key="menuTargetKey"
+        :sort-mode="sortMode"
+        :is-mobile-viewport="ui.isMobileViewport"
+        :dragging-id="
+          catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.kind === 'chapter'
+            ? catalogDrag.dragSession.value.id
+            : null
+        "
+        :is-drop-state="catalogDrag.isDropState"
+        @open="
+          (ch) =>
+            openOutline(
+              { chapter: { chapterId: ch.id } },
+              `chap:${ch.id}`,
+              `章纲 · ${ch.title}`,
+              ch.id,
+            )
+        "
+        @toggle-volume-collapse="toggleVolumeCollapse"
+        @toggle-volume-select="(vid) => selection.toggleGroup(volumeChapterIds(vid))"
+        @pointer-down="handleChapterPointerDown"
+        @pointer-move="selection.onItemPointerMove($event)"
+        @pointer-end="selection.onItemPointerEnd($event)"
+        @handle-pointer-down="
+          (event, ch, sourceVolumeId) =>
+            catalogDrag.startPointerTrack(event, 'chapter', ch.id, ch.title, sourceVolumeId, {
+              fromHandle: true,
+            })
+        "
+        @context-menu="handleChapterOutlineContextMenu"
+        @more-click="openChapterOutlineMobileMenu"
+      />
     </div>
 
     <ListBatchActionBar
@@ -1170,7 +969,7 @@ defineExpose({
     <Teleport to="body">
       <div
         v-if="bookOutlineDrag.dragSession.value?.active"
-        class="outline-drag-ghost"
+        class="pk-drag-ghost"
         :style="{
           left: `${bookOutlineDrag.dragSession.value.x + 12}px`,
           top: `${bookOutlineDrag.dragSession.value.y + 10}px`,
@@ -1181,7 +980,7 @@ defineExpose({
       </div>
       <div
         v-else-if="catalogDrag.dragSession.value?.active"
-        class="outline-drag-ghost"
+        class="pk-drag-ghost"
         :style="{
           left: `${catalogDrag.dragSession.value.x + 12}px`,
           top: `${catalogDrag.dragSession.value.y + 10}px`,
@@ -1345,238 +1144,9 @@ defineExpose({
   gap: 4px;
 }
 
-.muted-empty {
-  padding: 18px 8px;
-  font-size: 12px;
-  color: var(--text-muted);
-  text-align: center;
-}
-
-.sub-vol-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 4px 8px;
-  margin-top: 4px;
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  user-select: none;
-  transition: background var(--transition-fast);
-}
-
-.sub-vol-header:hover {
-  background: var(--bg-hover);
-}
-
-.sub-vol-header.drop-inside {
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-}
-
-.vol-chevron {
-  flex-shrink: 0;
-  color: var(--text-muted);
-}
-
-.vol-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.vol-count {
-  font-size: 11px;
-  color: var(--text-muted);
-  font-weight: 400;
-}
-
-.outline-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 34px;
-  padding: 5px 8px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
-  -webkit-touch-callout: none;
-  transition: background-color 120ms ease;
-}
-
-.outline-row.indented {
-  padding-left: 22px;
-}
-
-.outline-row:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.outline-row.active {
-  background: var(--bg-active);
-  color: var(--accent);
-  font-weight: 500;
-}
-
-.outline-row.selected {
-  background: var(--accent-soft);
-}
-
-.outline-row.is-menu-target {
-  background: var(--bg-hover) !important;
-  transition: none !important;
-}
-
-.outline-row.dragging {
-  opacity: 0.42;
-}
-
-.outline-row.drop-before::before,
-.outline-row.drop-after::after {
-  content: "";
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-  pointer-events: none;
-  z-index: 5;
-}
-
-.outline-row.drop-before::before {
-  top: -1px;
-}
-
-.outline-row.drop-after::after {
-  bottom: -1px;
-}
-
-.select-check,
-.vol-select-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.select-check.checked,
-.vol-select-btn.checked {
-  color: var(--accent);
-}
-
-.row-icon {
-  flex-shrink: 0;
-  opacity: 0.78;
-}
-
-.row-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row-more-btn,
-.drag-handle-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.drag-handle-btn {
-  cursor: grab;
-  touch-action: none;
-  color: var(--text-secondary);
-}
-
-.drag-handle-btn:active {
-  cursor: grabbing;
-  color: var(--accent);
-}
-
-.rename-box {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.rename-input {
-  flex: 1;
-  min-width: 0;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: 4px;
-  border: 1px solid var(--accent);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-size: 12.5px;
-}
-
-.mini-icon-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.mini-icon-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 @media (max-width: 767px) {
   .outline-tree {
     gap: 5px;
   }
-
-  .sub-vol-header,
-  .outline-row {
-    min-height: 40px;
-    font-size: 14px;
-  }
-}
-</style>
-
-<style>
-.outline-drag-ghost {
-  position: fixed;
-  z-index: 9999;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 220px;
-  padding: 6px 10px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: 1px solid var(--accent);
-  box-shadow: var(--shadow-popover);
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 </style>

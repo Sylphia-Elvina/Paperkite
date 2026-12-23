@@ -6,6 +6,7 @@ use crate::models::book::OutlineScope;
 use crate::models::note::NoteScope;
 use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::WorkspaceStore;
+use crate::util::extract_split_excerpt;
 
 const MAX_OCCURRENCES_PER_DOC: usize = 200;
 
@@ -353,6 +354,12 @@ pub fn replace_in_book(
     if query.is_empty() {
         return Err(PaperkiteError::InvalidInput("查找内容不能为空".into()));
     }
+    let Some(re) = build_literal_regex(query, case_sensitive) else {
+        return Ok(ReplaceReport {
+            files_updated: 0,
+            total_replacements: 0,
+        });
+    };
 
     let filter: Option<HashSet<String>> = target_ids.map(|ids| ids.into_iter().collect());
     let should_process = |id: &str| filter.as_ref().map_or(true, |set| set.contains(id));
@@ -367,15 +374,15 @@ pub fn replace_in_book(
                 continue;
             }
             let mut ch_count = 0usize;
-            let (next_title, ct) = replace_text(&ch.title, query, replacement, case_sensitive);
+            let (next_title, ct) = replace_text_with_regex(&ch.title, &re, replacement);
             if ct > 0 && !next_title.trim().is_empty() {
                 store.update_chapter_meta(book_id, &ch.id, Some(next_title), None)?;
                 ch_count += ct;
             }
             if let Ok(doc) = store.read_chapter(book_id, &ch.id) {
-                let (next, count) = replace_text(&doc.content, query, replacement, case_sensitive);
+                let (next, count) = replace_text_with_regex(&doc.content, &re, replacement);
                 if count > 0 {
-                    // Protect original chapter text before batch replacement.
+                    // Protect original chapter text before batch replacement; skip duplicate auto snapshot.
                     let _ = store.maybe_create_snapshot(
                         book_id,
                         &ch.id,
@@ -383,7 +390,7 @@ pub fn replace_in_book(
                         true,
                         "before_replace",
                     );
-                    store.save_chapter(book_id, &ch.id, next)?;
+                    store.save_chapter_internal(book_id, &ch.id, next, 0, false)?;
                     ch_count += count;
                 }
             }
@@ -401,7 +408,7 @@ pub fn replace_in_book(
                 continue;
             }
             let mut bo_count = 0usize;
-            let (next_title, ct) = replace_text(&bo.title, query, replacement, case_sensitive);
+            let (next_title, ct) = replace_text_with_regex(&bo.title, &re, replacement);
             if ct > 0 && !next_title.trim().is_empty() {
                 store.update_book_outline(book_id, &bo.id, next_title)?;
                 bo_count += ct;
@@ -409,20 +416,7 @@ pub fn replace_in_book(
             let sc = OutlineScope::Book {
                 outline_id: bo.id.clone(),
             };
-            if let Ok(doc) = store.read_outline(book_id, sc.clone()) {
-                let (next, count) = replace_text(&doc.content, query, replacement, case_sensitive);
-                if count > 0 {
-                    let _ = store.maybe_create_snapshot_for_target(
-                        book_id,
-                        &SnapshotTarget::outline_from_scope(&sc),
-                        &doc.content,
-                        true,
-                        "before_replace",
-                    );
-                    store.save_outline(book_id, sc, next)?;
-                    bo_count += count;
-                }
-            }
+            bo_count += replace_outline_doc(store, book_id, sc, &re, replacement)?;
             if bo_count > 0 {
                 files_updated += 1;
                 total_replacements += bo_count;
@@ -436,20 +430,10 @@ pub fn replace_in_book(
             let sc = OutlineScope::Volume {
                 volume_id: vol.id.clone(),
             };
-            if let Ok(doc) = store.read_outline(book_id, sc.clone()) {
-                let (next, count) = replace_text(&doc.content, query, replacement, case_sensitive);
-                if count > 0 {
-                    let _ = store.maybe_create_snapshot_for_target(
-                        book_id,
-                        &SnapshotTarget::outline_from_scope(&sc),
-                        &doc.content,
-                        true,
-                        "before_replace",
-                    );
-                    store.save_outline(book_id, sc, next)?;
-                    files_updated += 1;
-                    total_replacements += count;
-                }
+            let count = replace_outline_doc(store, book_id, sc, &re, replacement)?;
+            if count > 0 {
+                files_updated += 1;
+                total_replacements += count;
             }
         }
         for ch in &book.chapters {
@@ -460,20 +444,10 @@ pub fn replace_in_book(
             let sc = OutlineScope::Chapter {
                 chapter_id: ch.id.clone(),
             };
-            if let Ok(doc) = store.read_outline(book_id, sc.clone()) {
-                let (next, count) = replace_text(&doc.content, query, replacement, case_sensitive);
-                if count > 0 {
-                    let _ = store.maybe_create_snapshot_for_target(
-                        book_id,
-                        &SnapshotTarget::outline_from_scope(&sc),
-                        &doc.content,
-                        true,
-                        "before_replace",
-                    );
-                    store.save_outline(book_id, sc, next)?;
-                    files_updated += 1;
-                    total_replacements += count;
-                }
+            let count = replace_outline_doc(store, book_id, sc, &re, replacement)?;
+            if count > 0 {
+                files_updated += 1;
+                total_replacements += count;
             }
         }
     }
@@ -484,23 +458,23 @@ pub fn replace_in_book(
                 continue;
             }
             let mut count = 0usize;
-            let (next_name, c1) = replace_text(&card.name, query, replacement, case_sensitive);
+            let (next_name, c1) = replace_text_with_regex(&card.name, &re, replacement);
             count += c1;
             if !next_name.trim().is_empty() {
                 card.name = next_name;
             }
             for alias in &mut card.aliases {
-                let (next_a, ca) = replace_text(alias, query, replacement, case_sensitive);
+                let (next_a, ca) = replace_text_with_regex(alias, &re, replacement);
                 count += ca;
                 *alias = next_a;
             }
             for field in &mut card.summary_fields {
-                let (next_v, cv) = replace_text(&field.value, query, replacement, case_sensitive);
+                let (next_v, cv) = replace_text_with_regex(&field.value, &re, replacement);
                 count += cv;
                 field.value = next_v;
             }
             let (next_detail, cd) =
-                replace_text(&card.detail_markdown, query, replacement, case_sensitive);
+                replace_text_with_regex(&card.detail_markdown, &re, replacement);
             count += cd;
             card.detail_markdown = next_detail;
 
@@ -531,11 +505,11 @@ pub fn replace_in_book(
             if !should_process(&note.id) {
                 continue;
             }
-            let (next_title, c1) = replace_text(&note.title, query, replacement, case_sensitive);
-            let (next_content, c2) = replace_text(&note.content, query, replacement, case_sensitive);
+            let (next_title, c1) = replace_text_with_regex(&note.title, &re, replacement);
+            let (next_content, c2) = replace_text_with_regex(&note.content, &re, replacement);
             let count = c1 + c2;
             if count > 0 {
-                if c2 > 0 && note.scope == NoteScope::Book {
+                if c2 > 0 {
                     if let Some(ref bid) = note.book_id {
                         let _ = store.maybe_create_snapshot_for_target(
                             bid,
@@ -546,15 +520,18 @@ pub fn replace_in_book(
                         );
                     }
                 }
-                store.save_note(crate::storage::note::SaveNoteInput {
-                    id: Some(note.id),
-                    scope: note.scope,
-                    book_id: note.book_id,
-                    title: next_title,
-                    tags: note.tags,
-                    content: next_content,
-                    extensions: note.extensions,
-                })?;
+                store.save_note_internal(
+                    crate::storage::note::SaveNoteInput {
+                        id: Some(note.id),
+                        scope: note.scope,
+                        book_id: note.book_id,
+                        title: next_title,
+                        tags: note.tags,
+                        content: next_content,
+                        extensions: note.extensions,
+                    },
+                    false,
+                )?;
                 files_updated += 1;
                 total_replacements += count;
             }
@@ -565,6 +542,30 @@ pub fn replace_in_book(
         files_updated,
         total_replacements,
     })
+}
+
+fn replace_outline_doc(
+    store: &WorkspaceStore,
+    book_id: &str,
+    scope: OutlineScope,
+    re: &regex::Regex,
+    replacement: &str,
+) -> PaperkiteResult<usize> {
+    if let Ok(doc) = store.read_outline(book_id, scope.clone()) {
+        let (next, count) = replace_text_with_regex(&doc.content, re, replacement);
+        if count > 0 {
+            let _ = store.maybe_create_snapshot_for_target(
+                book_id,
+                &SnapshotTarget::outline_from_scope(&scope),
+                &doc.content,
+                true,
+                "before_replace",
+            );
+            store.save_outline_internal(book_id, scope, next, false)?;
+            return Ok(count);
+        }
+    }
+    Ok(0)
 }
 
 fn collect_matches(
@@ -596,44 +597,7 @@ fn collect_matches(
     }
 }
 
-fn extract_split_excerpt(
-    text: &str,
-    byte_start: usize,
-    byte_end: usize,
-    radius_chars: usize,
-) -> (String, String, String) {
-    let prefix = &text[..byte_start];
-    let matched = text[byte_start..byte_end].replace('\n', " ");
-    let suffix = &text[byte_end..];
-
-    let before_line = prefix.rsplit('\n').next().unwrap_or(prefix);
-    let after_line = suffix.split('\n').next().unwrap_or(suffix);
-
-    let before_chars: Vec<char> = before_line.chars().collect();
-    let before = if before_chars.len() > radius_chars {
-        let tail: String = before_chars[before_chars.len() - radius_chars..]
-            .iter()
-            .collect();
-        format!("…{tail}")
-    } else {
-        before_line.to_string()
-    };
-
-    let after_chars: Vec<char> = after_line.chars().collect();
-    let after = if after_chars.len() > radius_chars {
-        let head: String = after_chars[..radius_chars].iter().collect();
-        format!("{head}…")
-    } else {
-        after_line.to_string()
-    };
-
-    (before, matched, after)
-}
-
-fn replace_text(text: &str, query: &str, replacement: &str, case_sensitive: bool) -> (String, usize) {
-    let Some(re) = build_literal_regex(query, case_sensitive) else {
-        return (text.to_string(), 0);
-    };
+fn replace_text_with_regex(text: &str, re: &regex::Regex, replacement: &str) -> (String, usize) {
     let count = re.find_iter(text).count();
     if count == 0 {
         return (text.to_string(), 0);
@@ -649,4 +613,47 @@ fn build_literal_regex(query: &str, case_sensitive: bool) -> Option<regex::Regex
     let mut builder = regex::RegexBuilder::new(&escaped);
     builder.case_insensitive(!case_sensitive);
     builder.build().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use ulid::Ulid;
+
+    #[test]
+    fn large_replace_does_not_create_duplicate_auto_snapshot() {
+        let root = std::env::temp_dir().join(format!("paperkite_replace_snap_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("替换快照测试".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(
+                &book.id,
+                None,
+                "第一章".into(),
+                Some("甲".repeat(400)),
+            )
+            .unwrap();
+
+        let report = replace_in_book(
+            &store,
+            &book.id,
+            "甲",
+            "甲乙丙",
+            SearchScope::Chapters,
+            true,
+            Some(vec![ch.id.clone()]),
+        )
+        .unwrap();
+        assert_eq!(report.total_replacements, 400);
+
+        let snaps = store.list_snapshots(&book.id, &ch.id).unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].reason, "before_replace");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

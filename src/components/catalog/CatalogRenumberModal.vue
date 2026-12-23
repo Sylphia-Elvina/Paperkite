@@ -45,7 +45,7 @@ const emit = defineEmits<{
   </Teleport>
 </template>
 
-<style>
+<style scoped>
 .renumber-mask {
   position: fixed;
   inset: 0;

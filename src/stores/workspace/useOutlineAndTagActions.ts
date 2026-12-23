@@ -1,0 +1,210 @@
+import { computed, type Ref } from "vue";
+import { api } from "@/api/tauri";
+import type { BookMeta, EntityCard, NoteItem, OutlineScope } from "@/types/models";
+
+export interface UseOutlineAndTagActionsDeps {
+  currentBook: Ref<BookMeta | null>;
+  entities: Ref<EntityCard[]>;
+  bookNotes: Ref<NoteItem[]>;
+  currentChapterId: Ref<string | null>;
+  setChapterOutlineContent: (chapterId: string, content: string) => void;
+  refreshCurrentBookTree: () => Promise<void>;
+  updateTabTitle: (tabKey: string, title: string) => void;
+  closeTab: (tabKey: string) => Promise<void>;
+  showToast: (msg: string) => void;
+  notifyMutation: (kind?: "typing" | "leave" | "other") => void;
+}
+
+/**
+ * Manages book-level outlines (CRUD, batch delete/clear, reordering)
+ * and cross-item entity/note tag ordering & deletion.
+ */
+export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
+  const orderedBookOutlines = computed(() => {
+    if (!deps.currentBook.value) return [];
+    return [...(deps.currentBook.value.bookOutlines ?? [])].sort((a, b) => a.order - b.order);
+  });
+
+  async function createBookOutline(title: string) {
+    if (!deps.currentBook.value) return null;
+    const created = await api.createBookOutline(deps.currentBook.value.id, title);
+    await deps.refreshCurrentBookTree();
+    deps.showToast(`已新建总纲「${created.title}」`);
+    deps.notifyMutation();
+    return created;
+  }
+
+  async function renameBookOutline(outlineId: string, title: string) {
+    if (!deps.currentBook.value) return null;
+    const updated = await api.updateBookOutline(deps.currentBook.value.id, outlineId, title);
+    await deps.refreshCurrentBookTree();
+    deps.updateTabTitle(`outline:book:${outlineId}`, `总纲 · ${updated.title}`);
+    deps.notifyMutation();
+    return updated;
+  }
+
+  async function deleteBookOutline(outlineId: string) {
+    if (!deps.currentBook.value) return;
+    deps.currentBook.value = await api.deleteBookOutline(deps.currentBook.value.id, outlineId);
+    await deps.closeTab(`outline:book:${outlineId}`);
+    deps.showToast("已删除总纲");
+    deps.notifyMutation();
+  }
+
+  async function batchDeleteBookOutlines(outlineIds: string[]) {
+    if (!deps.currentBook.value || outlineIds.length === 0) return;
+    const bookId = deps.currentBook.value.id;
+    let deletedCount = 0;
+    let firstError: unknown = null;
+    for (const id of outlineIds) {
+      try {
+        deps.currentBook.value = await api.deleteBookOutline(bookId, id);
+        await deps.closeTab(`outline:book:${id}`);
+        deletedCount += 1;
+      } catch (err) {
+        if (!firstError) firstError = err;
+      }
+    }
+    if (deletedCount > 0) {
+      deps.showToast(`已删除 ${deletedCount} 份总纲`);
+      deps.notifyMutation();
+    }
+    if (firstError) {
+      await deps.refreshCurrentBookTree().catch(() => {});
+      throw firstError;
+    }
+  }
+
+  async function batchClearOutlines(scopes: OutlineScope[]) {
+    if (!deps.currentBook.value || scopes.length === 0) return;
+    const bookId = deps.currentBook.value.id;
+    let clearedCount = 0;
+    let firstError: unknown = null;
+    for (const scope of scopes) {
+      try {
+        await api.saveOutline(bookId, scope, "");
+        if ("chapter" in scope && deps.currentChapterId.value === scope.chapter.chapterId) {
+          deps.setChapterOutlineContent(scope.chapter.chapterId, "");
+        }
+        clearedCount += 1;
+      } catch (err) {
+        if (!firstError) firstError = err;
+      }
+    }
+    if (clearedCount > 0) {
+      deps.showToast(`已清空 ${clearedCount} 篇大纲内容`);
+      deps.notifyMutation();
+    }
+    if (firstError) throw firstError;
+  }
+
+  async function reorderBookOutlines(outlineIds: string[]) {
+    if (!deps.currentBook.value) return;
+    const prev = [...(deps.currentBook.value.bookOutlines ?? [])];
+    const byId = new Map(prev.map((o) => [o.id, o]));
+    const optimistic = [];
+    for (const id of outlineIds) {
+      const item = byId.get(id);
+      if (item) {
+        optimistic.push({ ...item, order: optimistic.length });
+        byId.delete(id);
+      }
+    }
+    for (const rest of byId.values()) {
+      optimistic.push({ ...rest, order: optimistic.length });
+    }
+    deps.currentBook.value = { ...deps.currentBook.value, bookOutlines: optimistic };
+    try {
+      const next = await api.reorderBookOutlines(deps.currentBook.value.id, outlineIds);
+      if (deps.currentBook.value) {
+        deps.currentBook.value = { ...deps.currentBook.value, bookOutlines: next };
+      }
+      deps.notifyMutation();
+    } catch (err) {
+      if (deps.currentBook.value) {
+        deps.currentBook.value = { ...deps.currentBook.value, bookOutlines: prev };
+      }
+      throw err;
+    }
+  }
+
+  async function saveTagOrder(kind: "entity" | "note", order: string[]) {
+    if (!deps.currentBook.value) return;
+    const updated = await api.updateBook(
+      kind === "entity"
+        ? { bookId: deps.currentBook.value.id, entityTagOrder: order }
+        : { bookId: deps.currentBook.value.id, noteTagOrder: order },
+    );
+    deps.currentBook.value = updated;
+    deps.notifyMutation();
+  }
+
+  async function deleteTagAcrossItems(kind: "entity" | "note", tag: string) {
+    if (!deps.currentBook.value) return;
+    const bid = deps.currentBook.value.id;
+    let firstError: unknown = null;
+    if (kind === "entity") {
+      const affected = deps.entities.value.filter((e) => e.tags.includes(tag));
+      for (const card of affected) {
+        try {
+          await api.saveEntity(bid, {
+            id: card.id,
+            name: card.name,
+            icon: card.icon,
+            aliases: card.aliases,
+            highlightEnabled: card.highlightEnabled,
+            colorToken: card.colorToken,
+            summaryFields: card.summaryFields,
+            detailMarkdown: card.detailMarkdown,
+            tags: card.tags.filter((t) => t !== tag),
+            extensions: card.extensions,
+          });
+        } catch (err) {
+          if (!firstError) firstError = err;
+        }
+      }
+      deps.entities.value = await api.listEntities(bid);
+      if (!firstError) {
+        const nextOrder = (deps.currentBook.value.entityTagOrder ?? []).filter((t) => t !== tag);
+        await saveTagOrder("entity", nextOrder);
+      }
+    } else {
+      const affected = deps.bookNotes.value.filter((n) => n.tags.includes(tag));
+      for (const note of affected) {
+        try {
+          await api.saveNote({
+            id: note.id,
+            scope: "book",
+            bookId: bid,
+            title: note.title,
+            tags: note.tags.filter((t) => t !== tag),
+            content: note.content,
+            extensions: note.extensions,
+          });
+        } catch (err) {
+          if (!firstError) firstError = err;
+        }
+      }
+      deps.bookNotes.value = await api.listNotes("book", bid);
+      if (!firstError) {
+        const nextOrder = (deps.currentBook.value.noteTagOrder ?? []).filter((t) => t !== tag);
+        await saveTagOrder("note", nextOrder);
+      }
+    }
+    if (firstError) throw firstError;
+    deps.showToast(`已删除标签「${tag}」`);
+    deps.notifyMutation();
+  }
+
+  return {
+    orderedBookOutlines,
+    createBookOutline,
+    renameBookOutline,
+    deleteBookOutline,
+    batchDeleteBookOutlines,
+    batchClearOutlines,
+    reorderBookOutlines,
+    saveTagOrder,
+    deleteTagAcrossItems,
+  };
+}

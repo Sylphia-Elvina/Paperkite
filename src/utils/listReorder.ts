@@ -51,3 +51,26 @@ export function moveIdInSubset(
   if (toIdx < 0 || toIdx >= visibleIds.length) return null;
   return reorderSubsetInGlobalList(allIds, visibleIds, fromIdx, toIdx);
 }
+
+/**
+ * Derive the `[fromIndex, toIndex]` move pair between two visible ID arrays that differ
+ * by a single element relocation. Returns null when unchanged, mismatched, or ambiguous.
+ */
+export function resolveSubsetMoveIndices(
+  prevIds: string[],
+  nextIds: string[],
+): [number, number] | null {
+  if (prevIds.length !== nextIds.length) return null;
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < prevIds.length; i += 1) {
+    if (prevIds[i] !== nextIds[i]) {
+      if (first === -1) first = i;
+      last = i;
+    }
+  }
+  if (first === -1 || first === last) return null;
+  if (prevIds[first] === nextIds[last]) return [first, last];
+  if (prevIds[last] === nextIds[first]) return [last, first];
+  return null;
+}

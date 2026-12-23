@@ -7,6 +7,7 @@ pub mod storage;
 pub mod sync;
 pub mod transfer;
 pub mod update;
+pub mod util;
 
 use tauri::Manager;
 use storage::WorkspaceStore;
@@ -113,7 +114,6 @@ pub fn run() {
             commands::search_workspace,
             commands::get_workspace_stats,
             commands::open_workspace_folder,
-            commands::save_export_file,
             commands::check_app_update,
             commands::download_and_install_update,
             commands::open_external_url,
@@ -266,19 +266,7 @@ mod integration_tests {
                 extensions: Extensions::new(),
             })
             .unwrap();
-        let global_note = store
-            .save_note(SaveNoteInput {
-                id: None,
-                scope: NoteScope::Global,
-                book_id: None,
-                title: "跨书笔记".into(),
-                tags: vec![],
-                content: "通用笔记正文".into(),
-                extensions: Extensions::new(),
-            })
-            .unwrap();
         assert_eq!(store.list_notes(NoteScope::Book, Some(&book_id)).unwrap().len(), 1);
-        assert_eq!(store.list_notes(NoteScope::Global, None).unwrap().len(), 1);
 
         // 5. Global Search (detailed occurrences) & Selective Replace (with safety snapshot)
         let matches = search_book(&store, &book_id, "角色甲", SearchScope::All, true).unwrap();
@@ -306,10 +294,7 @@ mod integration_tests {
         let trashed_note = store
             .move_note_to_trash(&NoteScope::Book, Some(&book_id), &book_note.id)
             .unwrap();
-        let _ = store
-            .move_note_to_trash(&NoteScope::Global, None, &global_note.id)
-            .unwrap();
-        assert_eq!(store.list_trash().unwrap().len(), 3);
+        assert_eq!(store.list_trash().unwrap().len(), 2);
         store.restore_trash_item(&trashed_ch.id).unwrap();
         store.restore_trash_item(&trashed_note.id).unwrap();
         assert!(store

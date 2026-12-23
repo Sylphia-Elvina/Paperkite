@@ -6,27 +6,59 @@ pub mod snapshot;
 pub mod trash;
 pub mod workspace;
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use ulid::Ulid;
 
 use crate::error::{PaperkiteError, PaperkiteResult};
-use crate::models::book::OutlineScope;
+use crate::models::book::{BookMeta, OutlineScope};
 use crate::models::SCHEMA_VERSION;
 use crate::storage::snapshot::{SnapshotTarget, SnapshotTargetKind};
+use crate::util::safe_resolve_rel_path;
 
 /// Root manager for all local-first Paperkite files.
+/// Lock hierarchy (strict DAG, never re-enter same lock):
+/// `book_lock(book_id)` -> `workspace_lock` -> `snapshot_lock`.
 #[derive(Debug, Clone)]
 pub struct WorkspaceStore {
     root: PathBuf,
+    workspace_lock: Arc<Mutex<()>>,
+    book_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    snapshot_lock: Arc<Mutex<()>>,
 }
 
 impl WorkspaceStore {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            workspace_lock: Arc::new(Mutex::new(())),
+            book_locks: Arc::new(Mutex::new(HashMap::new())),
+            snapshot_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    pub(crate) fn lock_workspace(&self) -> MutexGuard<'_, ()> {
+        self.workspace_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn lock_snapshot(&self) -> MutexGuard<'_, ()> {
+        self.snapshot_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn book_mutex(&self, book_id: &str) -> Arc<Mutex<()>> {
+        let mut map = self.book_locks.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(book_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     pub fn root(&self) -> &Path {
@@ -51,24 +83,12 @@ impl WorkspaceStore {
                 "不允许读取该资源路径: {rel_path}"
             )));
         };
-        let mut full = self.root.clone();
-        for seg in rel_path.split('/') {
-            if seg.is_empty() || seg == "." || seg == ".." {
-                return Err(PaperkiteError::InvalidInput(format!(
-                    "非法资源路径片段: {rel_path}"
-                )));
-            }
-            full.push(seg);
-        }
+        let full = safe_resolve_rel_path(&self.root, rel_path)?;
         if !full.exists() {
             return Ok(None);
         }
         let bytes = fs::read(&full)?;
         Ok(Some(format!("data:{mime};base64,{}", base64_encode(&bytes))))
-    }
-
-    pub fn global_notes_dir(&self) -> PathBuf {
-        self.root.join("global-notes")
     }
 
     pub fn books_dir(&self) -> PathBuf {
@@ -134,11 +154,6 @@ impl WorkspaceStore {
         Ok(self.book_notes_dir(book_id)?.join(format!("{note_id}.json")))
     }
 
-    pub fn global_note_path(&self, note_id: &str) -> PaperkiteResult<PathBuf> {
-        validate_id(note_id)?;
-        Ok(self.global_notes_dir().join(format!("{note_id}.json")))
-    }
-
     pub fn stats_path(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
         Ok(self.book_dir(book_id)?.join("stats").join("daily-stats.json"))
     }
@@ -173,6 +188,36 @@ impl WorkspaceStore {
 
     pub fn snapshots_dir(&self, book_id: &str, chapter_id: &str) -> PaperkiteResult<PathBuf> {
         self.target_snapshots_dir(book_id, &SnapshotTarget::chapter(chapter_id))
+    }
+
+    pub fn sync_bases_dir(&self) -> PathBuf {
+        self.root.join(".paperkite").join("sync-bases")
+    }
+
+    pub fn sync_book_base_path(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
+        validate_id(book_id)?;
+        Ok(self.sync_bases_dir().join(format!("{book_id}.json")))
+    }
+
+    pub fn read_sync_book_base(&self, book_id: &str) -> Option<BookMeta> {
+        let path = self.sync_book_base_path(book_id).ok()?;
+        if !path.exists() {
+            return None;
+        }
+        read_json_file::<BookMeta>(&path).ok()
+    }
+
+    pub fn write_sync_book_base(&self, book: &BookMeta) -> PaperkiteResult<()> {
+        let path = self.sync_book_base_path(&book.id)?;
+        atomic_write_json(&path, book)
+    }
+
+    pub fn remove_sync_book_base(&self, book_id: &str) -> PaperkiteResult<()> {
+        let path = self.sync_book_base_path(book_id)?;
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+        Ok(())
     }
 }
 
@@ -246,12 +291,8 @@ pub fn atomic_write_json<T: Serialize>(target: &Path, value: &T) -> PaperkiteRes
     atomic_write_bytes(target, &bytes)
 }
 
-pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> PaperkiteResult<T> {
-    if !path.exists() {
-        return Err(PaperkiteError::NotFound(path.display().to_string()));
-    }
-    let raw = fs::read_to_string(path)?;
-    let value: serde_json::Value = serde_json::from_str(&raw)?;
+pub fn read_json_bytes<T: DeserializeOwned>(bytes: &[u8]) -> PaperkiteResult<T> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
     if let Some(ver) = value.get("schemaVersion").and_then(|v| v.as_u64()) {
         if ver as u32 > SCHEMA_VERSION {
             return Err(PaperkiteError::UnsupportedSchemaVersion {
@@ -261,6 +302,14 @@ pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> PaperkiteResult<T> {
         }
     }
     Ok(serde_json::from_value(value)?)
+}
+
+pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> PaperkiteResult<T> {
+    if !path.exists() {
+        return Err(PaperkiteError::NotFound(path.display().to_string()));
+    }
+    let bytes = fs::read(path)?;
+    read_json_bytes(&bytes)
 }
 
 pub fn allowed_image_mime_for_rel_path(rel_path: &str) -> Option<&'static str> {
@@ -410,5 +459,44 @@ mod tests {
         assert!(validate_snapshot_target_id("book_bo_01abc-XYZ").is_ok());
         assert!(validate_snapshot_target_id("vol_vol_01abc").is_ok());
         assert!(validate_snapshot_target_id("chap_ch_01abc").is_ok());
+    }
+
+    #[test]
+    fn concurrent_chapter_writes_preserve_all_updates_without_deadlock() {
+        let dir = std::env::temp_dir().join(format!("paperkite_lock_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("并发锁测试".into(), "".into(), "".into())
+            .unwrap();
+        let mut ch_ids = Vec::new();
+        for idx in 0..6 {
+            let ch = store
+                .create_chapter(&book.id, None, format!("第{}章", idx + 1), None)
+                .unwrap();
+            ch_ids.push(ch.id);
+        }
+
+        let mut handles = Vec::new();
+        for (idx, cid) in ch_ids.iter().cloned().enumerate() {
+            let s = store.clone();
+            let bid = book.id.clone();
+            handles.push(std::thread::spawn(move || {
+                let text = "字".repeat((idx + 1) * 20);
+                s.save_chapter_with_duration(&bid, &cid, text, 10).unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let updated = store.get_book_tree(&book.id).unwrap();
+        let total: usize = updated.chapters.iter().map(|c| c.word_count).sum();
+        assert_eq!(total, (1..=6).map(|n| n * 20).sum::<usize>());
+        let stats = store.get_daily_stats(&book.id).unwrap();
+        assert_eq!(stats.entries.len(), 1);
+        assert_eq!(stats.entries[0].active_seconds, 60);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

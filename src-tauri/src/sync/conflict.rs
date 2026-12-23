@@ -1,10 +1,13 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
-use crate::storage::{atomic_write_bytes, count_novel_words, WorkspaceStore};
+use crate::models::note::NoteItem;
+use crate::storage::snapshot::{parse_outline_scope_key, SnapshotTarget};
+use crate::storage::{atomic_write_bytes, count_novel_words, validate_id, WorkspaceStore};
+use crate::util::{normalize_line_endings, safe_resolve_rel_path};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -95,20 +98,6 @@ pub fn is_conflict_filename(name: &str) -> bool {
     name.contains(".conflict.")
 }
 
-fn safe_resolve_rel_path(root: &Path, rel_posix: &str) -> PaperkiteResult<PathBuf> {
-    if rel_posix.is_empty() || rel_posix.starts_with('/') || rel_posix.contains('\\') {
-        return Err(PaperkiteError::InvalidInput(format!("非法相对路径: {rel_posix}")));
-    }
-    let mut path = root.to_path_buf();
-    for seg in rel_posix.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
-            return Err(PaperkiteError::InvalidInput(format!("非法路径片段: {rel_posix}")));
-        }
-        path.push(seg);
-    }
-    Ok(path)
-}
-
 fn collect_conflict_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> PaperkiteResult<()> {
     if !dir.exists() {
         return Ok(());
@@ -163,8 +152,6 @@ pub fn list_conflicts(
                 "notes" => (ConflictKind::Note, Some(bid), None),
                 _ => (ConflictKind::Other, Some(bid), None),
             }
-        } else if parts.len() == 2 && parts[0] == "global-notes" {
-            (ConflictKind::Note, None, None)
         } else {
             (ConflictKind::Other, None, None)
         };
@@ -247,6 +234,7 @@ pub fn resolve_conflict(
     }
     let target_abs = safe_resolve_rel_path(store.root(), &target_rel)?;
 
+    let normalized = normalize_line_endings(&resolved_content);
     let parts: Vec<&str> = target_rel.split('/').collect();
     let chapter_target = if parts.len() == 4 && parts[0] == "books" && parts[2] == "chapters" {
         let bid = parts[1].to_string();
@@ -261,10 +249,41 @@ pub fn resolve_conflict(
             let old = fs::read_to_string(&target_abs).unwrap_or_default();
             let _ = store.maybe_create_snapshot(bid, cid, &old, true, "pre-conflict-resolve");
         }
-        let normalized = resolved_content.replace("\r\n", "\n");
-        let _ = store.save_chapter(bid, cid, normalized)?;
+        let _ = store.save_chapter_internal(bid, cid, normalized, 0, false)?;
+    } else if parts.len() == 4 && parts[0] == "books" && parts[2] == "outlines" {
+        let bid = parts[1];
+        if let Some(scope_key) = parts[3].strip_suffix(".md") {
+            if parse_outline_scope_key(scope_key).is_ok() && target_abs.exists() {
+                let old = fs::read_to_string(&target_abs).unwrap_or_default();
+                let _ = store.maybe_create_snapshot_for_target(
+                    bid,
+                    &SnapshotTarget::outline(scope_key),
+                    &old,
+                    true,
+                    "pre-conflict-resolve",
+                );
+            }
+        }
+        atomic_write_bytes(&target_abs, normalized.as_bytes())?;
+    } else if parts.len() == 4 && parts[0] == "books" && parts[2] == "notes" {
+        let bid = parts[1];
+        if let Some(note_id) = parts[3].strip_suffix(".json") {
+            if validate_id(note_id).is_ok() && target_abs.exists() {
+                if let Ok(old_bytes) = fs::read(&target_abs) {
+                    if let Ok(old_note) = serde_json::from_slice::<NoteItem>(&old_bytes) {
+                        let _ = store.maybe_create_snapshot_for_target(
+                            bid,
+                            &SnapshotTarget::note(note_id),
+                            &old_note.content,
+                            true,
+                            "pre-conflict-resolve",
+                        );
+                    }
+                }
+            }
+        }
+        atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     } else {
-        let normalized = resolved_content.replace("\r\n", "\n");
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     }
 
@@ -273,22 +292,38 @@ pub fn resolve_conflict(
         fs::remove_file(&conflict_abs)?;
     }
 
-    // Recompute hasConflict flag on the chapter metadata if applicable.
+    // Recompute hasConflict flag on the chapter metadata by scanning only this book's chapters dir.
     if let Some((bid, cid)) = chapter_target {
-        let remaining = list_conflicts(store, Some(&bid))?;
-        let still_has_conflict = remaining
-            .iter()
-            .any(|item| item.chapter_id.as_deref() == Some(cid.as_str()));
+        let still_has_conflict = chapter_has_remaining_conflict(store, &bid, &cid);
+        let book_lock = store.book_mutex(&bid);
+        let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(mut book) = store.get_book_tree(&bid) {
             if let Some(ch) = book.chapters.iter_mut().find(|c| c.id == cid) {
                 if ch.has_conflict != still_has_conflict {
                     ch.has_conflict = still_has_conflict;
                     book.updated_at = Utc::now();
-                    store.save_book_tree(&book)?;
+                    store.save_book_tree_unlocked(&book)?;
                 }
             }
         }
     }
 
     Ok(())
+}
+
+fn chapter_has_remaining_conflict(store: &WorkspaceStore, book_id: &str, chapter_id: &str) -> bool {
+    let Ok(dir) = store.chapters_dir(book_id) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return false;
+    };
+    let prefix = format!("{chapter_id}.conflict.");
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if entry.path().is_file() && name.starts_with(&prefix) {
+            return true;
+        }
+    }
+    false
 }

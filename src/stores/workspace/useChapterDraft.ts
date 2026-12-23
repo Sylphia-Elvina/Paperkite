@@ -1,7 +1,7 @@
 import { computed, ref, type Ref } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
 import { formatErrorMessage } from "@/utils/error";
-import { countNovelWords } from "@/editor/createEditor";
+import { countNovelWords } from "@/utils/wordCount";
 import type {
   BookMeta,
   ChapterMeta,
@@ -255,6 +255,17 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     }
   }
 
+  function setChapterOutlineContent(chapterId: string, content: string) {
+    if (currentChapterId.value === chapterId) {
+      chapterOutline.value = content;
+    }
+  }
+
+  function applyRestoredChapterContent(content: string) {
+    chapterContent.value = content;
+    saveState.value = "saved";
+  }
+
   return {
     currentChapterId,
     currentChapter,
@@ -280,5 +291,7 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     updateChapterOutlineDraft,
     saveCurrentOutlineNow,
     syncChapterOutlineFromTab,
+    setChapterOutlineContent,
+    applyRestoredChapterContent,
   };
 }

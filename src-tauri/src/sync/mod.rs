@@ -2,6 +2,8 @@ pub mod config;
 pub mod conflict;
 pub mod credentials;
 pub mod engine;
+pub mod merge;
+pub mod path_filter;
 pub mod webdav;
 
 use std::sync::{Arc, Mutex};
@@ -468,9 +470,13 @@ mod tests {
         assert!(rep_b.deleted_local >= 1);
         assert!(rep_b.uploaded >= 1);
 
-        // ch2 was deleted locally on B (with pre-sync safety snapshot).
+        // ch2 was deleted locally on B (with pre-sync safety snapshot) and removed from book.json via 3-way merge.
         assert!(!store_b.chapter_path(&book_id, &ch2.id).unwrap().exists());
         assert!(!store_b.list_snapshots(&book_id, &ch2.id).unwrap().is_empty());
+        let book_b = store_b.get_book_tree(&book_id).unwrap();
+        assert!(!book_b.chapters.iter().any(|c| c.id == ch2.id));
+        assert!(book_b.chapters.iter().any(|c| c.id == ch3.id));
+        assert!(store_b.read_sync_book_base(&book_id).is_some());
 
         // ch3 survived on B and was re-uploaded to cloud.
         assert_eq!(
@@ -483,7 +489,73 @@ mod tests {
             "B端离线修改的三章内容"
         );
 
+        // Purging trashed book removes its local sync baseline too.
+        let trashed_book = store_b.move_book_to_trash(&book_id).unwrap();
+        store_b.purge_trash_item(&trashed_book.id).unwrap();
+        assert!(store_b.read_sync_book_base(&book_id).is_none());
+
         let _ = fs::remove_dir_all(&root_a);
         let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn resolve_conflict_creates_safety_snapshot_for_outline_and_note_and_normalizes_cr() {
+        let root = std::env::temp_dir().join(format!("paperkite_conflict_snap_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("冲突快照测试".into(), "".into(), "".into())
+            .unwrap();
+        let bo = store.create_book_outline(&book.id, "总纲一".into()).unwrap();
+        let scope = crate::models::book::OutlineScope::Book {
+            outline_id: bo.id.clone(),
+        };
+        store
+            .save_outline(&book.id, scope.clone(), "旧总纲内容".into())
+            .unwrap();
+        let note = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: crate::models::note::NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "旧笔记内容".into(),
+                extensions: Default::default(),
+            })
+            .unwrap();
+
+        let outline_conflict_rel =
+            format!("books/{}/outlines/book_{}.conflict.remote.20261224T000000Z.md", book.id, bo.id);
+        let note_conflict_rel =
+            format!("books/{}/notes/{}.conflict.remote.20261224T000000Z.json", book.id, note.id);
+        crate::storage::atomic_write_bytes(&store.root().join(&outline_conflict_rel), b"remote outline").unwrap();
+        crate::storage::atomic_write_bytes(&store.root().join(&note_conflict_rel), b"{}").unwrap();
+
+        conflict::resolve_conflict(&store, &outline_conflict_rel, "第一行\r\n第二行\r第三行".into())
+            .unwrap();
+        let outline_after = store.read_outline(&book.id, scope.clone()).unwrap();
+        assert_eq!(outline_after.content, "第一行\n第二行\n第三行");
+        let outline_snaps = store
+            .list_snapshots_for_target(
+                &book.id,
+                &crate::storage::snapshot::SnapshotTarget::outline_from_scope(&scope),
+            )
+            .unwrap();
+        assert!(outline_snaps.iter().any(|s| s.reason == "pre-conflict-resolve"));
+
+        let mut updated_note = note.clone();
+        updated_note.content = "合并后的笔记".into();
+        let note_json = serde_json::to_string_pretty(&updated_note).unwrap();
+        conflict::resolve_conflict(&store, &note_conflict_rel, note_json).unwrap();
+        let note_snaps = store
+            .list_snapshots_for_target(
+                &book.id,
+                &crate::storage::snapshot::SnapshotTarget::note(&note.id),
+            )
+            .unwrap();
+        assert!(note_snaps.iter().any(|s| s.reason == "pre-conflict-resolve"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

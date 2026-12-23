@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { api } from "@/api/tauri";
-import { countNovelWords } from "@/editor/createEditor";
+import { countNovelWords } from "@/utils/wordCount";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { SnapshotModalRequest } from "@/types/models";
 import { formatErrorMessage } from "@/utils/error";
@@ -88,7 +88,7 @@ async function getSnapshotRequest(): Promise<SnapshotModalRequest | null> {
     currentContent: displayContent.value,
     onRestored: async (restored) => {
       if (isActiveEditingChapter.value) {
-        ws.chapterContent = restored;
+        ws.applyRestoredChapterContent(restored);
       } else {
         remoteContent.value = restored;
       }

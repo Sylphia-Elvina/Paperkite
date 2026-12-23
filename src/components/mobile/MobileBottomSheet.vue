@@ -1,41 +1,22 @@
 <script setup lang="ts">
-import { computed, ref, watch, type Component } from "vue";
-import { copyTextToClipboard } from "@/utils/clipboard";
-import { formatErrorMessage } from "@/utils/error";
+import { computed, ref, watch } from "vue";
 import {
-  AlignLeft,
-  Copy,
-  Eye,
-  EyeOff,
-  History,
   LayoutGrid,
   Moon,
   Palette,
-  PanelTopClose,
-  PanelTopOpen,
   Pencil,
-  RotateCcw,
-  Shield,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
 } from "@lucide/vue";
-import { api } from "@/api/tauri";
+import AssistAppearanceSection from "@/components/workspace/AssistAppearanceSection.vue";
 import PrivacyModePanel from "@/components/workspace/PrivacyModePanel.vue";
-import QuickToolsConfigModal, {
-  type QuickToolMeta,
-} from "@/components/workspace/QuickToolsConfigModal.vue";
-import { countMentionedEntities } from "@/editor/entityMatcher";
-import {
-  useUiStore,
-  type BookRightTab,
-  type FontPreset,
-  type QuickToolId,
-} from "@/stores/ui";
+import QuickToolsConfigModal from "@/components/workspace/QuickToolsConfigModal.vue";
+import { useAssistPanelModel } from "@/composables/useAssistPanelModel";
+import { useSheetDragGesture } from "@/composables/useSheetDragGesture";
+import { useUiStore, type BookRightTab } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { EntityCard } from "@/types/models";
 
 const props = withDefaults(
   defineProps<{
@@ -73,51 +54,72 @@ const tabs: Array<{ id: BookRightTab; label: string; icon: typeof LayoutGrid }> 
   { id: "appearance", label: "外观", icon: Palette },
 ];
 
-const fontOptions: Array<{ value: FontPreset; label: string }> = [
-  { value: "sans", label: "黑体" },
-  { value: "serif", label: "宋体" },
-  { value: "kai", label: "文楷" },
-];
+const showToolsConfig = ref(false);
 
-const MIN_HEIGHT_VH = 34;
-const MAX_HEIGHT_VH = 80;
-const CLOSE_OVERSHOOT_PX = 64;
-const FLING_VELOCITY_PX_MS = 0.65;
-
-function clampHeightVh(vh: number): number {
-  return Math.max(MIN_HEIGHT_VH, Math.min(MAX_HEIGHT_VH, vh));
+function openSnapshots() {
+  emit("close");
+  emit("open-snapshots");
 }
 
-const isChapterDoc = computed(() => props.docKind === "chapter" && Boolean(ws.currentChapter));
-const isOutlineDoc = computed(() => props.docKind === "outline");
-const isNoteDoc = computed(() => props.docKind === "note");
+function openTrash() {
+  emit("close");
+  emit("open-trash");
+}
 
-const docWordLabel = computed(() => {
-  if (isOutlineDoc.value) return "大纲字数";
-  if (isNoteDoc.value) return "笔记字数";
-  return "本章字数";
+function handleFormatDoc() {
+  emit("format-doc");
+  emit("close");
+}
+
+function previewEntity(entityId: string, name: string) {
+  ui.openMobileEntityPreview({ entityId, term: name });
+}
+
+function editEntity(entityId: string) {
+  ui.openMobileLeftDetail({ kind: "entity", id: entityId });
+}
+
+const {
+  isChapterDoc,
+  docWordLabel,
+  docWordCount,
+  mentionedEntities,
+  todayMinutes,
+  toolMetas,
+  visibleTools,
+} = useAssistPanelModel({
+  docKind: () => props.docKind,
+  docWordCount: () => props.docWordCount,
+  docContent: () => props.docContent,
+  canOpenSnapshots: () => props.canOpenSnapshots,
+  canFormatDoc: () => props.canFormatDoc,
+  canCopyDoc: () => props.canCopyDoc,
+  fallbackCopyWhenNoChapter: true,
+  onCopyDoc: () => emit("copy-doc"),
+  onOpenSnapshots: () => openSnapshots(),
+  onFormatDoc: () => handleFormatDoc(),
+  onOpenPrivacy: () => {
+    ui.mobileBottomSheetSubpage = "privacy";
+  },
+  onAfterCopy: () => emit("close"),
+  extraTools: () => ({
+    theme: {
+      id: "theme",
+      label: "昼夜切换",
+      displayLabel: ui.isDark ? "切回白天" : "夜间模式",
+      icon: Moon,
+      displayIcon: ui.isDark ? Sun : Moon,
+      onClick: () => ui.toggleTheme(),
+    },
+    trash: {
+      id: "trash",
+      label: "回收站",
+      icon: Trash2,
+      onClick: () => openTrash(),
+    },
+  }),
 });
 
-const docWordCount = computed(() =>
-  isChapterDoc.value ? ws.currentChapterWords : props.docWordCount,
-);
-
-const mentionedEntities = computed<Array<{ card: EntityCard; count: number }>>(() => {
-  if (isChapterDoc.value) {
-    return ws.mentionedEntitiesInCurrentChapter;
-  }
-  const counts = countMentionedEntities(ws.entityMatcher, props.docContent);
-  const items: Array<{ card: EntityCard; count: number }> = [];
-  for (const [id, count] of counts.entries()) {
-    const card = ws.entityById.get(id);
-    if (card) items.push({ card, count });
-  }
-  items.sort((a, b) => b.count - a.count);
-  return items;
-});
-
-const todayMinutes = computed(() => Math.floor(ws.todayActiveSeconds / 60));
-const showToolsConfig = ref(false);
 const isPrivacySubpage = computed(
   () => isChapterDoc.value && ui.mobileBottomSheetSubpage === "privacy",
 );
@@ -152,253 +154,18 @@ watch(
 );
 
 // Unified resizable height + drag-below-minimum-to-dismiss gesture
-const panelHeightVh = ref(clampHeightVh(ui.mobileBottomSheetHeightVh));
-const dragDismissOffsetY = ref(0);
-const isDraggingSheet = ref(false);
-
-let touchTracking = false;
-let dragStartY = 0;
-let dragStartHeightPx = 0;
-let lastTouchY = 0;
-let lastTouchTime = 0;
-let lastVelocityY = 0;
-
-const sheetPanelStyle = computed(() => {
-  const style: Record<string, string> = {
-    height: `${panelHeightVh.value}vh`,
-  };
-  if (dragDismissOffsetY.value > 0) {
-    style.transform = `translate3d(0, ${dragDismissOffsetY.value}px, 0)`;
-  }
-  return style;
-});
-
-function onResizeTouchStart(e: TouchEvent) {
-  if (e.touches.length !== 1) return;
-  const viewportH = Math.max(window.innerHeight || 0, 320);
-  touchTracking = true;
-  isDraggingSheet.value = false;
-  dragStartY = e.touches[0].clientY;
-  dragStartHeightPx = (panelHeightVh.value / 100) * viewportH;
-  lastTouchY = dragStartY;
-  lastTouchTime = performance.now();
-  lastVelocityY = 0;
-  dragDismissOffsetY.value = 0;
-}
-
-function onResizeTouchMove(e: TouchEvent) {
-  if (!touchTracking || e.touches.length !== 1) return;
-  const now = performance.now();
-  const y = e.touches[0].clientY;
-  const dy = y - dragStartY;
-
-  if (!isDraggingSheet.value) {
-    if (Math.abs(dy) < 5) return;
-    isDraggingSheet.value = true;
-  }
-
-  const dt = Math.max(1, now - lastTouchTime);
-  lastVelocityY = (y - lastTouchY) / dt;
-  lastTouchY = y;
-  lastTouchTime = now;
-
-  const viewportH = Math.max(window.innerHeight || 0, 320);
-  const minPx = (viewportH * MIN_HEIGHT_VH) / 100;
-  const maxPx = (viewportH * MAX_HEIGHT_VH) / 100;
-  const targetPx = dragStartHeightPx - dy;
-
-  if (targetPx >= minPx) {
-    const clampedPx = Math.min(maxPx, targetPx);
-    panelHeightVh.value = (clampedPx / viewportH) * 100;
-    dragDismissOffsetY.value = 0;
-  } else {
-    panelHeightVh.value = MIN_HEIGHT_VH;
-    dragDismissOffsetY.value = minPx - targetPx;
-  }
-}
-
-function onResizeTouchEnd() {
-  if (!touchTracking) return;
-  touchTracking = false;
-
-  if (!isDraggingSheet.value) {
-    dragDismissOffsetY.value = 0;
-    return;
-  }
-
-  const totalDy = lastTouchY - dragStartY;
-  const shouldClose =
-    dragDismissOffsetY.value >= CLOSE_OVERSHOOT_PX ||
-    (dragDismissOffsetY.value > 12 && lastVelocityY >= FLING_VELOCITY_PX_MS) ||
-    (totalDy > 90 && lastVelocityY >= 1.05);
-
-  isDraggingSheet.value = false;
-  dragDismissOffsetY.value = 0;
-
-  if (shouldClose) {
-    emit("close");
-    return;
-  }
-
-  const snappedVh = Math.round(clampHeightVh(panelHeightVh.value) * 10) / 10;
-  panelHeightVh.value = snappedVh;
-  ui.mobileBottomSheetHeightVh = snappedVh;
-}
-
-interface MobileQuickToolItem extends QuickToolMeta {
-  disabled?: boolean;
-  active?: boolean;
-  displayLabel?: string;
-  displayIcon?: Component;
-  onClick: () => void;
-}
-
-async function handleQuickCopyChapter() {
-  if (!isChapterDoc.value) {
-    emit("copy-doc");
-    emit("close");
-    return;
-  }
-  if (!ws.currentBook || !ws.currentChapterId) {
-    ws.showToast("请先打开一个章节再复制");
-    return;
-  }
-  await ws.flushPendingSaves();
-  try {
-    const out = await api.exportBook({
-      bookId: ws.currentBook.id,
-      scope: { chapter: { chapterId: ws.currentChapterId } },
-      format: "txt",
-      options: {
-        indentParagraphs: ui.typography.firstLineIndent,
-        blankLineBetweenParagraphs: ui.typography.paragraphBlankLine,
-        includeTitles: true,
-      },
-    });
-    const copied = await copyTextToClipboard(out.content);
-    if (!copied) {
-      throw new Error("写入剪贴板失败，请重试");
-    }
-    ws.showToast(`已复制本章全文（${out.wordCount.toLocaleString()} 字）`);
-    emit("close");
-  } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
-  }
-}
-
-function openSnapshots() {
-  emit("close");
-  emit("open-snapshots");
-}
-
-function openTrash() {
-  emit("close");
-  emit("open-trash");
-}
-
-function handleFormatDoc() {
-  emit("format-doc");
-  emit("close");
-}
-
-function previewEntity(entityId: string, name: string) {
-  ui.openMobileEntityPreview({ entityId, term: name });
-}
-
-function editEntity(entityId: string) {
-  ui.openMobileLeftDetail({ kind: "entity", id: entityId });
-}
-
-const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | undefined>>(() => ({
-  copy: {
-    id: "copy",
-    label: "一键复制",
-    icon: Copy,
-    disabled: !(isChapterDoc.value || props.canCopyDoc),
-    onClick: () => void handleQuickCopyChapter(),
+const {
+  isDragging: isDraggingSheet,
+  panelStyle: sheetPanelStyle,
+  onTouchStart: onResizeTouchStart,
+  onTouchMove: onResizeTouchMove,
+  onTouchEnd: onResizeTouchEnd,
+} = useSheetDragGesture({
+  initialHeightVh: ui.mobileBottomSheetHeightVh,
+  onHeightCommit: (snappedVh) => {
+    ui.mobileBottomSheetHeightVh = snappedVh;
   },
-  snapshots: {
-    id: "snapshots",
-    label: "历史快照",
-    icon: History,
-    disabled: !(isChapterDoc.value || props.canOpenSnapshots),
-    onClick: () => openSnapshots(),
-  },
-  pure: {
-    id: "pure",
-    label: "纯净模式",
-    displayLabel: ui.pureMode ? "纯净已开" : "纯净模式",
-    icon: Eye,
-    displayIcon: ui.pureMode ? EyeOff : Eye,
-    active: ui.pureMode && (isChapterDoc.value || isOutlineDoc.value),
-    disabled: !(isChapterDoc.value || isOutlineDoc.value),
-    onClick: () => {
-      ui.pureMode = !ui.pureMode;
-    },
-  },
-  privacy: {
-    id: "privacy",
-    label: "隐私模式",
-    displayLabel: ui.isPrivacyActive ? "隐私已开" : "隐私模式",
-    icon: Shield,
-    displayIcon: ui.isPrivacyActive ? ShieldCheck : Shield,
-    active: ui.isPrivacyActive && isChapterDoc.value,
-    disabled: !isChapterDoc.value,
-    onClick: () => {
-      ui.mobileBottomSheetSubpage = "privacy";
-    },
-  },
-  plot: {
-    id: "plot",
-    label: "章纲",
-    icon: PanelTopOpen,
-    displayIcon: ui.plotCardHidden ? PanelTopClose : PanelTopOpen,
-    active: !ui.plotCardHidden && isChapterDoc.value,
-    disabled: !isChapterDoc.value,
-    onClick: () => {
-      ui.plotCardHidden = !ui.plotCardHidden;
-    },
-  },
-  theme: {
-    id: "theme",
-    label: "昼夜切换",
-    displayLabel: ui.isDark ? "切回白天" : "夜间模式",
-    icon: Moon,
-    displayIcon: ui.isDark ? Sun : Moon,
-    onClick: () => ui.toggleTheme(),
-  },
-  trash: {
-    id: "trash",
-    label: "回收站",
-    icon: Trash2,
-    onClick: () => openTrash(),
-  },
-  format: {
-    id: "format",
-    label: "一键排版",
-    icon: AlignLeft,
-    disabled: !(isChapterDoc.value || props.canFormatDoc),
-    onClick: () => handleFormatDoc(),
-  },
-  focus: undefined,
-  search: undefined,
-}));
-
-const mobileToolMetas = computed<QuickToolMeta[]>(() =>
-  Object.values(mobileToolRegistry.value)
-    .filter((item): item is MobileQuickToolItem => Boolean(item))
-    .map(({ id, label, icon }) => ({ id, label, icon })),
-);
-
-const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
-  const hidden = new Set(ui.hiddenQuickTools);
-  const items: MobileQuickToolItem[] = [];
-  for (const id of ui.quickToolOrder) {
-    if (hidden.has(id)) continue;
-    const item = mobileToolRegistry.value[id];
-    if (item) items.push(item);
-  }
-  return items;
+  onClose: () => emit("close"),
 });
 </script>
 
@@ -517,12 +284,12 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
                     </button>
                   </div>
 
-                  <div v-if="visibleMobileTools.length === 0" class="muted-note">
+                  <div v-if="visibleTools.length === 0" class="muted-note">
                     已隐藏全部常用功能，点击右上角「自定义」重新开启。
                   </div>
                   <div v-else class="tools-grid">
                     <button
-                      v-for="tool in visibleMobileTools"
+                      v-for="tool in visibleTools"
                       :key="tool.id"
                       class="tool-tile"
                       :class="{ active: tool.active }"
@@ -581,105 +348,7 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
 
                 <!-- Tab 3: Appearance & Typography -->
                 <div v-else key="appearance" class="sheet-body">
-                  <div class="ctrl-group">
-                    <div class="ctrl-head">
-                      <span>主题</span>
-                      <button class="reset-link" @click="ui.resetTypography()">
-                        <RotateCcw :size="12" />
-                        <span>恢复默认</span>
-                      </button>
-                    </div>
-                    <div class="seg-row">
-                      <button
-                        class="seg-btn"
-                        :class="{ active: ui.theme === 'light' }"
-                        @click="ui.setTheme('light')"
-                      >
-                        极简纯白
-                      </button>
-                      <button
-                        class="seg-btn"
-                        :class="{ active: ui.theme === 'paper' }"
-                        @click="ui.setTheme('paper')"
-                      >
-                        护眼暖纸
-                      </button>
-                      <button
-                        class="seg-btn"
-                        :class="{ active: ui.theme === 'dark' }"
-                        @click="ui.setTheme('dark')"
-                      >
-                        深灰暗黑
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="ctrl-group">
-                    <span class="ctrl-lbl">正文字体</span>
-                    <div class="seg-row">
-                      <button
-                        v-for="opt in fontOptions"
-                        :key="opt.value"
-                        class="seg-btn"
-                        :class="{ active: ui.typography.fontPreset === opt.value }"
-                        @click="ui.typography.fontPreset = opt.value"
-                      >
-                        {{ opt.label }}
-                      </button>
-                    </div>
-                  </div>
-
-                  <label class="ctrl-group">
-                    <div class="ctrl-head">
-                      <span>字号</span>
-                      <strong>{{ ui.typography.fontSize }}px</strong>
-                    </div>
-                    <input
-                      v-model.number="ui.typography.fontSize"
-                      type="range"
-                      min="13"
-                      max="24"
-                      step="1"
-                    />
-                  </label>
-
-                  <label class="ctrl-group">
-                    <div class="ctrl-head">
-                      <span>行距</span>
-                      <strong>{{ ui.typography.lineHeight.toFixed(2) }}</strong>
-                    </div>
-                    <input
-                      v-model.number="ui.typography.lineHeight"
-                      type="range"
-                      min="1.4"
-                      max="2.4"
-                      step="0.05"
-                    />
-                  </label>
-
-                  <label class="ctrl-group">
-                    <div class="ctrl-head">
-                      <span>段距</span>
-                      <strong>{{ ui.typography.paragraphSpacing.toFixed(1) }}em</strong>
-                    </div>
-                    <input
-                      v-model.number="ui.typography.paragraphSpacing"
-                      type="range"
-                      min="0"
-                      max="2.0"
-                      step="0.1"
-                    />
-                  </label>
-
-                  <label class="check-row">
-                    <input v-model="ui.typography.firstLineIndent" type="checkbox" />
-                    <span>首行缩进</span>
-                  </label>
-
-                  <label class="check-row">
-                    <input v-model="ui.typography.paragraphBlankLine" type="checkbox" />
-                    <span>段间空行</span>
-                  </label>
+                  <AssistAppearanceSection />
                 </div>
               </Transition>
             </div>
@@ -690,7 +359,7 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
 
     <QuickToolsConfigModal
       v-if="showToolsConfig"
-      :tools="mobileToolMetas"
+      :tools="toolMetas"
       @close="showToolsConfig = false"
     />
   </div>
@@ -998,63 +667,12 @@ const visibleMobileTools = computed<MobileQuickToolItem[]>(() => {
   flex-shrink: 0;
 }
 
-.ctrl-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.ctrl-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.ctrl-head strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
 .reset-link {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 12px;
   color: var(--accent);
-}
-
-.seg-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding: 3px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-card);
-}
-
-.seg-btn {
-  padding: 7px 4px;
-  border-radius: 5px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.seg-btn.active {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
-.check-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-primary);
-  padding-top: 4px;
 }
 
 @media (prefers-reduced-motion: reduce) {

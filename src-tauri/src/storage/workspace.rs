@@ -17,10 +17,8 @@ use crate::storage::{
 };
 
 impl WorkspaceStore {
-    /// Initializes the workspace root directory and creates a starter book on first launch.
-    pub fn ensure_initialized(&self) -> PaperkiteResult<WorkspaceIndex> {
+    fn ensure_initialized_unlocked(&self) -> PaperkiteResult<WorkspaceIndex> {
         fs::create_dir_all(self.books_dir())?;
-        fs::create_dir_all(self.global_notes_dir())?;
         fs::create_dir_all(self.trash_dir())?;
 
         let index_path = self.workspace_index_path();
@@ -37,8 +35,14 @@ impl WorkspaceStore {
         Ok(empty)
     }
 
-    pub fn get_workspace(&self) -> PaperkiteResult<WorkspaceIndex> {
-        let mut ws = self.ensure_initialized()?;
+    /// Initializes the workspace root directory and creates an empty workspace index on first launch.
+    pub fn ensure_initialized(&self) -> PaperkiteResult<WorkspaceIndex> {
+        let _guard = self.lock_workspace();
+        self.ensure_initialized_unlocked()
+    }
+
+    fn get_workspace_unlocked(&self) -> PaperkiteResult<WorkspaceIndex> {
+        let mut ws = self.ensure_initialized_unlocked()?;
         let mut mutated = false;
         let all_zero_orders = ws.books.len() > 1 && ws.books.iter().all(|b| b.order == 0);
         for (idx, summary) in ws.books.iter_mut().enumerate() {
@@ -64,12 +68,22 @@ impl WorkspaceStore {
         ws.books
             .sort_by(|a, b| a.order.cmp(&b.order).then_with(|| b.updated_at.cmp(&a.updated_at)));
         if mutated {
-            let _ = self.save_workspace(&ws);
+            let _ = atomic_write_json(&self.workspace_index_path(), &ws);
         }
         Ok(ws)
     }
 
+    pub fn get_workspace(&self) -> PaperkiteResult<WorkspaceIndex> {
+        let _guard = self.lock_workspace();
+        self.get_workspace_unlocked()
+    }
+
     pub fn save_workspace(&self, index: &WorkspaceIndex) -> PaperkiteResult<()> {
+        let _guard = self.lock_workspace();
+        atomic_write_json(&self.workspace_index_path(), index)
+    }
+
+    pub(crate) fn save_workspace_unlocked(&self, index: &WorkspaceIndex) -> PaperkiteResult<()> {
         atomic_write_json(&self.workspace_index_path(), index)
     }
 
@@ -118,6 +132,7 @@ impl WorkspaceStore {
         };
         atomic_write_json(&self.stats_path(&book_id)?, &empty_stats)?;
 
+        let _ws_guard = self.lock_workspace();
         let mut ws = if self.workspace_index_path().exists() {
             read_json_file::<WorkspaceIndex>(&self.workspace_index_path())?
         } else {
@@ -138,7 +153,7 @@ impl WorkspaceStore {
             total_words: 0,
             cover_path: None,
         });
-        self.save_workspace(&ws)?;
+        self.save_workspace_unlocked(&ws)?;
 
         Ok(book)
     }
@@ -154,48 +169,55 @@ impl WorkspaceStore {
         note_tag_order: Option<Vec<String>>,
         extensions: Option<Extensions>,
     ) -> PaperkiteResult<BookMeta> {
-        let mut book = self.get_book_tree(book_id)?;
-        if let Some(t) = title {
-            let trimmed = t.trim();
-            if trimmed.is_empty() {
-                return Err(PaperkiteError::InvalidInput("书名不能为空".into()));
+        let book = {
+            let book_lock = self.book_mutex(book_id);
+            let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut book = self.get_book_tree(book_id)?;
+            if let Some(t) = title {
+                let trimmed = t.trim();
+                if trimmed.is_empty() {
+                    return Err(PaperkiteError::InvalidInput("书名不能为空".into()));
+                }
+                book.title = trimmed.to_string();
             }
-            book.title = trimmed.to_string();
-        }
-        if let Some(a) = author {
-            book.author = a.trim().to_string();
-        }
-        if let Some(s) = summary {
-            book.summary = s;
-        }
-        if let Some(st) = status {
-            book.status = st;
-        }
-        if let Some(order) = entity_tag_order {
-            book.entity_tag_order = order;
-        }
-        if let Some(order) = note_tag_order {
-            book.note_tag_order = order;
-        }
-        if let Some(ext) = extensions {
-            for (k, v) in ext {
-                book.extensions.insert(k, v);
+            if let Some(a) = author {
+                book.author = a.trim().to_string();
             }
-        }
-        book.updated_at = Utc::now();
-        self.save_book_tree(&book)?;
+            if let Some(s) = summary {
+                book.summary = s;
+            }
+            if let Some(st) = status {
+                book.status = st;
+            }
+            if let Some(order) = entity_tag_order {
+                book.entity_tag_order = order;
+            }
+            if let Some(order) = note_tag_order {
+                book.note_tag_order = order;
+            }
+            if let Some(ext) = extensions {
+                for (k, v) in ext {
+                    book.extensions.insert(k, v);
+                }
+            }
+            book.updated_at = Utc::now();
+            self.save_book_tree_unlocked(&book)?;
+            book
+        };
 
-        let mut ws = self.get_workspace()?;
+        let _ws_guard = self.lock_workspace();
+        let mut ws = self.get_workspace_unlocked()?;
         if let Some(item) = ws.books.iter_mut().find(|b| b.id == book_id) {
             item.title = book.title.clone();
             item.status = book.status.clone();
             item.updated_at = book.updated_at;
-            self.save_workspace(&ws)?;
+            self.save_workspace_unlocked(&ws)?;
         }
         Ok(book)
     }
 
     pub fn sync_book_summary_words(&self, book_id: &str, total_words: usize) -> PaperkiteResult<()> {
+        let _ws_guard = self.lock_workspace();
         if !self.workspace_index_path().exists() {
             return Ok(());
         }
@@ -203,13 +225,14 @@ impl WorkspaceStore {
         if let Some(item) = ws.books.iter_mut().find(|b| b.id == book_id) {
             item.total_words = total_words;
             item.updated_at = Utc::now();
-            self.save_workspace(&ws)?;
+            self.save_workspace_unlocked(&ws)?;
         }
         Ok(())
     }
 
     pub fn reorder_books(&self, book_ids: Vec<String>) -> PaperkiteResult<WorkspaceIndex> {
-        let mut ws = self.get_workspace()?;
+        let _ws_guard = self.lock_workspace();
+        let mut ws = self.get_workspace_unlocked()?;
         let order_map: HashMap<String, i32> = book_ids
             .into_iter()
             .enumerate()
@@ -226,7 +249,7 @@ impl WorkspaceStore {
         for (idx, item) in ws.books.iter_mut().enumerate() {
             item.order = idx as i32;
         }
-        self.save_workspace(&ws)?;
+        self.save_workspace_unlocked(&ws)?;
         Ok(ws)
     }
 
@@ -236,6 +259,7 @@ impl WorkspaceStore {
         cover_data_url: Option<String>,
         clear_cover: bool,
     ) -> PaperkiteResult<BookSummary> {
+        let _ws_guard = self.lock_workspace();
         let book_dir = self.book_dir(book_id)?;
         if !book_dir.exists() {
             return Err(PaperkiteError::NotFound(format!("book {book_id}")));
@@ -260,7 +284,7 @@ impl WorkspaceStore {
             return Err(PaperkiteError::InvalidInput("未提供封面图片数据".into()));
         };
 
-        let mut ws = self.get_workspace()?;
+        let mut ws = self.get_workspace_unlocked()?;
         let summary = ws
             .books
             .iter_mut()
@@ -269,7 +293,7 @@ impl WorkspaceStore {
         summary.cover_path = new_rel_path;
         summary.updated_at = Utc::now();
         let updated = summary.clone();
-        self.save_workspace(&ws)?;
+        self.save_workspace_unlocked(&ws)?;
         Ok(updated)
     }
 
@@ -311,6 +335,7 @@ impl WorkspaceStore {
         avatar_data_url: Option<String>,
         clear_avatar: bool,
     ) -> PaperkiteResult<AuthorProfileView> {
+        let _ws_guard = self.lock_workspace();
         let trimmed = nickname.trim();
         let final_name = if trimmed.is_empty() {
             "作者".to_string()

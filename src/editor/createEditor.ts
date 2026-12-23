@@ -30,6 +30,9 @@ import {
   setPrivacyConfigEffect,
   type PrivacyEditorConfig,
 } from "./privacyMode";
+import { countNovelWords } from "@/utils/wordCount";
+
+export { countNovelWords };
 
 export type NovelEditorVariant = "novel" | "compact" | "outline" | "note";
 
@@ -67,19 +70,6 @@ export interface NovelEditorHandle {
   canRedo: () => boolean;
   focus: () => void;
   destroy: () => void;
-}
-
-/**
- * Counts visible non-whitespace characters for Chinese novel writing conventions.
- */
-export function countNovelWords(text: string): number {
-  let count = 0;
-  for (const ch of text) {
-    if (!/\s/.test(ch)) {
-      count += 1;
-    }
-  }
-  return count;
 }
 
 export function createNovelEditor(options: CreateNovelEditorOptions): NovelEditorHandle {

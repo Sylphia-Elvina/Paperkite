@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { api } from "@/api/tauri";
-import { outlineScopeToSnapshotTargetId } from "@/stores/workspace/useWorkspaceTabs";
+import { outlineScopeToSnapshotTargetId } from "@/utils/outlineScope";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type {
   BookSummary,
@@ -9,7 +9,6 @@ import type {
   OutlineScope,
   SnapshotModalRequest,
 } from "@/types/models";
-import { formatErrorMessage } from "@/utils/error";
 
 export type TransferDialogRequest =
   | {
@@ -133,7 +132,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
         currentContent,
       };
     } catch (err) {
-      ws.errorMessage = formatErrorMessage(err);
+      ws.setError(err);
     }
   }
 
@@ -167,7 +166,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
         currentContent,
         onRestored: async (restored) => {
           if ("chapter" in scope && ws.currentBook?.id === bookId && ws.currentChapterId === scope.chapter.chapterId) {
-            ws.chapterOutline = restored;
+            ws.setChapterOutlineContent(scope.chapter.chapterId, restored);
           }
           lastRestoredOutlineKey.value = targetId;
           outlineRestoredVersion.value += 1;
@@ -175,7 +174,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
         },
       };
     } catch (err) {
-      ws.errorMessage = formatErrorMessage(err);
+      ws.setError(err);
     }
   }
 
@@ -207,7 +206,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
         },
       };
     } catch (err) {
-      ws.errorMessage = formatErrorMessage(err);
+      ws.setError(err);
     }
   }
 

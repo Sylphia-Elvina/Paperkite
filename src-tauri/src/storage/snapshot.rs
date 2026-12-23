@@ -8,17 +8,16 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::OutlineScope;
 use crate::models::note::NoteItem;
 use crate::models::{default_schema_version, SCHEMA_VERSION};
-use crate::storage::catalog::normalize_line_endings;
 use crate::storage::{
-    atomic_write_bytes, atomic_write_json, count_novel_words, new_prefixed_id, read_json_file,
-    validate_id, WorkspaceStore,
+    atomic_write_bytes, atomic_write_json, count_novel_words, new_prefixed_id, read_json_bytes,
+    read_json_file, validate_id, WorkspaceStore,
 };
+use crate::util::{normalize_line_endings, sha256_hex};
 
 pub const MAX_MANUAL_SNAPSHOTS_PER_TARGET: usize = 20;
 pub const MAX_AUTO_SNAPSHOTS_PER_TARGET: usize = 30;
@@ -233,42 +232,26 @@ fn make_excerpt(content: &str) -> String {
         .replace('\n', " ")
 }
 
-fn compute_sha256(content: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(content.as_bytes());
-    hex::encode(hasher.finalize())
-}
-
 fn cmp_entries_desc(a: &SnapshotIndexEntry, b: &SnapshotIndexEntry) -> std::cmp::Ordering {
     b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id))
 }
 
-fn normalize_record_target(mut rec: SnapshotRecord, fallback: &SnapshotTarget) -> SnapshotRecord {
-    if rec.target_id.is_empty() {
-        if !rec.chapter_id.is_empty() {
-            rec.target_id = rec.chapter_id.clone();
+fn normalize_target_fields(
+    target_kind: &mut SnapshotTargetKind,
+    target_id: &mut String,
+    chapter_id: &mut String,
+    fallback: &SnapshotTarget,
+) {
+    if target_id.is_empty() {
+        if !chapter_id.is_empty() {
+            *target_id = chapter_id.clone();
         } else {
-            rec.target_id = fallback.id.clone();
-            rec.target_kind = fallback.kind;
+            *target_id = fallback.id.clone();
+            *target_kind = fallback.kind;
         }
     }
-    if rec.chapter_id.is_empty() {
-        rec.chapter_id = rec.target_id.clone();
-    }
-    rec
-}
-
-fn normalize_entry_target(entry: &mut SnapshotIndexEntry, fallback: &SnapshotTarget) {
-    if entry.target_id.is_empty() {
-        if !entry.chapter_id.is_empty() {
-            entry.target_id = entry.chapter_id.clone();
-        } else {
-            entry.target_id = fallback.id.clone();
-            entry.target_kind = fallback.kind;
-        }
-    }
-    if entry.chapter_id.is_empty() {
-        entry.chapter_id = entry.target_id.clone();
+    if chapter_id.is_empty() {
+        *chapter_id = target_id.clone();
     }
 }
 
@@ -277,25 +260,22 @@ fn read_snapshot_file(
     compressed: bool,
     target: &SnapshotTarget,
 ) -> PaperkiteResult<SnapshotRecord> {
-    let record = if compressed {
+    let mut record = if compressed {
         let bytes = fs::read(path)?;
         let mut decoder = GzDecoder::new(&bytes[..]);
         let mut json_bytes = Vec::new();
         decoder.read_to_end(&mut json_bytes)?;
-        let value: serde_json::Value = serde_json::from_slice(&json_bytes)?;
-        if let Some(ver) = value.get("schemaVersion").and_then(|v| v.as_u64()) {
-            if ver as u32 > SCHEMA_VERSION {
-                return Err(PaperkiteError::UnsupportedSchemaVersion {
-                    found: ver as u32,
-                    supported: SCHEMA_VERSION,
-                });
-            }
-        }
-        serde_json::from_value::<SnapshotRecord>(value)?
+        read_json_bytes::<SnapshotRecord>(&json_bytes)?
     } else {
         read_json_file::<SnapshotRecord>(path)?
     };
-    Ok(normalize_record_target(record, target))
+    normalize_target_fields(
+        &mut record.target_kind,
+        &mut record.target_id,
+        &mut record.chapter_id,
+        target,
+    );
+    Ok(record)
 }
 
 fn remove_snapshot_files(dir: &Path, snapshot_id: &str) -> bool {
@@ -322,7 +302,12 @@ fn load_snapshot_index(dir: &Path, target: &SnapshotTarget) -> PaperkiteResult<S
     if index_path.exists() {
         if let Ok(mut index) = read_json_file::<SnapshotIndex>(&index_path) {
             for entry in &mut index.entries {
-                normalize_entry_target(entry, target);
+                normalize_target_fields(
+                    &mut entry.target_kind,
+                    &mut entry.target_id,
+                    &mut entry.chapter_id,
+                    target,
+                );
             }
             index.entries.sort_by(cmp_entries_desc);
             return Ok(index);
@@ -369,7 +354,7 @@ fn rebuild_snapshot_index(dir: &Path, target: &SnapshotTarget) -> PaperkiteResul
         };
         let path = dir.join(file_name);
         if let Ok(record) = read_snapshot_file(&path, compressed, target) {
-            let sha = compute_sha256(&record.content);
+            let sha = sha256_hex(record.content.as_bytes());
             entries.push(SnapshotIndexEntry::from_record(&record, sha, compressed));
         }
     }
@@ -424,10 +409,11 @@ impl WorkspaceStore {
         force: bool,
         reason: &str,
     ) -> PaperkiteResult<bool> {
+        let _snap_guard = self.lock_snapshot();
         let dir = self.target_snapshots_dir(book_id, target)?;
         let mut index = load_snapshot_index(&dir, target)?;
         let word_count = count_novel_words(content);
-        let content_sha256 = compute_sha256(content);
+        let content_sha256 = sha256_hex(content.as_bytes());
 
         if !force {
             if content.trim().is_empty() && index.entries.is_empty() {
@@ -483,6 +469,7 @@ impl WorkspaceStore {
         book_id: &str,
         target: &SnapshotTarget,
     ) -> PaperkiteResult<Vec<SnapshotMeta>> {
+        let _snap_guard = self.lock_snapshot();
         let dir = self.target_snapshots_dir(book_id, target)?;
         let index = load_snapshot_index(&dir, target)?;
         Ok(index.entries.into_iter().map(|e| e.to_meta()).collect())
@@ -533,18 +520,19 @@ impl WorkspaceStore {
         snapshot_id: &str,
     ) -> PaperkiteResult<bool> {
         validate_id(snapshot_id)?;
+        let _snap_guard = self.lock_snapshot();
         let dir = self.target_snapshots_dir(book_id, target)?;
         if !dir.exists() {
             return Ok(false);
         }
-        let removed_file = remove_snapshot_files(&dir, snapshot_id);
         let mut index = load_snapshot_index(&dir, target)?;
         let orig_len = index.entries.len();
         index.entries.retain(|e| e.id != snapshot_id);
         let removed_entry = index.entries.len() < orig_len;
-        if removed_file || removed_entry {
+        if removed_entry {
             atomic_write_json(&dir.join(SNAPSHOT_INDEX_FILE), &index)?;
         }
+        let removed_file = remove_snapshot_files(&dir, snapshot_id);
         Ok(removed_file || removed_entry)
     }
 
@@ -553,6 +541,7 @@ impl WorkspaceStore {
         book_id: &str,
         target: &SnapshotTarget,
     ) -> PaperkiteResult<()> {
+        let _snap_guard = self.lock_snapshot();
         let dir = self.target_snapshots_dir(book_id, target)?;
         if dir.exists() {
             let _ = fs::remove_dir_all(&dir);
@@ -561,6 +550,7 @@ impl WorkspaceStore {
     }
 
     pub fn remove_book_snapshots(&self, book_id: &str) -> PaperkiteResult<()> {
+        let _snap_guard = self.lock_snapshot();
         let dir = self.book_snapshots_dir(book_id)?;
         if dir.exists() {
             let _ = fs::remove_dir_all(&dir);
@@ -590,25 +580,32 @@ impl WorkspaceStore {
                     );
                 }
 
-                let path = self.chapter_path(book_id, &target.id)?;
-                atomic_write_bytes(&path, target_snap.content.as_bytes())?;
+                let total_words = {
+                    let book_lock = self.book_mutex(book_id);
+                    let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let path = self.chapter_path(book_id, &target.id)?;
+                    atomic_write_bytes(&path, target_snap.content.as_bytes())?;
 
-                let mut book = self.get_book_tree(book_id)?;
-                let ch = book
-                    .chapters
-                    .iter_mut()
-                    .find(|c| c.id == target.id)
-                    .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {}", target.id)))?;
-                let old_words = ch.word_count;
-                let new_words = count_novel_words(&target_snap.content);
-                ch.word_count = new_words;
-                ch.updated_at = Utc::now();
-                book.updated_at = Utc::now();
-                let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
-                self.save_book_tree(&book)?;
+                    let mut book = self.get_book_tree(book_id)?;
+                    let ch = book
+                        .chapters
+                        .iter_mut()
+                        .find(|c| c.id == target.id)
+                        .ok_or_else(|| {
+                            PaperkiteError::NotFound(format!("chapter {}", target.id))
+                        })?;
+                    let old_words = ch.word_count;
+                    let new_words = count_novel_words(&target_snap.content);
+                    ch.word_count = new_words;
+                    ch.updated_at = Utc::now();
+                    book.updated_at = Utc::now();
+                    let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+                    self.save_book_tree_unlocked(&book)?;
 
-                let delta = new_words as i64 - old_words as i64;
-                let _ = self.record_daily_delta(book_id, delta, total_words, 0);
+                    let delta = new_words as i64 - old_words as i64;
+                    let _ = self.record_daily_delta_unlocked(book_id, delta, total_words, 0);
+                    total_words
+                };
                 let _ = self.sync_book_summary_words(book_id, total_words);
             }
             SnapshotTargetKind::Outline => {
@@ -985,23 +982,6 @@ mod tests {
         assert!(note_after_restore
             .iter()
             .any(|s| s.reason == "before_restore"));
-
-        // Global note should not create book snapshots.
-        let global_note = store
-            .save_note(SaveNoteInput {
-                id: None,
-                scope: NoteScope::Global,
-                book_id: None,
-                title: "全局笔记".into(),
-                tags: vec![],
-                content: "全局内容".into(),
-                extensions: Extensions::new(),
-            })
-            .unwrap();
-        assert!(!store
-            .target_snapshots_dir(&bid, &SnapshotTarget::note(&global_note.id))
-            .unwrap()
-            .exists());
 
         let _ = fs::remove_dir_all(&root);
     }
