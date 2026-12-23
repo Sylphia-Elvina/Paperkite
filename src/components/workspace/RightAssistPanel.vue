@@ -4,7 +4,6 @@ import { copyTextToClipboard } from "@/utils/clipboard";
 import { formatErrorMessage } from "@/utils/error";
 import {
   AlignLeft,
-  ArrowLeftRight,
   Copy,
   Eye,
   EyeOff,
@@ -57,7 +56,6 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: "open-snapshots"): void;
-  (e: "open-transfer"): void;
   (e: "format-doc"): void;
   (e: "copy-doc"): void;
 }>();
@@ -237,13 +235,6 @@ const desktopToolRegistry = computed<Record<QuickToolId, DesktopQuickToolItem | 
     onClick: () => {
       ui.plotCardHidden = !ui.plotCardHidden;
     },
-  },
-  transfer: {
-    id: "transfer",
-    label: "导入导出",
-    icon: ArrowLeftRight,
-    title: "导入章节或导出 TXT/Markdown",
-    onClick: () => emit("open-transfer"),
   },
   focus: {
     id: "focus",

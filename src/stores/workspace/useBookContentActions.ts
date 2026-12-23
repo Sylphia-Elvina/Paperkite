@@ -119,6 +119,61 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     deps.notifyMutation();
   }
 
+  async function batchDeleteEntities(entityIds: string[]) {
+    if (!deps.currentBook.value || entityIds.length === 0) return;
+    const bookId = deps.currentBook.value.id;
+    for (const id of entityIds) {
+      await api.deleteEntity(bookId, id);
+      await deps.closeTab(`entity:${id}`);
+    }
+    deps.entities.value = await api.listEntities(bookId);
+    deps.trashItems.value = await api.listTrash();
+    deps.showToast(`已将 ${entityIds.length} 条设定移入回收站`);
+    deps.notifyMutation();
+  }
+
+  async function batchUpdateEntityTags(
+    entityIds: string[],
+    mode: "add" | "remove" | "replace",
+    tags: string[],
+  ) {
+    if (!deps.currentBook.value || entityIds.length === 0) return;
+    const bookId = deps.currentBook.value.id;
+    const cleanTags = tags.map((t) => t.trim()).filter(Boolean);
+    const idSet = new Set(entityIds);
+    let updated = 0;
+    for (const card of deps.entities.value) {
+      if (!idSet.has(card.id)) continue;
+      let nextTags: string[];
+      if (mode === "replace") {
+        nextTags = [...cleanTags];
+      } else if (mode === "add") {
+        const set = new Set(card.tags);
+        for (const t of cleanTags) set.add(t);
+        nextTags = Array.from(set);
+      } else {
+        const rm = new Set(cleanTags);
+        nextTags = card.tags.filter((t) => !rm.has(t));
+      }
+      await api.saveEntity(bookId, {
+        id: card.id,
+        name: card.name,
+        icon: card.icon,
+        aliases: card.aliases,
+        highlightEnabled: card.highlightEnabled,
+        colorToken: card.colorToken,
+        summaryFields: card.summaryFields,
+        detailMarkdown: card.detailMarkdown,
+        tags: nextTags,
+        extensions: card.extensions,
+      });
+      updated += 1;
+    }
+    deps.entities.value = await api.listEntities(bookId);
+    deps.showToast(`已更新 ${updated} 条设定的标签`);
+    deps.notifyMutation();
+  }
+
   async function saveNote(input: SaveNoteInput): Promise<NoteItem> {
     const wasNew = !input.id;
     const saved = await api.saveNote({
@@ -150,6 +205,58 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     deps.trashItems.value = await api.listTrash();
     await deps.closeTab(`note:${noteId}`);
     deps.showToast("笔记已移入回收站");
+    deps.notifyMutation();
+  }
+
+  async function batchDeleteNotes(noteIds: string[]) {
+    if (!deps.currentBook.value || noteIds.length === 0) return;
+    const bookId = deps.currentBook.value.id;
+    for (const id of noteIds) {
+      await api.deleteNote("book", bookId, id);
+      await deps.closeTab(`note:${id}`);
+    }
+    deps.bookNotes.value = await api.listNotes("book", bookId);
+    deps.trashItems.value = await api.listTrash();
+    deps.showToast(`已将 ${noteIds.length} 条笔记移入回收站`);
+    deps.notifyMutation();
+  }
+
+  async function batchUpdateNoteTags(
+    noteIds: string[],
+    mode: "add" | "remove" | "replace",
+    tags: string[],
+  ) {
+    if (!deps.currentBook.value || noteIds.length === 0) return;
+    const bookId = deps.currentBook.value.id;
+    const cleanTags = tags.map((t) => t.trim()).filter(Boolean);
+    const idSet = new Set(noteIds);
+    let updated = 0;
+    for (const note of deps.bookNotes.value) {
+      if (!idSet.has(note.id)) continue;
+      let nextTags: string[];
+      if (mode === "replace") {
+        nextTags = [...cleanTags];
+      } else if (mode === "add") {
+        const set = new Set(note.tags);
+        for (const t of cleanTags) set.add(t);
+        nextTags = Array.from(set);
+      } else {
+        const rm = new Set(cleanTags);
+        nextTags = note.tags.filter((t) => !rm.has(t));
+      }
+      await api.saveNote({
+        id: note.id,
+        scope: "book",
+        bookId,
+        title: note.title,
+        tags: nextTags,
+        content: note.content,
+        extensions: note.extensions,
+      });
+      updated += 1;
+    }
+    deps.bookNotes.value = await api.listNotes("book", bookId);
+    deps.showToast(`已更新 ${updated} 条笔记的标签`);
     deps.notifyMutation();
   }
 
@@ -256,9 +363,13 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     saveEntity,
     reorderEntities,
     deleteEntity,
+    batchDeleteEntities,
+    batchUpdateEntityTags,
     saveNote,
     reorderNotes,
     deleteNote,
+    batchDeleteNotes,
+    batchUpdateNoteTags,
     createManualSnapshot,
     restoreSnapshot,
     refreshTrash,

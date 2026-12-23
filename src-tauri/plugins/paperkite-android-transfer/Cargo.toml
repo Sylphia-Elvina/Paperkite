@@ -1,0 +1,16 @@
+[package]
+name = "tauri-plugin-paperkite-android-transfer"
+version = "0.1.0"
+authors = ["Paperkite Contributors"]
+description = "Android native SAF ACTION_CREATE_DOCUMENT file export bridge for Paperkite"
+edition = "2021"
+rust-version = "1.77"
+links = "tauri-plugin-paperkite-android-transfer"
+
+[dependencies]
+tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

@@ -15,11 +15,14 @@ use sync::SyncManager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(tauri_plugin_paperkite_keystore::init())
         .plugin(tauri_plugin_paperkite_android_nav::init())
-        .plugin(tauri_plugin_paperkite_android_ime::init());
+        .plugin(tauri_plugin_paperkite_android_ime::init())
+        .plugin(tauri_plugin_paperkite_android_transfer::init());
 
     builder
         .setup(|app| {
@@ -86,6 +89,15 @@ pub fn run() {
             commands::preview_import_txt,
             commands::execute_import_txt,
             commands::export_book,
+            commands::export_and_save,
+            commands::preview_import_book_bundle,
+            commands::execute_import_book_bundle,
+            commands::preview_import_entities,
+            commands::execute_import_entities,
+            commands::preview_import_outlines,
+            commands::execute_import_outlines,
+            commands::preview_import_notes,
+            commands::execute_import_notes,
             commands::get_sync_config,
             commands::save_sync_config,
             commands::test_sync_connection,
@@ -323,6 +335,7 @@ mod integration_tests {
                 indent_paragraphs: true,
                 blank_line_between_paragraphs: true,
                 include_titles: true,
+                ..ExportOptions::default()
             },
         )
         .unwrap();

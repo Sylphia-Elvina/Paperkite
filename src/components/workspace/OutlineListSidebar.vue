@@ -1,32 +1,46 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
-  ArrowDown,
-  ArrowUp,
+  ArrowUpDown,
   BookOpen,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
+  Download,
   Eraser,
   FileText,
   FolderInput,
   FolderOpen,
+  GripVertical,
+  History,
+  ListChecks,
+  MinusSquare,
+  MoreHorizontal,
   MoreVertical,
   Pencil,
   Plus,
+  Square,
   Trash2,
+  Upload,
   X,
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
+import BatchMoveVolumeModal from "@/components/workspace/BatchMoveVolumeModal.vue";
 import CreateItemModal, {
   type CreateModalKind,
   type CreateModalPayload,
 } from "@/components/workspace/CreateItemModal.vue";
+import ListBatchActionBar, {
+  type BatchActionItem,
+} from "@/components/workspace/ListBatchActionBar.vue";
 import { useCatalogDrag } from "@/composables/useCatalogDrag";
 import { useListDragReorder } from "@/composables/useListDragReorder";
+import { useListSelection } from "@/composables/useListSelection";
 import { type ContextMenuEntry, useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { type OutlineGroupTab, useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { BookOutlineMeta, ChapterMeta, OutlineScope, VolumeMeta } from "@/types/models";
@@ -35,6 +49,7 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
 
 const treeRef = ref<HTMLElement | null>(null);
 const createModalKind = ref<CreateModalKind | null>(null);
@@ -42,6 +57,16 @@ const renamingOutlineId = ref<string | null>(null);
 const renameDraft = ref("");
 const renameInputRef = ref<HTMLInputElement[] | null>(null);
 const moveTargetChapter = ref<ChapterMeta | null>(null);
+const showBatchMoveModal = ref(false);
+const sortMode = ref(false);
+const menuTargetKey = ref<string | null>(null);
+
+watch(
+  () => ctxMenu.menu,
+  (m) => {
+    if (!m) menuTargetKey.value = null;
+  },
+);
 
 const activeGroup = computed<OutlineGroupTab>({
   get: () => ui.getBookSidebarState(ws.currentBook?.id).outlineGroup,
@@ -50,6 +75,28 @@ const activeGroup = computed<OutlineGroupTab>({
       ui.setOutlineGroup(ws.currentBook.id, tab);
     }
   },
+});
+
+const selection = useListSelection({
+  longPressEnabled: () => ui.isMobileViewport && !sortMode.value && renamingOutlineId.value === null,
+});
+
+watch(activeGroup, () => {
+  selection.exit();
+});
+
+const currentGroupAllIds = computed<string[]>(() => {
+  if (activeGroup.value === "book") {
+    return ws.orderedBookOutlines.map((o) => o.id);
+  }
+  if (activeGroup.value === "volume") {
+    return ws.orderedVolumes.map((v) => v.id);
+  }
+  return (ws.currentBook?.chapters ?? []).map((c) => c.id);
+});
+
+watch(currentGroupAllIds, (ids) => {
+  selection.pruneToValid(ids);
 });
 
 const chapterTotalCount = computed(() => ws.currentBook?.chapters.length ?? 0);
@@ -75,11 +122,17 @@ function toggleVolumeCollapse(volumeId: string) {
   ui.toggleOutlineVolumeCollapse(ws.currentBook.id, volumeId);
 }
 
+function volumeChapterIds(volumeId: string): string[] {
+  return ws.chaptersInVolume(volumeId).map((c) => c.id);
+}
+
 // Drag-to-reorder for Book Outlines (independent list order)
 const bookOutlineDrag = useListDragReorder({
   listRef: treeRef,
   getOrderedIds: () => ws.orderedBookOutlines.map((o) => o.id),
-  isDisabled: () => renamingOutlineId.value !== null || activeGroup.value !== "book",
+  isDisabled: () =>
+    selection.active.value || renamingOutlineId.value !== null || activeGroup.value !== "book",
+  disableTouchBodyDrag: () => true,
   onReorder: async (nextIds) => {
     await ws.reorderBookOutlines(nextIds);
   },
@@ -88,7 +141,8 @@ const bookOutlineDrag = useListDragReorder({
 // Drag-to-reorder for Volume Outlines & Chapter Outlines (linked to catalog volumes & chapters)
 const catalogDrag = useCatalogDrag({
   listRef: treeRef,
-  isDisabled: () => activeGroup.value === "book",
+  isDisabled: () => selection.active.value || activeGroup.value === "book",
+  disableTouchBodyDrag: () => true,
   onDragActivated: () => {
     ctxMenu.close();
   },
@@ -111,6 +165,7 @@ onBeforeUnmount(() => {
 });
 
 function isActiveOutline(scopeKey: string): boolean {
+  if (selection.active.value) return false;
   if (ui.isMobileViewport) {
     const active = ui.mobileLeftDrawerOpen ? ui.mobileLeftDetail : ui.mobileBookDetail;
     return active?.kind === "outline" && active.scopeKey === scopeKey;
@@ -118,8 +173,17 @@ function isActiveOutline(scopeKey: string): boolean {
   return ws.activeTab?.kind === "outline" && ws.activeTab.scopeKey === scopeKey;
 }
 
-function openOutline(scope: OutlineScope, scopeKey: string, title: string) {
-  if (bookOutlineDrag.consumeSuppressedClick() || catalogDrag.consumeSuppressedClick()) {
+function openOutline(scope: OutlineScope, scopeKey: string, title: string, itemId: string) {
+  if (
+    bookOutlineDrag.consumeSuppressedClick() ||
+    catalogDrag.consumeSuppressedClick() ||
+    selection.shouldSuppressClick()
+  ) {
+    return;
+  }
+  if (sortMode.value) return;
+  if (selection.active.value) {
+    selection.toggle(itemId);
     return;
   }
   if (ui.isMobileViewport) {
@@ -131,6 +195,105 @@ function openOutline(scope: OutlineScope, scopeKey: string, title: string) {
   } else {
     void ws.openOutlineTab(scope, title);
   }
+}
+
+function enterSelectionMode() {
+  sortMode.value = false;
+  selection.enter();
+}
+
+function enterSortMode() {
+  selection.exit();
+  sortMode.value = true;
+}
+
+function exitActiveMode(): boolean {
+  if (showBatchMoveModal.value) {
+    showBatchMoveModal.value = false;
+    return true;
+  }
+  if (selection.active.value) {
+    selection.exit();
+    return true;
+  }
+  if (sortMode.value) {
+    sortMode.value = false;
+    return true;
+  }
+  return false;
+}
+
+function openImportOutlines() {
+  if (!ws.currentBook) return;
+  launcher.openTransfer({
+    mode: "import-outlines",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+  });
+}
+
+function openExportAllOutlines() {
+  if (!ws.currentBook) return;
+  launcher.openTransfer({
+    mode: "export-outlines",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+    scopes: null,
+    scopeLabel: "全部大纲",
+  });
+}
+
+function exportSingleOutline(scope: OutlineScope, label: string) {
+  if (!ws.currentBook) return;
+  launcher.openTransfer({
+    mode: "export-outlines",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+    scopes: [scope],
+    scopeLabel: label,
+  });
+}
+
+function openOutlineSnapshots(scope: OutlineScope, title: string) {
+  if (!ws.currentBook) return;
+  void launcher.openOutlineSnapshots(ws.currentBook.id, scope, title);
+}
+
+function openDesktopMoreMenu(event: MouseEvent) {
+  const btn = event.currentTarget as HTMLElement | null;
+  ctxMenu.toggleNearElement(
+    btn,
+    [
+      {
+        id: "out-import",
+        label: "导入大纲",
+        icon: Download,
+        action: () => openImportOutlines(),
+      },
+      {
+        id: "out-export-all",
+        label: "导出大纲",
+        icon: Upload,
+        action: () => openExportAllOutlines(),
+      },
+      { type: "divider" },
+      {
+        id: "out-batch-select",
+        label: "批量选择",
+        icon: ListChecks,
+        disabled: currentGroupAllIds.value.length === 0,
+        action: () => enterSelectionMode(),
+      },
+      {
+        id: "out-sort-mode",
+        label: "调整顺序",
+        icon: ArrowUpDown,
+        disabled: currentGroupAllIds.value.length === 0,
+        action: () => enterSortMode(),
+      },
+    ],
+    { align: "right", menuWidth: 176 },
+  );
 }
 
 function openCreateModal() {
@@ -152,6 +315,7 @@ async function handleCreateSubmit(payload: CreateModalPayload) {
         { book: { outlineId: created.id } },
         `book:${created.id}`,
         `总纲 · ${created.title}`,
+        created.id,
       );
     }
   } else if (payload.kind === "volume") {
@@ -161,6 +325,7 @@ async function handleCreateSubmit(payload: CreateModalPayload) {
         { volume: { volumeId: vol.id } },
         `vol:${vol.id}`,
         `卷纲 · ${vol.title}`,
+        vol.id,
       );
     }
   } else if (payload.kind === "chapter") {
@@ -173,6 +338,7 @@ async function handleCreateSubmit(payload: CreateModalPayload) {
         { chapter: { chapterId: ch.id } },
         `chap:${ch.id}`,
         `章纲 · ${ch.title}`,
+        ch.id,
       );
     }
   }
@@ -228,23 +394,6 @@ async function handleClearScopedOutline(scope: OutlineScope, label: string) {
   ws.showToast("已清空大纲内容");
 }
 
-async function moveBookOutlineStep(item: BookOutlineMeta, delta: -1 | 1) {
-  const ids = ws.orderedBookOutlines.map((o) => o.id);
-  const idx = ids.indexOf(item.id);
-  const target = idx + delta;
-  if (idx === -1 || target < 0 || target >= ids.length) return;
-  [ids[idx], ids[target]] = [ids[target], ids[idx]];
-  await ws.reorderBookOutlines(ids);
-}
-
-async function moveVolumeStep(vol: VolumeMeta, delta: -1 | 1) {
-  await ws.moveVolumeOrder(vol.id, delta);
-}
-
-async function moveChapterStep(ch: ChapterMeta, delta: -1 | 1) {
-  await ws.moveChapterOrder(ch.id, delta);
-}
-
 async function handleSelectTargetVolume(targetVolumeId: string | null) {
   const ch = moveTargetChapter.value;
   moveTargetChapter.value = null;
@@ -255,108 +404,222 @@ async function handleSelectTargetVolume(targetVolumeId: string | null) {
   }
 }
 
+// ---------- Batch Actions ----------
+const batchActions = computed<BatchActionItem[]>(() => {
+  if (activeGroup.value === "book") {
+    return [
+      {
+        id: "bo-batch-export",
+        label: "导出",
+        icon: Upload,
+        onClick: () => handleBatchExportOutlines(),
+      },
+      {
+        id: "bo-batch-delete",
+        label: "删除",
+        icon: Trash2,
+        danger: true,
+        onClick: () => handleBatchDeleteBookOutlines(),
+      },
+    ];
+  }
+  if (activeGroup.value === "volume") {
+    return [
+      {
+        id: "vo-batch-export",
+        label: "导出",
+        icon: Upload,
+        onClick: () => handleBatchExportOutlines(),
+      },
+      {
+        id: "vo-batch-clear",
+        label: "清空",
+        icon: Eraser,
+        danger: true,
+        onClick: () => handleBatchClearOutlines(),
+      },
+    ];
+  }
+  return [
+    {
+      id: "co-batch-move-vol",
+      label: "移至分卷",
+      icon: FolderInput,
+      onClick: () => {
+        showBatchMoveModal.value = true;
+      },
+    },
+    {
+      id: "co-batch-export",
+      label: "导出",
+      icon: Upload,
+      onClick: () => handleBatchExportOutlines(),
+    },
+    {
+      id: "co-batch-clear",
+      label: "清空",
+      icon: Eraser,
+      danger: true,
+      onClick: () => handleBatchClearOutlines(),
+    },
+  ];
+});
+
+function buildSelectedOutlineScopes(): OutlineScope[] {
+  const ids = Array.from(selection.selectedIds.value);
+  if (activeGroup.value === "book") {
+    return ids.map((outlineId) => ({ book: { outlineId } }));
+  }
+  if (activeGroup.value === "volume") {
+    return ids.map((volumeId) => ({ volume: { volumeId } }));
+  }
+  return ids.map((chapterId) => ({ chapter: { chapterId } }));
+}
+
+function handleBatchExportOutlines() {
+  if (!ws.currentBook || selection.selectedCount.value === 0) return;
+  const scopes = buildSelectedOutlineScopes();
+  const groupLabel =
+    activeGroup.value === "book" ? "总纲" : activeGroup.value === "volume" ? "卷纲" : "章纲";
+  launcher.openTransfer({
+    mode: "export-outlines",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+    scopes,
+    scopeLabel: `已选 ${scopes.length} 篇${groupLabel}`,
+  });
+}
+
+async function handleBatchDeleteBookOutlines() {
+  const ids = Array.from(selection.selectedIds.value);
+  if (ids.length === 0) return;
+  const ok = await dialog.confirm({
+    title: "批量删除总纲",
+    message: `确定永久删除已选的 ${ids.length} 份总纲吗？此操作无法撤销。`,
+    confirmText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
+  await ws.batchDeleteBookOutlines(ids);
+  selection.exit();
+}
+
+async function handleBatchClearOutlines() {
+  const scopes = buildSelectedOutlineScopes();
+  if (scopes.length === 0) return;
+  const ok = await dialog.confirm({
+    title: "批量清空大纲",
+    message: `确定清空已选的 ${scopes.length} 篇大纲正文内容吗？此操作不会删除对应分卷或章节。`,
+    confirmText: "确认清空",
+    danger: true,
+  });
+  if (!ok) return;
+  await ws.batchClearOutlines(scopes);
+  selection.exit();
+}
+
+async function handleBatchMoveChapters(targetVolumeId: string | null) {
+  showBatchMoveModal.value = false;
+  const ids = Array.from(selection.selectedIds.value);
+  if (ids.length === 0) return;
+  await ws.batchMoveChaptersToVolume(ids, targetVolumeId);
+  if (ws.currentBook && targetVolumeId) {
+    ui.expandOutlineVolume(ws.currentBook.id, targetVolumeId);
+  }
+  selection.exit();
+}
+
+// ---------- Row Menus ----------
 function buildBookOutlineMenuItems(item: BookOutlineMeta, isMobileMenu: boolean): ContextMenuEntry[] {
-  const idx = ws.orderedBookOutlines.findIndex((o) => o.id === item.id);
+  const scope: OutlineScope = { book: { outlineId: item.id } };
+  const title = `总纲 · ${item.title}`;
   const items: ContextMenuEntry[] = [];
   if (!isMobileMenu) {
     items.push({
       id: "bo-open",
       label: "打开总纲",
       icon: BookOpen,
-      action: () =>
-        openOutline(
-          { book: { outlineId: item.id } },
-          `book:${item.id}`,
-          `总纲 · ${item.title}`,
-        ),
+      action: () => openOutline(scope, `book:${item.id}`, title, item.id),
     });
   }
-  items.push({
-    id: "bo-rename",
-    label: "重命名总纲",
-    icon: Pencil,
-    action: () => startRenameOutline(item),
-  });
-  if (isMobileMenu && ws.orderedBookOutlines.length > 1) {
-    items.push({ type: "divider" });
-    items.push({
-      id: "bo-up",
-      label: "上移",
-      icon: ArrowUp,
-      disabled: idx <= 0,
-      action: () => moveBookOutlineStep(item, -1),
-    });
-    items.push({
-      id: "bo-down",
-      label: "下移",
-      icon: ArrowDown,
-      disabled: idx === -1 || idx >= ws.orderedBookOutlines.length - 1,
-      action: () => moveBookOutlineStep(item, 1),
-    });
-  }
-  items.push({ type: "divider" });
-  items.push({
-    id: "bo-delete",
-    label: "删除总纲",
-    icon: Trash2,
-    danger: true,
-    action: () => handleDeleteOutline(item),
-  });
+  items.push(
+    {
+      id: "bo-rename",
+      label: "重命名总纲",
+      icon: Pencil,
+      action: () => startRenameOutline(item),
+    },
+    {
+      id: "bo-snapshots",
+      label: "历史快照",
+      icon: History,
+      action: () => openOutlineSnapshots(scope, title),
+    },
+    {
+      id: "bo-export",
+      label: "导出大纲",
+      icon: Upload,
+      action: () => exportSingleOutline(scope, title),
+    },
+    { type: "divider" },
+    {
+      id: "bo-delete",
+      label: "删除总纲",
+      icon: Trash2,
+      danger: true,
+      action: () => handleDeleteOutline(item),
+    },
+  );
   return items;
 }
 
 function buildVolumeOutlineMenuItems(vol: VolumeMeta, isMobileMenu: boolean): ContextMenuEntry[] {
-  const idx = ws.orderedVolumes.findIndex((v) => v.id === vol.id);
+  const scope: OutlineScope = { volume: { volumeId: vol.id } };
+  const title = `卷纲 · ${vol.title}`;
   const items: ContextMenuEntry[] = [];
   if (!isMobileMenu) {
     items.push({
       id: "vo-open",
       label: "打开卷纲",
       icon: FolderOpen,
-      action: () =>
-        openOutline({ volume: { volumeId: vol.id } }, `vol:${vol.id}`, `卷纲 · ${vol.title}`),
+      action: () => openOutline(scope, `vol:${vol.id}`, title, vol.id),
     });
   }
-  if (isMobileMenu && ws.orderedVolumes.length > 1) {
-    items.push({
-      id: "vo-up",
-      label: "上移分卷",
-      icon: ArrowUp,
-      disabled: idx <= 0,
-      action: () => moveVolumeStep(vol, -1),
-    });
-    items.push({
-      id: "vo-down",
-      label: "下移分卷",
-      icon: ArrowDown,
-      disabled: idx === -1 || idx >= ws.orderedVolumes.length - 1,
-      action: () => moveVolumeStep(vol, 1),
-    });
-  }
-  if (items.length > 0) {
-    items.push({ type: "divider" });
-  }
-  items.push({
-    id: "vo-clear",
-    label: "清空卷纲内容",
-    icon: Eraser,
-    danger: true,
-    action: () => handleClearScopedOutline({ volume: { volumeId: vol.id } }, `卷纲 · ${vol.title}`),
-  });
+  items.push(
+    {
+      id: "vo-snapshots",
+      label: "历史快照",
+      icon: History,
+      action: () => openOutlineSnapshots(scope, title),
+    },
+    {
+      id: "vo-export",
+      label: "导出大纲",
+      icon: Upload,
+      action: () => exportSingleOutline(scope, title),
+    },
+    { type: "divider" },
+    {
+      id: "vo-clear",
+      label: "清空卷纲内容",
+      icon: Eraser,
+      danger: true,
+      action: () => handleClearScopedOutline(scope, title),
+    },
+  );
   return items;
 }
 
 function buildChapterOutlineMenuItems(ch: ChapterMeta, isMobileMenu: boolean): ContextMenuEntry[] {
-  const siblings = ch.volumeId === null ? ws.rootChapters : ws.chaptersInVolume(ch.volumeId);
-  const idx = siblings.findIndex((c) => c.id === ch.id);
+  const scope: OutlineScope = { chapter: { chapterId: ch.id } };
+  const title = `章纲 · ${ch.title}`;
   const items: ContextMenuEntry[] = [];
   if (!isMobileMenu) {
     items.push({
       id: "co-open",
       label: "打开章纲",
       icon: FileText,
-      action: () =>
-        openOutline({ chapter: { chapterId: ch.id } }, `chap:${ch.id}`, `章纲 · ${ch.title}`),
+      action: () => openOutline(scope, `chap:${ch.id}`, title, ch.id),
     });
   }
   if (ws.orderedVolumes.length > 0 || ch.volumeId !== null) {
@@ -369,95 +632,174 @@ function buildChapterOutlineMenuItems(ch: ChapterMeta, isMobileMenu: boolean): C
       },
     });
   }
-  if (isMobileMenu && siblings.length > 1) {
-    if (items.length > 0) items.push({ type: "divider" });
-    items.push({
-      id: "co-up",
-      label: "上移一章",
-      icon: ArrowUp,
-      disabled: idx <= 0,
-      action: () => moveChapterStep(ch, -1),
-    });
-    items.push({
-      id: "co-down",
-      label: "下移一章",
-      icon: ArrowDown,
-      disabled: idx === -1 || idx >= siblings.length - 1,
-      action: () => moveChapterStep(ch, 1),
-    });
-  }
-  if (items.length > 0) {
-    items.push({ type: "divider" });
-  }
-  items.push({
-    id: "co-clear",
-    label: "清空章纲内容",
-    icon: Eraser,
-    danger: true,
-    action: () => handleClearScopedOutline({ chapter: { chapterId: ch.id } }, `章纲 · ${ch.title}`),
-  });
+  items.push(
+    {
+      id: "co-snapshots",
+      label: "历史快照",
+      icon: History,
+      action: () => openOutlineSnapshots(scope, title),
+    },
+    {
+      id: "co-export",
+      label: "导出大纲",
+      icon: Upload,
+      action: () => exportSingleOutline(scope, title),
+    },
+    { type: "divider" },
+    {
+      id: "co-clear",
+      label: "清空章纲内容",
+      icon: Eraser,
+      danger: true,
+      action: () => handleClearScopedOutline(scope, title),
+    },
+  );
   return items;
 }
 
 function handleBookOutlineContextMenu(event: MouseEvent, item: BookOutlineMeta) {
-  if (ui.isMobileViewport) {
+  if (ui.isMobileViewport || selection.active.value || sortMode.value) {
     event.preventDefault();
     return;
   }
+  menuTargetKey.value = `book:${item.id}`;
   ctxMenu.open(event, buildBookOutlineMenuItems(item, false));
 }
 
 function openBookOutlineMobileMenu(event: MouseEvent, item: BookOutlineMeta) {
   const el = event.currentTarget as HTMLElement | null;
   if (!el) return;
+  menuTargetKey.value = `book:${item.id}`;
   ctxMenu.toggleNearElement(el, buildBookOutlineMenuItems(item, true), { align: "right" });
+  if (!ctxMenu.menu) menuTargetKey.value = null;
 }
 
 function handleVolumeOutlineContextMenu(event: MouseEvent, vol: VolumeMeta) {
-  if (ui.isMobileViewport) {
+  if (ui.isMobileViewport || selection.active.value || sortMode.value) {
     event.preventDefault();
     return;
   }
+  menuTargetKey.value = `vol:${vol.id}`;
   ctxMenu.open(event, buildVolumeOutlineMenuItems(vol, false));
 }
 
 function openVolumeOutlineMobileMenu(event: MouseEvent, vol: VolumeMeta) {
   const el = event.currentTarget as HTMLElement | null;
   if (!el) return;
+  menuTargetKey.value = `vol:${vol.id}`;
   ctxMenu.toggleNearElement(el, buildVolumeOutlineMenuItems(vol, true), { align: "right" });
+  if (!ctxMenu.menu) menuTargetKey.value = null;
 }
 
 function handleChapterOutlineContextMenu(event: MouseEvent, ch: ChapterMeta) {
-  if (ui.isMobileViewport) {
+  if (ui.isMobileViewport || selection.active.value || sortMode.value) {
     event.preventDefault();
     return;
   }
+  menuTargetKey.value = `chap:${ch.id}`;
   ctxMenu.open(event, buildChapterOutlineMenuItems(ch, false));
 }
 
 function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
   const el = event.currentTarget as HTMLElement | null;
   if (!el) return;
+  menuTargetKey.value = `chap:${ch.id}`;
   ctxMenu.toggleNearElement(el, buildChapterOutlineMenuItems(ch, true), { align: "right" });
+  if (!ctxMenu.menu) menuTargetKey.value = null;
 }
+
+function handleBookOutlinePointerDown(event: PointerEvent, item: BookOutlineMeta) {
+  if (selection.active.value) return;
+  if (ui.isMobileViewport && !sortMode.value) {
+    selection.onItemPointerDown(event, item.id);
+    return;
+  }
+  if (!sortMode.value) {
+    bookOutlineDrag.startPointerTrack(event, item.id, item.title);
+  }
+}
+
+function handleVolumePointerDown(event: PointerEvent, vol: VolumeMeta) {
+  if (selection.active.value) return;
+  if (ui.isMobileViewport && !sortMode.value) {
+    selection.onItemPointerDown(event, vol.id);
+    return;
+  }
+  if (!sortMode.value) {
+    catalogDrag.startPointerTrack(event, "volume", vol.id, vol.title, null);
+  }
+}
+
+function handleChapterPointerDown(event: PointerEvent, ch: ChapterMeta) {
+  if (selection.active.value) return;
+  if (ui.isMobileViewport && !sortMode.value) {
+    selection.onItemPointerDown(event, ch.id);
+    return;
+  }
+  if (!sortMode.value) {
+    catalogDrag.startPointerTrack(event, "chapter", ch.id, ch.title, ch.volumeId);
+  }
+}
+
+defineExpose({
+  enterSelectionMode,
+  enterSortMode,
+  exitActiveMode,
+  openImportOutlines,
+  openExportAllOutlines,
+});
 </script>
 
 <template>
   <div class="side-panel">
-    <div class="panel-head" :class="{ mobile: ui.isMobileViewport }">
+    <!-- Fixed-height Top Bar: seamlessly switches to Root Drop Target (0px layout shift) or Sort Mode bar -->
+    <div
+      v-if="
+        activeGroup === 'chapter' &&
+        catalogDrag.dragSession.value?.active &&
+        catalogDrag.dragSession.value.kind === 'chapter' &&
+        catalogDrag.dragSession.value.sourceVolumeId !== null
+      "
+      data-drop-kind="root-zone"
+      data-drop-id="__root__"
+      class="panel-head head-root-drop"
+      :class="{
+        mobile: ui.isMobileViewport,
+        'drop-inside': catalogDrag.isDropState('root-zone', '__root__', 'inside'),
+      }"
+    >
+      <span>拖至此处移出分卷（无卷直属）</span>
+    </div>
+
+    <div v-else-if="sortMode" class="panel-head head-mode-bar" :class="{ mobile: ui.isMobileViewport }">
+      <span class="mode-label">按住右侧抓手拖动排序</span>
+      <button class="mode-done-btn" @click="sortMode = false">
+        <Check :size="14" />
+        <span>完成</span>
+      </button>
+    </div>
+
+    <div v-else class="panel-head" :class="{ mobile: ui.isMobileViewport }">
       <span class="panel-title">大纲</span>
-      <button
-        v-if="ui.isMobileViewport"
-        class="mobile-head-btn primary"
-        :title="createButtonTitle"
-        @click="openCreateModal"
-      >
-        <Plus :size="14" />
-        <span>新建</span>
-      </button>
-      <button v-else class="tiny-btn" :title="createButtonTitle" @click="openCreateModal">
-        <Plus :size="15" />
-      </button>
+      <div class="head-actions">
+        <button
+          v-if="ui.isMobileViewport"
+          class="mobile-head-btn primary"
+          :title="createButtonTitle"
+          @click="openCreateModal"
+        >
+          <Plus :size="14" />
+          <span>新建</span>
+        </button>
+        <template v-else>
+          <button class="tiny-btn" :title="createButtonTitle" @click="openCreateModal">
+            <Plus :size="15" />
+          </button>
+          <button class="tiny-btn" title="大纲更多操作" @click.stop="openDesktopMoreMenu($event)">
+            <MoreHorizontal :size="15" />
+          </button>
+        </template>
+      </div>
     </div>
 
     <!-- Wrapping 3-Group Tabs -->
@@ -489,7 +831,7 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
     </div>
 
     <div ref="treeRef" class="outline-tree">
-      <!-- Book Outlines (Multi-Outline) -->
+      <!-- Book Outlines -->
       <template v-if="activeGroup === 'book'">
         <div v-if="ws.orderedBookOutlines.length === 0" class="muted-empty">
           暂无总纲，点击右上角新建作品总纲。
@@ -503,20 +845,26 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
           class="outline-row"
           :class="{
             active: isActiveOutline(`book:${item.id}`),
+            selected: selection.active.value && selection.isSelected(item.id),
+            'is-menu-target': menuTargetKey === `book:${item.id}`,
             dragging: bookOutlineDrag.isDragging(item.id),
             'drop-before': bookOutlineDrag.isDropState(item.id, 'before'),
             'drop-after': bookOutlineDrag.isDropState(item.id, 'after'),
           }"
-          @pointerdown="bookOutlineDrag.startPointerTrack($event, item.id, item.title)"
+          @pointerdown="handleBookOutlinePointerDown($event, item)"
+          @pointermove="selection.onItemPointerMove($event)"
+          @pointerup="selection.onItemPointerEnd($event)"
+          @pointercancel="selection.onItemPointerEnd($event)"
           @click="
             renamingOutlineId !== item.id &&
               openOutline(
                 { book: { outlineId: item.id } },
                 `book:${item.id}`,
                 `总纲 · ${item.title}`,
+                item.id,
               )
           "
-          @dblclick="renamingOutlineId !== item.id && startRenameOutline(item)"
+          @dblclick="!selection.active.value && !sortMode && renamingOutlineId !== item.id && startRenameOutline(item)"
           @contextmenu="handleBookOutlineContextMenu($event, item)"
         >
           <div v-if="renamingOutlineId === item.id" class="rename-box" @click.stop @pointerdown.stop>
@@ -536,10 +884,25 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
             </button>
           </div>
           <template v-else>
-            <BookOpen :size="14" class="row-icon" />
+            <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(item.id) }">
+              <CheckSquare v-if="selection.isSelected(item.id)" :size="15" />
+              <Square v-else :size="15" />
+            </span>
+            <BookOpen v-else :size="14" class="row-icon" />
             <span class="row-text" :title="item.title">{{ item.title }}</span>
             <button
-              v-if="ui.isMobileViewport"
+              v-if="sortMode"
+              type="button"
+              class="drag-handle-btn"
+              title="按住拖动排序"
+              @click.stop
+              @pointerdown.stop="bookOutlineDrag.startPointerTrack($event, item.id, item.title, { fromHandle: true })"
+            >
+              <GripVertical :size="15" />
+            </button>
+            <button
+              v-else-if="ui.isMobileViewport && !selection.active.value"
+              type="button"
               class="row-more-btn"
               title="总纲操作"
               @pointerdown.stop
@@ -551,7 +914,7 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
         </div>
       </template>
 
-      <!-- Volume Outlines (linked to catalog volume order) -->
+      <!-- Volume Outlines -->
       <template v-else-if="activeGroup === 'volume'">
         <div v-if="ws.orderedVolumes.length === 0" class="muted-empty">
           暂无分卷，点击右上角新建分卷并编辑卷纲。
@@ -566,20 +929,40 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
           class="outline-row"
           :class="{
             active: isActiveOutline(`vol:${vol.id}`),
+            selected: selection.active.value && selection.isSelected(vol.id),
+            'is-menu-target': menuTargetKey === `vol:${vol.id}`,
             dragging: catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.id === vol.id,
             'drop-before': catalogDrag.isDropState('volume', vol.id, 'before'),
             'drop-after': catalogDrag.isDropState('volume', vol.id, 'after'),
           }"
-          @pointerdown="catalogDrag.startPointerTrack($event, 'volume', vol.id, vol.title, null)"
+          @pointerdown="handleVolumePointerDown($event, vol)"
+          @pointermove="selection.onItemPointerMove($event)"
+          @pointerup="selection.onItemPointerEnd($event)"
+          @pointercancel="selection.onItemPointerEnd($event)"
           @click="
-            openOutline({ volume: { volumeId: vol.id } }, `vol:${vol.id}`, `卷纲 · ${vol.title}`)
+            openOutline({ volume: { volumeId: vol.id } }, `vol:${vol.id}`, `卷纲 · ${vol.title}`, vol.id)
           "
           @contextmenu="handleVolumeOutlineContextMenu($event, vol)"
         >
-          <FolderOpen :size="14" class="row-icon" />
+          <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(vol.id) }">
+            <CheckSquare v-if="selection.isSelected(vol.id)" :size="15" />
+            <Square v-else :size="15" />
+          </span>
+          <FolderOpen v-else :size="14" class="row-icon" />
           <span class="row-text" :title="vol.title">{{ vol.title }}</span>
           <button
-            v-if="ui.isMobileViewport"
+            v-if="sortMode"
+            type="button"
+            class="drag-handle-btn"
+            title="按住拖动分卷排序"
+            @click.stop
+            @pointerdown.stop="catalogDrag.startPointerTrack($event, 'volume', vol.id, vol.title, null, { fromHandle: true })"
+          >
+            <GripVertical :size="15" />
+          </button>
+          <button
+            v-else-if="ui.isMobileViewport && !selection.active.value"
+            type="button"
             class="row-more-btn"
             title="卷纲操作"
             @pointerdown.stop
@@ -590,21 +973,10 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
         </div>
       </template>
 
-      <!-- Chapter Outlines (linked to catalog chapter order & volume assignment, with collapsible volumes) -->
+      <!-- Chapter Outlines -->
       <template v-else>
         <div v-if="chapterTotalCount === 0" class="muted-empty">
           暂无章节，点击右上角新建章节并编辑章纲。
-        </div>
-
-        <!-- Root drop target when dragging a chapter out of a volume -->
-        <div
-          v-if="catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.kind === 'chapter'"
-          data-drop-kind="root-zone"
-          data-drop-id="__root__"
-          class="root-drop-zone"
-          :class="{ 'drop-inside': catalogDrag.isDropState('root-zone', '__root__', 'inside') }"
-        >
-          拖至此处移出分卷（无卷直属）
         </div>
 
         <div
@@ -617,20 +989,40 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
           class="outline-row"
           :class="{
             active: isActiveOutline(`chap:${ch.id}`),
+            selected: selection.active.value && selection.isSelected(ch.id),
+            'is-menu-target': menuTargetKey === `chap:${ch.id}`,
             dragging: catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.id === ch.id,
             'drop-before': catalogDrag.isDropState('chapter', ch.id, 'before'),
             'drop-after': catalogDrag.isDropState('chapter', ch.id, 'after'),
           }"
-          @pointerdown="catalogDrag.startPointerTrack($event, 'chapter', ch.id, ch.title, null)"
+          @pointerdown="handleChapterPointerDown($event, ch)"
+          @pointermove="selection.onItemPointerMove($event)"
+          @pointerup="selection.onItemPointerEnd($event)"
+          @pointercancel="selection.onItemPointerEnd($event)"
           @click="
-            openOutline({ chapter: { chapterId: ch.id } }, `chap:${ch.id}`, `章纲 · ${ch.title}`)
+            openOutline({ chapter: { chapterId: ch.id } }, `chap:${ch.id}`, `章纲 · ${ch.title}`, ch.id)
           "
           @contextmenu="handleChapterOutlineContextMenu($event, ch)"
         >
-          <FileText :size="14" class="row-icon" />
+          <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(ch.id) }">
+            <CheckSquare v-if="selection.isSelected(ch.id)" :size="15" />
+            <Square v-else :size="15" />
+          </span>
+          <FileText v-else :size="14" class="row-icon" />
           <span class="row-text" :title="ch.title">{{ ch.title }}</span>
           <button
-            v-if="ui.isMobileViewport"
+            v-if="sortMode"
+            type="button"
+            class="drag-handle-btn"
+            title="按住拖动排序"
+            @click.stop
+            @pointerdown.stop="catalogDrag.startPointerTrack($event, 'chapter', ch.id, ch.title, null, { fromHandle: true })"
+          >
+            <GripVertical :size="15" />
+          </button>
+          <button
+            v-else-if="ui.isMobileViewport && !selection.active.value"
+            type="button"
             class="row-more-btn"
             title="章纲操作"
             @pointerdown.stop
@@ -642,10 +1034,7 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
 
         <template v-for="vol in ws.orderedVolumes" :key="`chgrp-${vol.id}`">
           <div
-            v-if="
-              ws.chaptersInVolume(vol.id).length > 0 ||
-              (catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.kind === 'chapter')
-            "
+            v-if="ws.chaptersInVolume(vol.id).length > 0 || sortMode"
             data-drop-kind="volume"
             :data-drop-id="vol.id"
             role="button"
@@ -654,6 +1043,23 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
             :class="{ 'drop-inside': catalogDrag.isDropState('volume', vol.id, 'inside') }"
             @click="toggleVolumeCollapse(vol.id)"
           >
+            <button
+              v-if="selection.active.value && volumeChapterIds(vol.id).length > 0"
+              type="button"
+              class="vol-select-btn"
+              :class="{
+                checked:
+                  selection.isGroupFullySelected(volumeChapterIds(vol.id)) ||
+                  selection.isGroupPartiallySelected(volumeChapterIds(vol.id)),
+              }"
+              title="全选或取消本卷章纲"
+              @pointerdown.stop
+              @click.stop="selection.toggleGroup(volumeChapterIds(vol.id))"
+            >
+              <CheckSquare v-if="selection.isGroupFullySelected(volumeChapterIds(vol.id))" :size="15" />
+              <MinusSquare v-else-if="selection.isGroupPartiallySelected(volumeChapterIds(vol.id))" :size="15" />
+              <Square v-else :size="15" />
+            </button>
             <ChevronRight v-if="isVolumeCollapsed(vol.id)" :size="14" class="vol-chevron" />
             <ChevronDown v-else :size="14" class="vol-chevron" />
             <span class="vol-title" :title="vol.title">{{ vol.title }}</span>
@@ -671,27 +1077,46 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
               class="outline-row indented"
               :class="{
                 active: isActiveOutline(`chap:${ch.id}`),
+                selected: selection.active.value && selection.isSelected(ch.id),
+                'is-menu-target': menuTargetKey === `chap:${ch.id}`,
                 dragging:
                   catalogDrag.dragSession.value?.active && catalogDrag.dragSession.value.id === ch.id,
                 'drop-before': catalogDrag.isDropState('chapter', ch.id, 'before'),
                 'drop-after': catalogDrag.isDropState('chapter', ch.id, 'after'),
               }"
-              @pointerdown="
-                catalogDrag.startPointerTrack($event, 'chapter', ch.id, ch.title, vol.id)
-              "
+              @pointerdown="handleChapterPointerDown($event, ch)"
+              @pointermove="selection.onItemPointerMove($event)"
+              @pointerup="selection.onItemPointerEnd($event)"
+              @pointercancel="selection.onItemPointerEnd($event)"
               @click="
                 openOutline(
                   { chapter: { chapterId: ch.id } },
                   `chap:${ch.id}`,
                   `章纲 · ${ch.title}`,
+                  ch.id,
                 )
               "
               @contextmenu="handleChapterOutlineContextMenu($event, ch)"
             >
-              <FileText :size="14" class="row-icon" />
+              <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(ch.id) }">
+                <CheckSquare v-if="selection.isSelected(ch.id)" :size="15" />
+                <Square v-else :size="15" />
+              </span>
+              <FileText v-else :size="14" class="row-icon" />
               <span class="row-text" :title="ch.title">{{ ch.title }}</span>
               <button
-                v-if="ui.isMobileViewport"
+                v-if="sortMode"
+                type="button"
+                class="drag-handle-btn"
+                title="按住拖动排序"
+                @click.stop
+                @pointerdown.stop="catalogDrag.startPointerTrack($event, 'chapter', ch.id, ch.title, vol.id, { fromHandle: true })"
+              >
+                <GripVertical :size="15" />
+              </button>
+              <button
+                v-else-if="ui.isMobileViewport && !selection.active.value"
+                type="button"
                 class="row-more-btn"
                 title="章纲操作"
                 @pointerdown.stop
@@ -704,6 +1129,16 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
         </template>
       </template>
     </div>
+
+    <ListBatchActionBar
+      v-if="selection.active.value"
+      :selected-count="selection.selectedCount.value"
+      :all-selected="selection.isAllSelected(currentGroupAllIds)"
+      :total-count="currentGroupAllIds.length"
+      :actions="batchActions"
+      @toggle-all="selection.toggleAll(currentGroupAllIds)"
+      @exit="selection.exit()"
+    />
 
     <CreateItemModal
       v-if="createModalKind"
@@ -720,6 +1155,15 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
       :volumes="ws.orderedVolumes"
       @close="moveTargetChapter = null"
       @select="handleSelectTargetVolume"
+    />
+
+    <BatchMoveVolumeModal
+      v-if="showBatchMoveModal"
+      :volumes="ws.orderedVolumes"
+      :selected-count="selection.selectedCount.value"
+      title="批量移至分卷"
+      @confirm="handleBatchMoveChapters"
+      @close="showBatchMoveModal = false"
     />
 
     <!-- Floating Drag Ghost Pill -->
@@ -769,16 +1213,61 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
   justify-content: space-between;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+  box-sizing: border-box;
 }
 
 .panel-head.mobile {
   height: 46px;
 }
 
+.panel-head.head-mode-bar {
+  background: var(--accent-soft);
+}
+
+.panel-head.head-root-drop {
+  justify-content: center;
+  border-bottom: 1.5px dashed var(--border-strong);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.panel-head.head-root-drop.drop-inside {
+  border-bottom-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.mode-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.mode-done-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .panel-title {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .tiny-btn {
@@ -806,37 +1295,25 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
   gap: 4px;
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--text-primary);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
-  transition: background var(--transition-fast);
-}
-
-.mobile-head-btn:active {
-  background: var(--bg-hover);
-}
-
-.mobile-head-btn.primary {
   background: var(--accent-soft);
-  border-color: transparent;
   color: var(--accent);
 }
 
 .group-tabs {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
   padding: 8px 10px 6px;
-  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .group-tab {
+  flex: 1;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 4px 10px;
-  border-radius: 999px;
+  height: 28px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   color: var(--text-secondary);
   background: var(--bg-subtle);
@@ -862,34 +1339,17 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
 .outline-tree {
   flex: 1;
   overflow-y: auto;
-  padding: 8px 6px 18px;
+  padding: 4px 8px 14px;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
 .muted-empty {
-  padding: 20px 10px;
+  padding: 18px 8px;
   font-size: 12px;
   color: var(--text-muted);
   text-align: center;
-  line-height: 1.5;
-}
-
-.root-drop-zone {
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px dashed var(--border-strong);
-  font-size: 11.5px;
-  color: var(--text-muted);
-  text-align: center;
-  margin-bottom: 2px;
-}
-
-.root-drop-zone.drop-inside {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 .sub-vol-header {
@@ -897,26 +1357,24 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
   align-items: center;
   gap: 6px;
   min-height: 34px;
-  padding: 6px 10px;
+  padding: 4px 8px;
   margin-top: 4px;
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  color: var(--text-primary);
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-secondary);
   cursor: pointer;
   user-select: none;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition: background var(--transition-fast);
 }
 
 .sub-vol-header:hover {
   background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .sub-vol-header.drop-inside {
   background: var(--accent-soft);
-  color: var(--accent);
-  outline: 1px solid var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
 .vol-chevron {
@@ -934,24 +1392,24 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
 
 .vol-count {
   font-size: 11px;
-  font-weight: 500;
   color: var(--text-muted);
-  flex-shrink: 0;
+  font-weight: 400;
 }
 
 .outline-row {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  padding: 9px 11px;
+  gap: 7px;
+  min-height: 34px;
+  padding: 5px 8px;
   border-radius: var(--radius-sm);
   font-size: 13px;
   color: var(--text-secondary);
   cursor: pointer;
   user-select: none;
-  transition: background var(--transition-fast), color var(--transition-fast), opacity 120ms ease;
+  -webkit-touch-callout: none;
+  transition: background-color 120ms ease;
 }
 
 .outline-row.indented {
@@ -969,6 +1427,15 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
   font-weight: 500;
 }
 
+.outline-row.selected {
+  background: var(--accent-soft);
+}
+
+.outline-row.is-menu-target {
+  background: var(--bg-hover) !important;
+  transition: none !important;
+}
+
 .outline-row.dragging {
   opacity: 0.42;
 }
@@ -977,25 +1444,40 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
 .outline-row.drop-after::after {
   content: "";
   position: absolute;
-  left: 8px;
-  right: 8px;
+  left: 6px;
+  right: 6px;
   height: 2px;
   border-radius: 2px;
   background: var(--accent);
   pointer-events: none;
+  z-index: 5;
 }
 
 .outline-row.drop-before::before {
-  top: -2px;
+  top: -1px;
 }
 
 .outline-row.drop-after::after {
-  bottom: -2px;
+  bottom: -1px;
+}
+
+.select-check,
+.vol-select-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.select-check.checked,
+.vol-select-btn.checked {
+  color: var(--accent);
 }
 
 .row-icon {
   flex-shrink: 0;
-  opacity: 0.72;
+  opacity: 0.78;
 }
 
 .row-text {
@@ -1006,24 +1488,8 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
   white-space: nowrap;
 }
 
-.row-more-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.row-more-btn:active,
-.row-more-btn:hover {
-  background: var(--bg-subtle);
-  color: var(--text-primary);
-}
-
-.mini-icon-btn {
+.row-more-btn,
+.drag-handle-btn {
   width: 26px;
   height: 26px;
   border-radius: 5px;
@@ -1031,11 +1497,18 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
-.mini-icon-btn:hover {
-  background: var(--bg-subtle);
-  color: var(--text-primary);
+.drag-handle-btn {
+  cursor: grab;
+  touch-action: none;
+  color: var(--text-secondary);
+}
+
+.drag-handle-btn:active {
+  cursor: grabbing;
+  color: var(--accent);
 }
 
 .rename-box {
@@ -1048,39 +1521,39 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
 .rename-input {
   flex: 1;
   min-width: 0;
-  height: 28px;
+  height: 26px;
   padding: 0 7px;
   border-radius: 4px;
   border: 1px solid var(--accent);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
-.rename-input:focus {
-  outline: none;
+.mini-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.mini-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 @media (max-width: 767px) {
   .outline-tree {
-    padding: 8px 8px 20px;
     gap: 5px;
   }
 
-  .sub-vol-header {
-    min-height: 40px;
-    padding: 8px 12px;
-    font-size: 13px;
-  }
-
+  .sub-vol-header,
   .outline-row {
-    min-height: 48px;
-    padding: 10px 8px 10px 14px;
+    min-height: 40px;
     font-size: 14px;
-  }
-
-  .outline-row.indented {
-    padding-left: 26px;
   }
 }
 </style>
@@ -1088,25 +1561,22 @@ function openChapterOutlineMobileMenu(event: MouseEvent, ch: ChapterMeta) {
 <style>
 .outline-drag-ghost {
   position: fixed;
-  z-index: 400;
+  z-index: 9999;
   pointer-events: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 240px;
-  padding: 6px 11px;
+  max-width: 220px;
+  padding: 6px 10px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--accent);
   box-shadow: var(--shadow-popover);
-  color: var(--text-primary);
   font-size: 12.5px;
   font-weight: 500;
-}
-
-.outline-drag-ghost span {
+  color: var(--text-primary);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 </style>

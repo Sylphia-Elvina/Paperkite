@@ -22,7 +22,6 @@ import MobileChapterEditorView from "@/views/mobile/MobileChapterEditorView.vue"
 
 const emit = defineEmits<{
   (e: "open-snapshots", request?: SnapshotModalRequest): void;
-  (e: "open-transfer"): void;
   (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
   (e: "trigger-sync"): void;
@@ -299,7 +298,6 @@ defineExpose({
         v-if="ui.mobileBookPage === 'hub'"
         ref="hubRef"
         key="hub"
-        @open-transfer="emit('open-transfer')"
         @open-trash="emit('open-trash')"
         @open-conflict="(chId) => emit('open-conflict', chId)"
         @trigger-sync="emit('trigger-sync')"
@@ -310,7 +308,6 @@ defineExpose({
         v-else-if="ui.mobileBookPage === 'chapter'"
         :key="activePageKey"
         @open-snapshots="(req) => emit('open-snapshots', req)"
-        @open-transfer="emit('open-transfer')"
         @open-trash="emit('open-trash')"
         @open-conflict="(chId) => emit('open-conflict', chId)"
         @trigger-sync="emit('trigger-sync')"
@@ -455,7 +452,6 @@ defineExpose({
               :can-copy-doc="true"
               @close="ui.closeMobileBottomSheet()"
               @open-snapshots="handleDetailOpenSnapshots"
-              @open-transfer="emit('open-transfer')"
               @open-trash="emit('open-trash')"
               @format-doc="handleDetailFormat"
               @copy-doc="handleDetailCopy"

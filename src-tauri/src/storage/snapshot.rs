@@ -1005,4 +1005,87 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn outline_manual_snapshot_and_list_for_all_scopes() {
+        let root = std::env::temp_dir().join(format!("paperkite_outline_snap_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("大纲快照测试".into(), "".into(), "".into())
+            .unwrap();
+        let bid = book.id.clone();
+
+        let bo = store.create_book_outline(&bid, "总纲一".into()).unwrap();
+        let vol = store.create_volume(&bid, "第一卷".into()).unwrap();
+        let ch = store
+            .create_chapter(&bid, Some(vol.id.clone()), "第一章".into(), None)
+            .unwrap();
+
+        let scopes = vec![
+            (
+                OutlineScope::Book {
+                    outline_id: bo.id.clone(),
+                },
+                format!("book_{}", bo.id),
+                "总纲初稿内容",
+            ),
+            (
+                OutlineScope::Volume {
+                    volume_id: vol.id.clone(),
+                },
+                format!("vol_{}", vol.id),
+                "卷纲初稿内容",
+            ),
+            (
+                OutlineScope::Chapter {
+                    chapter_id: ch.id.clone(),
+                },
+                format!("chap_{}", ch.id),
+                "章纲初稿内容",
+            ),
+        ];
+
+        for (scope, expected_key, content) in scopes {
+            store
+                .save_outline(&bid, scope.clone(), content.to_string())
+                .unwrap();
+            let target = SnapshotTarget::outline(&expected_key);
+            let read_content = store.read_snapshot_target_content(&bid, &target).unwrap();
+            assert_eq!(read_content, content);
+            let created = store
+                .maybe_create_snapshot_for_target(&bid, &target, &read_content, true, "manual")
+                .unwrap();
+            assert!(created);
+
+            let list = store.list_snapshots_for_target(&bid, &target).unwrap();
+            let manual = list
+                .iter()
+                .find(|item| item.reason == "manual")
+                .expect("manual outline snapshot should exist");
+            assert_eq!(manual.target_kind, SnapshotTargetKind::Outline);
+            assert_eq!(manual.target_id, expected_key);
+
+            let rec = store
+                .read_snapshot_for_target(&bid, &target, &manual.id)
+                .unwrap();
+            assert_eq!(rec.content, content);
+
+            store
+                .save_outline(&bid, scope.clone(), "修改后内容".into())
+                .unwrap();
+            let restored = store
+                .restore_snapshot_for_target(&bid, &target, &manual.id)
+                .unwrap();
+            assert_eq!(restored, content);
+
+            store
+                .delete_snapshot_for_target(&bid, &target, &manual.id)
+                .unwrap();
+            let after_del = store.list_snapshots_for_target(&bid, &target).unwrap();
+            assert!(!after_del.iter().any(|item| item.id == manual.id));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

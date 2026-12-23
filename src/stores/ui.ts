@@ -31,7 +31,6 @@ export type QuickToolId =
   | "pure"
   | "privacy"
   | "plot"
-  | "transfer"
   | "focus"
   | "search"
   | "format"
@@ -166,7 +165,6 @@ export const DEFAULT_QUICK_TOOL_ORDER: QuickToolId[] = [
   "pure",
   "privacy",
   "plot",
-  "transfer",
   "focus",
   "search",
   "format",

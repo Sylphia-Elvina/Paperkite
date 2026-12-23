@@ -12,6 +12,7 @@ export interface DragSession {
   x: number;
   y: number;
   active: boolean;
+  fromHandle: boolean;
 }
 
 export interface DropIndicator {
@@ -23,6 +24,8 @@ export interface DropIndicator {
 export interface UseCatalogDragOptions {
   listRef: Ref<HTMLElement | null>;
   isDisabled: () => boolean;
+  /** When true, touch row body drag is ignored (only handle or desktop mouse drags). */
+  disableTouchBodyDrag?: () => boolean;
   onDragActivated: () => void;
   getCurrentBook: () => BookMeta | null;
   getOrderedVolumes: () => VolumeMeta[];
@@ -59,11 +62,20 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
     id: string,
     title: string,
     sourceVolumeId: string | null,
+    trackOptions?: { fromHandle?: boolean },
   ) {
     if (event.button !== 0) return;
     if (options.isDisabled()) return;
-    const target = event.target as HTMLElement | null;
-    if (target?.closest("input, button")) return;
+    const fromHandle = Boolean(trackOptions?.fromHandle);
+    const isTouch = event.pointerType === "touch";
+
+    if (!fromHandle) {
+      if (isTouch && options.disableTouchBodyDrag?.()) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, button")) return;
+    } else {
+      event.preventDefault();
+    }
 
     cleanupDragTimers();
     dragSession.value = {
@@ -77,17 +89,21 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
       x: event.clientX,
       y: event.clientY,
       active: false,
+      fromHandle,
     };
 
-    const isTouch = event.pointerType === "touch";
-    longPressTimer = window.setTimeout(
-      () => {
-        if (dragSession.value && !dragSession.value.active) {
-          activateDrag();
-        }
-      },
-      isTouch ? 380 : 180,
-    );
+    if (fromHandle) {
+      activateDrag();
+    } else {
+      longPressTimer = window.setTimeout(
+        () => {
+          if (dragSession.value && !dragSession.value.active) {
+            activateDrag();
+          }
+        },
+        isTouch ? 380 : 180,
+      );
+    }
 
     window.addEventListener("pointermove", onWindowPointerMove);
     window.addEventListener("pointerup", onWindowPointerUp);
@@ -126,14 +142,14 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
 
     if (!session.active) {
       const dist = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
-      if (event.pointerType === "touch") {
+      if (event.pointerType === "touch" && !session.fromHandle) {
         // On touch screens, moving before long-press means scrolling the list, not dragging.
         if (dist >= 8) {
           cancelDrag();
         }
         return;
       }
-      if (dist >= 6) {
+      if (dist >= (session.fromHandle ? 3 : 6)) {
         if (longPressTimer !== null) {
           window.clearTimeout(longPressTimer);
           longPressTimer = null;

@@ -5,6 +5,29 @@
 
 ---
 
+## 2026-12-23 — v1.3.0：大纲快照修复、四类列表批量选择与排序模式重构、全站导入导出重构及双端原生选路径
+
+### 缺陷修复
+- **修复大纲「历史快照」与「立即留档」报错**（`useWorkspaceTabs.ts`, `OutlineTabEditor.vue`, `snapshot.rs`）：统一经 `outlineScopeToSnapshotTargetId` / `outlineScopeKeyToSnapshotTargetId` 将前端冒号分隔键（`book:` / `vol:` / `chap:`）转换为后端与磁盘规范的下划线目标标识（`book_` / `vol_` / `chap_`），修复总纲/卷纲/章纲快照列表查询、手动留档、读取、恢复与删除全链路。
+- **修复章节目录与章纲拖拽时「无卷直属」区域导致列表高度跳动**（`CatalogSidebar.vue`, `OutlineListSidebar.vue`）：章纲取消列表文档流中动态插入的 42px `root-drop-zone`，改为与章节目录统一原位等高替换顶栏（桌面 `40px` / 移动端嵌入 `44px` 或 `46px`），排序模式下预先稳定展示空分卷目标桶，实现 0px 高度抖动。
+- **修复移动端点击列表右侧三点菜单时行选中强调延迟与长菜单项折行**（`CatalogSidebar.vue`, `EntityListSidebar.vue`, `OutlineListSidebar.vue`, `NoteListSidebar.vue`, `MobileBookHubView.vue`）：补齐目录三点按钮 `@pointerdown.stop`，通过 `:not(:has(.row-more-btn:active))` 阻断子按钮触发父行 `:active` 缩放，并为四类列表统一引入零延迟状态高亮 class（`.is-menu-target`），菜单弹出即亮、关闭即撤；将移动端书籍页三点菜单 `.more-menu` 改为自适应宽度并禁止换行，同时双端精炼「按序号归位」「一键重编号」「自动编号设置」文案。
+
+### 新增与优化
+- **全列表「历史快照」入口与全局模态唤起收口**（`modalLauncher.ts`, `CatalogContextMenu.vue`, `CatalogSidebar.vue`, `OutlineListSidebar.vue`, `NoteListSidebar.vue`, `OutlineTabEditor.vue`, `NoteTabEditor.vue`, `App.vue`）：新增 Pinia `useModalLauncherStore` 统一管理快照与导入导出弹窗唤起；章节、大纲（总纲/卷纲/章纲）、笔记列表右键与移动端行三点菜单全面接入「历史快照」，支持免打开直接浏览与恢复并自动同步已开编辑态。
+- **四类列表「批量选择」与「调整顺序」模式重构**（`useListSelection.ts`, `ListBatchActionBar.vue`, `BatchMoveVolumeModal.vue`, `BatchTagModal.vue`, `useCatalogDrag.ts`, `useListDragReorder.ts`, `useCatalogActions.ts`, `useBookContentActions.ts`, `workspace.ts`, `CatalogSidebar.vue`, `EntityListSidebar.vue`, `OutlineListSidebar.vue`, `NoteListSidebar.vue`, `MobileBookHubView.vue`）：
+  - 移动端关闭常态长按拖拽，改为长按触发「批量选择」；排序统一收敛至各页顶栏三点菜单进入「调整顺序」模式（右侧抓手零延迟拖动）；桌面端保留鼠标直接拖拽排序，并补充顶部三点菜单触发批量选择与排序模式；桌面端章节目录顶栏由 4 个图标收敛为「新建章节 / 新建分卷 + 三点菜单」。
+  - 批量选择支持章节目录（分卷一键全选、批量移至分卷/导出/删除）、大纲（总纲导出/删除；卷纲导出/清空；章纲移至分卷/导出/清空）、设定与笔记（批量修改标签/导出/删除），并接入移动端系统返回键优先退出。
+- **全站导入导出体系重构与双端原生自选保存路径**（`src-tauri/src/transfer/{mod,chapters,structured,bundle,staging}.rs`, `src-tauri/plugins/paperkite-android-transfer/`, `Cargo.toml`, `commands/mod.rs`, `lib.rs`, `TransferDialog.vue`, `BookshelfPanel.vue`, `AppSelect.vue`, `TrashModal.vue`, `CatalogNumberingPopover.vue`, `SettingsNumberingPage.vue`）：
+  - 后端拆分 `transfer/` 四子模块并新增 9 个 IPC（总计 79 个）：支持人类可读 TXT/Markdown（设定采用可读键值对头 + Markdown 正文支持无损导回；大纲与笔记保留元信息头并兼容外部纯文本兜底、冲突策略 `KeepBoth`/`Overwrite`/`Skip` 及未匹配卷纲/章纲自动收归总纲）与无损 `.zip` 便携书包（解压即见可读目录结构，按勾选附带设定/大纲/笔记与封面，主界面导入自动识别 `.txt/.md` 与 `.zip`）。
+  - Windows 端引入 `tauri-plugin-dialog` 弹系统「另存为」并记住上次目录（`.paperkite/export-prefs.json`）；Android 端新建独立原生插件 `tauri-plugin-paperkite-android-transfer` 调用系统 SAF（`ACTION_CREATE_DOCUMENT`）流式拷贝保存，零敏感权限。
+  - 前端新建统一 `TransferDialog.vue` 取代原 `TransferModal.vue` 与书架内联导入弹窗，全站残留原生 `<select>` 全面替换为自定义 `AppSelect.vue`；各处入口按「大厅管整书、书内四页管本模块与单项/分卷」完全对称接线。
+
+### 变更与移除说明
+- **移除「常用功能」中的【导入导出】入口**（`ui.ts`, `RightAssistPanel.vue`, `MobileBottomSheet.vue`）：导入导出已按模块精确收口至书架与四页三点菜单，常用功能旧缓存自动清洗 `"transfer"` 项。
+- **移除旧 `TransferModal.vue`、桌面左侧窄栏底部旧「导出」按钮及移动端书籍详情页顶栏「编辑书名与简介 / 更换封面 / 恢复默认封面」菜单项**（`DesktopBookWorkspace.vue`, `MobileBookHubView.vue`）：统一由 `TransferDialog.vue` 与四页对称三点菜单承接，书名简介与封面仍可通过顶部信息横卡快捷图标或大厅书架书籍菜单编辑。
+
+---
+
 ## 2026-12-23 — v1.2.1：安卓原生 WindowInsets IME 软键盘避让修复
 
 ### 缺陷修复

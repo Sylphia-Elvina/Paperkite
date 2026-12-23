@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::error::PaperkiteResult;
 use crate::logging::{AppLogger, LogInfo};
@@ -24,7 +24,9 @@ use crate::sync::conflict::ConflictItem;
 use crate::sync::engine::SyncReport;
 use crate::sync::{SyncConnectionTestResult, SyncManager, SyncStatusSnapshot};
 use crate::transfer::{
-    self, ExportFormat, ExportOptions, ExportOutput, ExportScope, ImportChapterPreview, Importer,
+    self, ExportFormat, ExportOptions, ExportOutput, ExportSaveResult, ExportScope,
+    ImportBatchResult, ImportBookBundleOptions, ImportBookBundlePreview, ImportChapterPreview,
+    ImportConflictStrategy, ImportEntityPreview, ImportNotePreview, ImportOutlinePreview, Importer,
     TextImporter,
 };
 
@@ -513,6 +515,202 @@ pub fn export_book(
         &scope,
         format,
         &options.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub async fn export_and_save(
+    app: AppHandle,
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    scope: ExportScope,
+    format: ExportFormat,
+    options: Option<ExportOptions>,
+) -> PaperkiteResult<ExportSaveResult> {
+    let store_owned = store.inner().clone();
+    let opts = options.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let artifact = transfer::build_export_artifact(&store_owned, &book_id, &scope, format, &opts)?;
+
+        #[cfg(not(target_os = "android"))]
+        {
+            use tauri_plugin_dialog::DialogExt;
+
+            let filter_name = match artifact.extension.as_str() {
+                "zip" => "Paperkite 书包 (*.zip)",
+                "md" => "Markdown 文档 (*.md)",
+                _ => "纯文本文档 (*.txt)",
+            };
+
+            let mut dialog_builder = app
+                .dialog()
+                .file()
+                .set_file_name(&artifact.suggested_filename)
+                .add_filter(filter_name, &[artifact.extension.as_str()]);
+
+            if let Some(last_dir) = transfer::load_last_export_dir(&store_owned) {
+                dialog_builder = dialog_builder.set_directory(last_dir);
+            }
+
+            let Some(file_path) = dialog_builder.blocking_save_file() else {
+                transfer::remove_staging_file(&artifact.staging_path);
+                return Ok(ExportSaveResult {
+                    saved: false,
+                    cancelled: true,
+                    saved_path: None,
+                    suggested_filename: artifact.suggested_filename,
+                    item_count: artifact.item_count,
+                    word_count: artifact.word_count,
+                });
+            };
+
+            let dest = file_path.into_path().map_err(|e| {
+                transfer::remove_staging_file(&artifact.staging_path);
+                crate::error::PaperkiteError::InvalidInput(format!("无法解析目标保存路径: {e}"))
+            })?;
+
+            if let Err(err) = transfer::copy_staged_to_destination(&artifact.staging_path, &dest) {
+                transfer::remove_staging_file(&artifact.staging_path);
+                return Err(err);
+            }
+
+            if let Some(parent) = dest.parent() {
+                transfer::save_last_export_dir(&store_owned, parent);
+            }
+
+            Ok(ExportSaveResult {
+                saved: true,
+                cancelled: false,
+                saved_path: Some(dest.to_string_lossy().to_string()),
+                suggested_filename: artifact.suggested_filename,
+                item_count: artifact.item_count,
+                word_count: artifact.word_count,
+            })
+        }
+
+        #[cfg(target_os = "android")]
+        {
+            let _ = app;
+            let source_str = artifact.staging_path.to_string_lossy().to_string();
+            let res = tauri_plugin_paperkite_android_transfer::save_file_from_path(
+                &source_str,
+                &artifact.suggested_filename,
+                &artifact.mime_type,
+            );
+            transfer::remove_staging_file(&artifact.staging_path);
+            let saved_res = res.map_err(|e| {
+                crate::error::PaperkiteError::InvalidInput(format!("导出保存失败: {e}"))
+            })?;
+            Ok(ExportSaveResult {
+                saved: saved_res.saved,
+                cancelled: saved_res.cancelled,
+                saved_path: saved_res.display_name.or(saved_res.uri),
+                suggested_filename: artifact.suggested_filename,
+                item_count: artifact.item_count,
+                word_count: artifact.word_count,
+            })
+        }
+    })
+    .await
+    .map_err(|e| crate::error::PaperkiteError::InvalidInput(format!("导出任务异常: {e}")))?
+}
+
+#[tauri::command]
+pub fn preview_import_book_bundle(
+    zip_base64: String,
+) -> PaperkiteResult<ImportBookBundlePreview> {
+    let bytes = crate::storage::base64_decode(zip_base64.trim())?;
+    transfer::preview_import_book_bundle(&bytes)
+}
+
+#[tauri::command]
+pub fn execute_import_book_bundle(
+    store: State<'_, WorkspaceStore>,
+    zip_base64: String,
+    options: Option<ImportBookBundleOptions>,
+) -> PaperkiteResult<BookMeta> {
+    let bytes = crate::storage::base64_decode(zip_base64.trim())?;
+    transfer::execute_import_book_bundle(&store, &bytes, &options.unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn preview_import_entities(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    raw_text: String,
+    filename: Option<String>,
+) -> PaperkiteResult<Vec<ImportEntityPreview>> {
+    transfer::preview_import_entities(&store, &book_id, &raw_text, filename.as_deref())
+}
+
+#[tauri::command]
+pub fn execute_import_entities(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    raw_text: String,
+    filename: Option<String>,
+    strategy: Option<ImportConflictStrategy>,
+) -> PaperkiteResult<ImportBatchResult> {
+    transfer::execute_import_entities(
+        &store,
+        &book_id,
+        &raw_text,
+        filename.as_deref(),
+        strategy.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub fn preview_import_outlines(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    raw_text: String,
+    filename: Option<String>,
+) -> PaperkiteResult<Vec<ImportOutlinePreview>> {
+    transfer::preview_import_outlines(&store, &book_id, &raw_text, filename.as_deref())
+}
+
+#[tauri::command]
+pub fn execute_import_outlines(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    raw_text: String,
+    filename: Option<String>,
+    strategy: Option<ImportConflictStrategy>,
+) -> PaperkiteResult<ImportBatchResult> {
+    transfer::execute_import_outlines(
+        &store,
+        &book_id,
+        &raw_text,
+        filename.as_deref(),
+        strategy.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub fn preview_import_notes(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    raw_text: String,
+    filename: Option<String>,
+) -> PaperkiteResult<Vec<ImportNotePreview>> {
+    transfer::preview_import_notes(&store, &book_id, &raw_text, filename.as_deref())
+}
+
+#[tauri::command]
+pub fn execute_import_notes(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    raw_text: String,
+    filename: Option<String>,
+    strategy: Option<ImportConflictStrategy>,
+) -> PaperkiteResult<ImportBatchResult> {
+    transfer::execute_import_notes(
+        &store,
+        &book_id,
+        &raw_text,
+        filename.as_deref(),
+        strategy.unwrap_or_default(),
     )
 }
 

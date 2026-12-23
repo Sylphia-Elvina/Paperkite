@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { History, Trash2 } from "@lucide/vue";
+import { History, Trash2, Upload } from "@lucide/vue";
 import NovelEditor from "@/components/NovelEditor.vue";
 import ChipListEditor from "@/components/common/ChipListEditor.vue";
 import { countNovelWords } from "@/editor/createEditor";
 import type { NovelFormatOptions } from "@/editor/novelFormatting";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { SnapshotModalRequest } from "@/types/models";
 import { formatErrorMessage } from "@/utils/error";
@@ -38,6 +39,19 @@ const emit = defineEmits<{
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
+
+watch(
+  () => launcher.noteRestoredVersion,
+  () => {
+    if (activeNoteId.value && launcher.lastRestoredNoteId === activeNoteId.value) {
+      const fresh = ws.bookNotes.find((n) => n.id === activeNoteId.value);
+      if (fresh) {
+        applyRestoredContent(fresh.content);
+      }
+    }
+  },
+);
 
 const editorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
 const title = ref("");
@@ -223,6 +237,21 @@ function openMoreMenu(
       label: "历史快照",
       icon: History,
       action: () => triggerSnapshots(options?.onOpenSnapshots),
+    });
+    items.push({
+      id: "note-export",
+      label: "导出笔记",
+      icon: Upload,
+      action: () => {
+        if (!ws.currentBook || !activeNoteId.value) return;
+        launcher.openTransfer({
+          mode: "export-notes",
+          bookId: ws.currentBook.id,
+          bookTitle: ws.currentBook.title,
+          noteIds: [activeNoteId.value],
+          scopeLabel: `笔记：${title.value.trim() || "无标题笔记"}`,
+        });
+      },
     });
     items.push({ type: "divider" });
     items.push({

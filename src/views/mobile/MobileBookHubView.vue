@@ -3,19 +3,24 @@ import { computed, ref } from "vue";
 import { formatErrorMessage } from "@/utils/error";
 import {
   ArrowLeft,
-  ArrowLeftRight,
+  ArrowUpDown,
   BookOpen,
   ChevronDown,
   ChevronUp,
-  ImagePlus,
+  Download,
+  FolderPlus,
+  Hash,
+  ListChecks,
+  ListOrdered,
   MoreHorizontal,
   NotebookPen,
   Pencil,
   RefreshCw,
-  RotateCcw,
   ScrollText,
   Search,
+  Sparkles,
   Trash2,
+  Upload,
   Users,
   X,
 } from "@lucide/vue";
@@ -29,7 +34,6 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { compressImageFileToDataUrl } from "@/utils/imageCompress";
 
 const emit = defineEmits<{
-  (e: "open-transfer"): void;
   (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
   (e: "trigger-sync"): void;
@@ -39,6 +43,10 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 const sync = useSyncStore();
 
+const catalogRef = ref<InstanceType<typeof CatalogSidebar> | null>(null);
+const entityRef = ref<InstanceType<typeof EntityListSidebar> | null>(null);
+const outlineRef = ref<InstanceType<typeof OutlineListSidebar> | null>(null);
+const noteRef = ref<InstanceType<typeof NoteListSidebar> | null>(null);
 const coverInputRef = ref<HTMLInputElement | null>(null);
 const showMoreMenu = ref(false);
 const summaryExpanded = ref(false);
@@ -63,11 +71,6 @@ const activeTabLabel = computed(
 const bookCoverUrl = computed(() =>
   ws.currentBook ? ws.bookCoverUrls[ws.currentBook.id] ?? null : null,
 );
-
-const bookHasCoverPath = computed(() => {
-  if (!ws.currentBook || !ws.workspace) return false;
-  return Boolean(ws.workspace.books.find((b) => b.id === ws.currentBook?.id)?.coverPath);
-});
 
 const summaryText = computed(() => (ws.currentBook?.summary ?? "").trim());
 const canToggleSummary = computed(() => summaryText.value.length > 42 || summaryText.value.includes("\n"));
@@ -115,20 +118,14 @@ async function handleCoverChange(event: Event) {
   }
 }
 
-async function handleClearCover() {
-  showMoreMenu.value = false;
-  if (!ws.currentBook) return;
-  await ws.setBookCover(ws.currentBook.id, null, true);
-}
-
-function handleOpenTransfer() {
-  showMoreMenu.value = false;
-  emit("open-transfer");
-}
-
 function handleOpenTrash() {
   showMoreMenu.value = false;
   emit("open-trash");
+}
+
+function runMenuAction(fn: () => void) {
+  showMoreMenu.value = false;
+  fn();
 }
 
 function handleCloseInternalOverlay(): boolean {
@@ -138,6 +135,18 @@ function handleCloseInternalOverlay(): boolean {
   }
   if (showMoreMenu.value) {
     showMoreMenu.value = false;
+    return true;
+  }
+  if (ui.mobileBookTab === "book" && catalogRef.value?.exitActiveMode()) {
+    return true;
+  }
+  if (ui.mobileBookTab === "entities" && entityRef.value?.exitActiveMode()) {
+    return true;
+  }
+  if (ui.mobileBookTab === "outlines" && outlineRef.value?.exitActiveMode()) {
+    return true;
+  }
+  if (ui.mobileBookTab === "notes" && noteRef.value?.exitActiveMode()) {
     return true;
   }
   return false;
@@ -191,23 +200,105 @@ defineExpose({
 
           <Transition name="pk-pop-up">
             <div v-if="showMoreMenu" class="more-menu">
-              <button class="menu-row" @click="openEditBookDialog">
-                <Pencil :size="14" />
-                <span>编辑书名与简介</span>
-              </button>
-              <button class="menu-row" @click="triggerCoverPick">
-                <ImagePlus :size="14" />
-                <span>更换封面</span>
-              </button>
-              <button v-if="bookHasCoverPath" class="menu-row" @click="handleClearCover">
-                <RotateCcw :size="14" />
-                <span>恢复默认封面</span>
-              </button>
+              <template v-if="ui.mobileBookTab === 'book'">
+                <button class="menu-row" @click="runMenuAction(() => catalogRef?.openCreateVolumeModal())">
+                  <FolderPlus :size="14" />
+                  <span>新建分卷</span>
+                </button>
+                <div class="menu-divider" />
+                <button class="menu-row" @click="runMenuAction(() => catalogRef?.openImportChapters())">
+                  <Download :size="14" />
+                  <span>导入章节</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => catalogRef?.openExportAllChapters())">
+                  <Upload :size="14" />
+                  <span>导出章节</span>
+                </button>
+                <div class="menu-divider" />
+                <button class="menu-row" @click="runMenuAction(() => catalogRef?.enterSelectionMode())">
+                  <ListChecks :size="14" />
+                  <span>批量选择</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => catalogRef?.enterSortMode())">
+                  <ArrowUpDown :size="14" />
+                  <span>调整顺序</span>
+                </button>
+                <div class="menu-divider" />
+                <button class="menu-row" @click="runMenuAction(() => catalogRef?.handleSortByOrdinal())">
+                  <ListOrdered :size="14" />
+                  <span>按序号归位</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => catalogRef?.handleOpenRenumberPreview())">
+                  <Sparkles :size="14" />
+                  <span>一键重编号</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => catalogRef?.toggleNumberingPopover())">
+                  <Hash :size="14" />
+                  <span>自动编号设置</span>
+                </button>
+              </template>
+
+              <template v-else-if="ui.mobileBookTab === 'entities'">
+                <button class="menu-row" @click="runMenuAction(() => entityRef?.openImportEntities())">
+                  <Download :size="14" />
+                  <span>导入设定</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => entityRef?.openExportAllEntities())">
+                  <Upload :size="14" />
+                  <span>导出设定</span>
+                </button>
+                <div class="menu-divider" />
+                <button class="menu-row" @click="runMenuAction(() => entityRef?.enterSelectionMode())">
+                  <ListChecks :size="14" />
+                  <span>批量选择</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => entityRef?.enterSortMode())">
+                  <ArrowUpDown :size="14" />
+                  <span>调整顺序</span>
+                </button>
+              </template>
+
+              <template v-else-if="ui.mobileBookTab === 'outlines'">
+                <button class="menu-row" @click="runMenuAction(() => outlineRef?.openImportOutlines())">
+                  <Download :size="14" />
+                  <span>导入大纲</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => outlineRef?.openExportAllOutlines())">
+                  <Upload :size="14" />
+                  <span>导出大纲</span>
+                </button>
+                <div class="menu-divider" />
+                <button class="menu-row" @click="runMenuAction(() => outlineRef?.enterSelectionMode())">
+                  <ListChecks :size="14" />
+                  <span>批量选择</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => outlineRef?.enterSortMode())">
+                  <ArrowUpDown :size="14" />
+                  <span>调整顺序</span>
+                </button>
+              </template>
+
+              <template v-else>
+                <button class="menu-row" @click="runMenuAction(() => noteRef?.openImportNotes())">
+                  <Download :size="14" />
+                  <span>导入笔记</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => noteRef?.openExportAllNotes())">
+                  <Upload :size="14" />
+                  <span>导出笔记</span>
+                </button>
+                <div class="menu-divider" />
+                <button class="menu-row" @click="runMenuAction(() => noteRef?.enterSelectionMode())">
+                  <ListChecks :size="14" />
+                  <span>批量选择</span>
+                </button>
+                <button class="menu-row" @click="runMenuAction(() => noteRef?.enterSortMode())">
+                  <ArrowUpDown :size="14" />
+                  <span>调整顺序</span>
+                </button>
+              </template>
+
               <div class="menu-divider" />
-              <button class="menu-row" @click="handleOpenTransfer">
-                <ArrowLeftRight :size="14" />
-                <span>导入与导出</span>
-              </button>
               <button class="menu-row" @click="handleOpenTrash">
                 <Trash2 :size="14" />
                 <span>回收站</span>
@@ -277,6 +368,7 @@ defineExpose({
 
           <section class="chapter-list-section">
             <CatalogSidebar
+              ref="catalogRef"
               :embedded="true"
               @open-conflict="(chId) => emit('open-conflict', chId)"
             />
@@ -285,17 +377,17 @@ defineExpose({
 
         <!-- Tab 2: Entities -->
         <div v-else-if="ui.mobileBookTab === 'entities'" key="entities" class="hub-tab-pane">
-          <EntityListSidebar />
+          <EntityListSidebar ref="entityRef" />
         </div>
 
         <!-- Tab 3: Outlines -->
         <div v-else-if="ui.mobileBookTab === 'outlines'" key="outlines" class="hub-tab-pane">
-          <OutlineListSidebar />
+          <OutlineListSidebar ref="outlineRef" />
         </div>
 
         <!-- Tab 4: Notes -->
         <div v-else key="notes" class="hub-tab-pane">
-          <NoteListSidebar />
+          <NoteListSidebar ref="noteRef" />
         </div>
       </Transition>
     </main>
@@ -465,7 +557,9 @@ defineExpose({
   top: 42px;
   right: 2px;
   z-index: 60;
-  width: 164px;
+  min-width: 164px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
   padding: 6px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
@@ -485,7 +579,12 @@ defineExpose({
   font-size: 13px;
   color: var(--text-primary);
   text-align: left;
+  white-space: nowrap;
   transition: background 140ms ease;
+}
+
+.menu-row > :first-child {
+  flex-shrink: 0;
 }
 
 .menu-row:active {

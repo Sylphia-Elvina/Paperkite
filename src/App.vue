@@ -11,7 +11,7 @@ import EntityPopover from "@/components/EntityPopover.vue";
 import GlobalSearchModal from "@/components/GlobalSearchModal.vue";
 import SnapshotModal from "@/components/SnapshotModal.vue";
 import SyncSettingsModal from "@/components/SyncSettingsModal.vue";
-import TransferModal from "@/components/TransferModal.vue";
+import TransferDialog from "@/components/transfer/TransferDialog.vue";
 import TrashModal from "@/components/TrashModal.vue";
 import DesktopStatusBar from "@/components/shell/DesktopStatusBar.vue";
 import DesktopTopBar from "@/components/shell/DesktopTopBar.vue";
@@ -20,11 +20,11 @@ import { useAppBackNavigation } from "@/composables/useAppBackNavigation";
 import type { EntityHoverPayload } from "@/editor/entityHighlight";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type {
-  BookMeta,
   EntityCard,
   SnapshotModalRequest,
   WorkspaceSearchMatch,
@@ -38,6 +38,7 @@ const ws = useWorkspaceStore();
 const sync = useSyncStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
 
 const appInfo = ref<AppInfo | null>(null);
 const bookWorkspaceRef = ref<InstanceType<typeof BookWorkspaceView> | null>(null);
@@ -51,12 +52,8 @@ const surfaceTransitionName = computed(() => {
 
 // Modals
 const showGlobalSearch = ref(false);
-const snapshotModalRequest = ref<SnapshotModalRequest | null>(null);
 const snapshotModalRef = ref<InstanceType<typeof SnapshotModal> | null>(null);
 const showTrashModal = ref(false);
-const showTransferModal = ref(false);
-const transferTargetBook = ref<BookMeta | null>(null);
-const transferExportOnly = ref(false);
 const showSyncModal = ref(false);
 const showConflictModal = ref(false);
 const focusedConflictChapterId = ref<string | null>(null);
@@ -109,24 +106,6 @@ function openEntityFromPopover(entityId: string) {
 function openConflictMerger(chapterId: string | null = null) {
   focusedConflictChapterId.value = chapterId;
   showConflictModal.value = true;
-}
-
-function openWorkspaceTransferModal() {
-  transferTargetBook.value = null;
-  transferExportOnly.value = false;
-  showTransferModal.value = true;
-}
-
-function openBookExportModal(book: BookMeta) {
-  transferTargetBook.value = book;
-  transferExportOnly.value = true;
-  showTransferModal.value = true;
-}
-
-function closeTransferModal() {
-  showTransferModal.value = false;
-  transferTargetBook.value = null;
-  transferExportOnly.value = false;
 }
 
 async function handleStatusSyncClick() {
@@ -210,7 +189,7 @@ async function handleGlobalSearchNavigate(match: WorkspaceSearchMatch) {
 
 async function openSnapshotModal(request?: SnapshotModalRequest) {
   if (request) {
-    snapshotModalRequest.value = request;
+    await launcher.openSnapshotModal(request);
     return;
   }
   if (!ws.currentBook || !ws.currentChapterId || !ws.currentChapter) {
@@ -218,7 +197,7 @@ async function openSnapshotModal(request?: SnapshotModalRequest) {
     return;
   }
   await ws.flushPendingSaves();
-  snapshotModalRequest.value = {
+  await launcher.openSnapshotModal({
     targetKind: "chapter",
     bookId: ws.currentBook.id,
     targetId: ws.currentChapterId,
@@ -229,11 +208,11 @@ async function openSnapshotModal(request?: SnapshotModalRequest) {
       await ws.refreshCurrentBookTree();
       ws.notifyMutation();
     },
-  };
+  });
 }
 
 function closeSnapshotModal() {
-  snapshotModalRequest.value = null;
+  launcher.closeSnapshotModal();
 }
 
 const hasActiveBackLayer = computed(
@@ -243,9 +222,9 @@ const hasActiveBackLayer = computed(
     showConflictModal.value ||
     showSyncModal.value ||
     showGlobalSearch.value ||
-    Boolean(snapshotModalRequest.value) ||
+    Boolean(launcher.snapshotRequest) ||
     showTrashModal.value ||
-    showTransferModal.value ||
+    Boolean(launcher.transferRequest) ||
     Boolean(ui.mobileEntityPreview) ||
     ui.mobileBottomSheetOpen ||
     Boolean(ui.mobileLeftDetail) ||
@@ -275,7 +254,7 @@ function handleAppBackNavigation(): boolean {
     showGlobalSearch.value = false;
     return true;
   }
-  if (snapshotModalRequest.value) {
+  if (launcher.snapshotRequest) {
     if (snapshotModalRef.value?.handleBackPress()) {
       return true;
     }
@@ -286,8 +265,8 @@ function handleAppBackNavigation(): boolean {
     showTrashModal.value = false;
     return true;
   }
-  if (showTransferModal.value) {
-    closeTransferModal();
+  if (launcher.transferRequest) {
+    launcher.closeTransfer();
     return true;
   }
 
@@ -358,9 +337,9 @@ async function handleGlobalKeydown(event: KeyboardEvent) {
     else if (showConflictModal.value) showConflictModal.value = false;
     else if (showSyncModal.value) showSyncModal.value = false;
     else if (showGlobalSearch.value) showGlobalSearch.value = false;
-    else if (snapshotModalRequest.value) closeSnapshotModal();
+    else if (launcher.snapshotRequest) closeSnapshotModal();
     else if (showTrashModal.value) showTrashModal.value = false;
-    else if (showTransferModal.value) closeTransferModal();
+    else if (launcher.transferRequest) launcher.closeTransfer();
     else if (ui.focusMode) ui.toggleFocusMode();
   }
 }
@@ -464,7 +443,6 @@ onBeforeUnmount(() => {
           @open-conflicts="openConflictMerger(null)"
           @open-trash="showTrashModal = true"
           @open-global-search="showGlobalSearch = true"
-          @open-book-export="openBookExportModal"
           @trigger-sync="handleStatusSyncClick"
         />
         <BookWorkspaceView
@@ -472,7 +450,6 @@ onBeforeUnmount(() => {
           ref="bookWorkspaceRef"
           key="book"
           @open-snapshots="(req) => void openSnapshotModal(req)"
-          @open-transfer="openWorkspaceTransferModal"
           @open-trash="showTrashModal = true"
           @open-conflict="openConflictMerger"
           @trigger-sync="handleStatusSyncClick"
@@ -516,9 +493,9 @@ onBeforeUnmount(() => {
     </Transition>
     <Transition name="pk-modal">
       <SnapshotModal
-        v-if="snapshotModalRequest"
+        v-if="launcher.snapshotRequest"
         ref="snapshotModalRef"
-        :request="snapshotModalRequest"
+        :request="launcher.snapshotRequest"
         @close="closeSnapshotModal"
       />
     </Transition>
@@ -526,11 +503,10 @@ onBeforeUnmount(() => {
       <TrashModal v-if="showTrashModal" @close="showTrashModal = false" />
     </Transition>
     <Transition name="pk-modal">
-      <TransferModal
-        v-if="showTransferModal"
-        :target-book="transferTargetBook"
-        :export-only="transferExportOnly"
-        @close="closeTransferModal"
+      <TransferDialog
+        v-if="launcher.transferRequest"
+        :request="launcher.transferRequest"
+        @close="launcher.closeTransfer()"
       />
     </Transition>
     <Transition name="pk-modal">

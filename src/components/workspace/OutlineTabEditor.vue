@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { Eraser, History, Pencil, Trash2 } from "@lucide/vue";
+import { Eraser, History, Pencil, Trash2, Upload } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import { formatErrorMessage } from "@/utils/error";
 import NovelEditor from "@/components/NovelEditor.vue";
@@ -9,7 +9,9 @@ import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHig
 import type { NovelFormatOptions } from "@/editor/novelFormatting";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
+import { outlineScopeKeyToSnapshotTargetId } from "@/stores/workspace/useWorkspaceTabs";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { OutlineScope, SnapshotModalRequest } from "@/types/models";
 
@@ -41,6 +43,19 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
+
+watch(
+  () => launcher.outlineRestoredVersion,
+  async () => {
+    const bookId = loadedBookId ?? ws.currentBook?.id;
+    if (!bookId) return;
+    if (launcher.lastRestoredOutlineKey === outlineScopeKeyToSnapshotTargetId(props.scopeKey)) {
+      const doc = await api.readOutline(bookId, props.scope);
+      applyRestoredContent(doc.content);
+    }
+  },
+);
 
 const AUTO_SAVE_DELAY_MS = 2000;
 
@@ -202,7 +217,7 @@ async function buildSnapshotRequest(): Promise<SnapshotModalRequest | null> {
   return {
     targetKind: "outline",
     bookId,
-    targetId: props.scopeKey,
+    targetId: outlineScopeKeyToSnapshotTargetId(props.scopeKey),
     title: resolvedTitle.value,
     currentContent: content.value,
     onRestored: (restored) => applyRestoredContent(restored),
@@ -297,6 +312,22 @@ function openMoreMenu(
     label: "历史快照",
     icon: History,
     action: () => triggerSnapshots(options?.onOpenSnapshots),
+  });
+  items.push({
+    id: "outline-export",
+    label: "导出大纲",
+    icon: Upload,
+    action: () => {
+      const bookId = loadedBookId ?? ws.currentBook?.id;
+      if (!bookId || !ws.currentBook) return;
+      launcher.openTransfer({
+        mode: "export-outlines",
+        bookId,
+        bookTitle: ws.currentBook.title,
+        scopes: [props.scope],
+        scopeLabel: resolvedTitle.value,
+      });
+    },
   });
   items.push({ type: "divider" });
   if ("book" in props.scope) {

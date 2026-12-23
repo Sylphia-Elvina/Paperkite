@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { X } from "@lucide/vue";
+import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 import {
   CHAPTER_STYLE_OPTIONS,
   COUNT_MODE_OPTIONS,
@@ -36,6 +37,29 @@ watch(
   { deep: true },
 );
 
+const volumeStyleOptions = computed<AppSelectOption[]>(() =>
+  VOLUME_STYLE_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    hint: opt.sample,
+  })),
+);
+
+const chapterStyleOptions = computed<AppSelectOption[]>(() =>
+  CHAPTER_STYLE_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    hint: opt.sample,
+  })),
+);
+
+const countModeOptions = computed<AppSelectOption[]>(() =>
+  COUNT_MODE_OPTIONS.map((mode) => ({
+    value: mode.value,
+    label: mode.label,
+  })),
+);
+
 function handleSave() {
   emit("save", {
     enabled: draft.value.enabled,
@@ -62,32 +86,20 @@ function handleSave() {
     </div>
 
     <div v-else class="np-fields">
-      <label class="np-field">
+      <div class="np-field">
         <span>分卷格式</span>
-        <select v-model="draft.config.volumeStyle">
-          <option v-for="opt in VOLUME_STYLE_OPTIONS" :key="opt.value" :value="opt.value">
-            {{ opt.label }}（{{ opt.sample }}）
-          </option>
-        </select>
-      </label>
+        <AppSelect v-model="draft.config.volumeStyle" :options="volumeStyleOptions" />
+      </div>
 
-      <label class="np-field">
+      <div class="np-field">
         <span>章节格式</span>
-        <select v-model="draft.config.chapterStyle">
-          <option v-for="opt in CHAPTER_STYLE_OPTIONS" :key="opt.value" :value="opt.value">
-            {{ opt.label }}（{{ opt.sample }}）
-          </option>
-        </select>
-      </label>
+        <AppSelect v-model="draft.config.chapterStyle" :options="chapterStyleOptions" />
+      </div>
 
-      <label class="np-field">
+      <div class="np-field">
         <span>章节计数</span>
-        <select v-model="draft.config.chapterCountMode">
-          <option v-for="mode in COUNT_MODE_OPTIONS" :key="mode.value" :value="mode.value">
-            {{ mode.label }}
-          </option>
-        </select>
-      </label>
+        <AppSelect v-model="draft.config.chapterCountMode" :options="countModeOptions" />
+      </div>
     </div>
 
     <div class="np-foot">

@@ -366,6 +366,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     bookNotes.value = await api.listNotes("book", currentBook.value.id);
   }
 
+  async function refreshEntities() {
+    if (!currentBook.value) return;
+    entities.value = await api.listEntities(currentBook.value.id);
+  }
+
   async function openMobileChapter(
     chapterId: string,
     returnToDetail: import("@/stores/ui").MobileLeftDetail | null = null,
@@ -482,6 +487,30 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     currentBook.value = await api.deleteBookOutline(currentBook.value.id, outlineId);
     await tabs.closeTab(`outline:book:${outlineId}`);
     showToast("已删除总纲");
+    notifyMutation();
+  }
+
+  async function batchDeleteBookOutlines(outlineIds: string[]) {
+    if (!currentBook.value || outlineIds.length === 0) return;
+    const bookId = currentBook.value.id;
+    for (const id of outlineIds) {
+      currentBook.value = await api.deleteBookOutline(bookId, id);
+      await tabs.closeTab(`outline:book:${id}`);
+    }
+    showToast(`已删除 ${outlineIds.length} 份总纲`);
+    notifyMutation();
+  }
+
+  async function batchClearOutlines(scopes: import("@/types/models").OutlineScope[]) {
+    if (!currentBook.value || scopes.length === 0) return;
+    const bookId = currentBook.value.id;
+    for (const scope of scopes) {
+      await api.saveOutline(bookId, scope, "");
+      if ("chapter" in scope && draft.currentChapterId.value === scope.chapter.chapterId) {
+        draft.chapterOutline.value = "";
+      }
+    }
+    showToast(`已清空 ${scopes.length} 篇大纲内容`);
     notifyMutation();
   }
 
@@ -715,6 +744,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     exitMobileChapterToHub,
     popMobileWorkspacePage,
     refreshBookNotes,
+    refreshEntities,
     closeBookTab,
     closeOtherBookTabs,
     closeAllBookTabs,
@@ -730,6 +760,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     createBookOutline,
     renameBookOutline,
     deleteBookOutline,
+    batchDeleteBookOutlines,
+    batchClearOutlines,
     reorderBookOutlines,
     saveTagOrder,
     deleteTagAcrossItems,
@@ -754,12 +786,18 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     moveChapterToVolume: catalog.moveChapterToVolume,
     moveVolumeOrder: catalog.moveVolumeOrder,
     deleteChapter: catalog.deleteChapter,
+    batchMoveChaptersToVolume: catalog.batchMoveChaptersToVolume,
+    batchDeleteChapters: catalog.batchDeleteChapters,
     saveEntity: contentActions.saveEntity,
     reorderEntities: contentActions.reorderEntities,
     deleteEntity: contentActions.deleteEntity,
+    batchDeleteEntities: contentActions.batchDeleteEntities,
+    batchUpdateEntityTags: contentActions.batchUpdateEntityTags,
     saveNote: contentActions.saveNote,
     reorderNotes: contentActions.reorderNotes,
     deleteNote: contentActions.deleteNote,
+    batchDeleteNotes: contentActions.batchDeleteNotes,
+    batchUpdateNoteTags: contentActions.batchUpdateNoteTags,
     createManualSnapshot: contentActions.createManualSnapshot,
     restoreSnapshot: contentActions.restoreSnapshot,
     refreshTrash: contentActions.refreshTrash,

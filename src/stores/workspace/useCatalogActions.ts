@@ -352,6 +352,70 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     deps.notifyMutation();
   }
 
+  async function batchMoveChaptersToVolume(chapterIds: string[], targetVolumeId: string | null) {
+    if (!deps.currentBook.value || chapterIds.length === 0) return;
+    const idSet = new Set(chapterIds);
+    const moving: ChapterMeta[] = [];
+    for (const c of rootChapters.value) {
+      if (idSet.has(c.id)) moving.push(c);
+    }
+    for (const v of orderedVolumes.value) {
+      for (const c of chaptersInVolume(v.id)) {
+        if (idSet.has(c.id)) moving.push(c);
+      }
+    }
+    if (moving.length === 0) return;
+
+    const affectedSourceVols = new Set<string | null>();
+    for (const ch of moving) {
+      affectedSourceVols.add(ch.volumeId);
+    }
+
+    const targetBase = (
+      targetVolumeId === null ? rootChapters.value : chaptersInVolume(targetVolumeId)
+    ).filter((c) => !idSet.has(c.id));
+    const nextTargetList = [...targetBase, ...moving];
+
+    const updates: Array<{ id: string; volumeId: string | null; order: number }> = [];
+    nextTargetList.forEach((c, order) => {
+      updates.push({ id: c.id, volumeId: targetVolumeId, order });
+    });
+
+    for (const srcVolId of affectedSourceVols) {
+      if (srcVolId === targetVolumeId) continue;
+      const remaining = (
+        srcVolId === null ? rootChapters.value : chaptersInVolume(srcVolId)
+      ).filter((c) => !idSet.has(c.id));
+      remaining.forEach((c, order) => {
+        updates.push({ id: c.id, volumeId: srcVolId, order });
+      });
+    }
+
+    const targetName =
+      targetVolumeId === null
+        ? "无卷直属"
+        : orderedVolumes.value.find((v) => v.id === targetVolumeId)?.title ?? "目标分卷";
+    await applyCatalogReorder(
+      orderedVolumes.value.map((v, order) => ({ id: v.id, order })),
+      updates,
+      { toastText: `已将 ${moving.length} 个章节移至「${targetName}」`, allowUndo: true },
+    );
+  }
+
+  async function batchDeleteChapters(chapterIds: string[]) {
+    if (!deps.currentBook.value || chapterIds.length === 0) return;
+    const bookId = deps.currentBook.value.id;
+    await deps.flushPendingSaves();
+    for (const cid of chapterIds) {
+      await api.deleteChapter(bookId, cid);
+      await deps.closeTab(`chapter:${cid}`);
+    }
+    await deps.refreshCurrentBookTree();
+    deps.trashItems.value = await api.listTrash();
+    deps.showToast(`已将 ${chapterIds.length} 个章节移入回收站`);
+    deps.notifyMutation();
+  }
+
   return {
     rootChapters,
     orderedVolumes,
@@ -375,5 +439,7 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     moveChapterToVolume,
     moveVolumeOrder,
     deleteChapter,
+    batchMoveChaptersToVolume,
+    batchDeleteChapters,
   };
 }

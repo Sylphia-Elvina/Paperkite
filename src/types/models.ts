@@ -3,7 +3,8 @@ export type ChapterFormat = "plain" | "markdown";
 export type NoteScope = "book" | "global";
 export type TrashItemKind = "book" | "chapter" | "entity" | "note";
 export type SearchScope = "all" | "chapters" | "outlines" | "entities" | "notes";
-export type ExportFormat = "txt" | "markdown";
+export type ExportFormat = "txt" | "markdown" | "paperkiteZip";
+export type ImportConflictStrategy = "keepBoth" | "overwrite" | "skip";
 
 export interface BookSummary {
   id: string;
@@ -285,21 +286,91 @@ export interface ImportChapterPreview {
   excerpt: string;
 }
 
+export interface ImportBookBundlePreview {
+  title: string;
+  author: string;
+  summary: string;
+  volumeCount: number;
+  chapterCount: number;
+  totalWords: number;
+  entityCount: number;
+  outlineCount: number;
+  noteCount: number;
+  hasCover: boolean;
+}
+
+export interface ImportBookBundleOptions {
+  titleOverride?: string | null;
+  includeEntities?: boolean;
+  includeOutlines?: boolean;
+  includeNotes?: boolean;
+  includeCover?: boolean;
+}
+
+export interface ImportEntityPreview {
+  name: string;
+  aliases: string[];
+  tags: string[];
+  fieldCount: number;
+  wordCount: number;
+  hasConflict: boolean;
+}
+
+export interface ImportOutlinePreview {
+  kind: "book" | "volume" | "chapter" | string;
+  title: string;
+  targetLabel: string;
+  wordCount: number;
+  hasConflict: boolean;
+  fallbackToBook: boolean;
+  note: string | null;
+}
+
+export interface ImportNotePreview {
+  title: string;
+  tags: string[];
+  wordCount: number;
+  hasConflict: boolean;
+}
+
+export interface ImportBatchResult {
+  importedCount: number;
+  overwrittenCount: number;
+  skippedCount: number;
+}
+
 export type ExportScope =
   | { chapter: { chapterId: string } }
   | { volume: { volumeId: string } }
-  | "book";
+  | { chapters: { chapterIds: string[] } }
+  | "bookChapters"
+  | "book"
+  | { entities: { entityIds: string[] | null } }
+  | { outlines: { scopes: OutlineScope[] | null } }
+  | { notes: { noteIds: string[] | null } };
 
 export interface ExportOptions {
-  indentParagraphs: boolean;
-  blankLineBetweenParagraphs: boolean;
-  includeTitles: boolean;
+  indentParagraphs?: boolean;
+  blankLineBetweenParagraphs?: boolean;
+  includeTitles?: boolean;
+  includeEntities?: boolean;
+  includeOutlines?: boolean;
+  includeNotes?: boolean;
 }
 
 export interface ExportOutput {
   suggestedFilename: string;
   content: string;
   chapterCount: number;
+  wordCount: number;
+}
+
+export interface ExportSaveResult {
+  saved: boolean;
+  cancelled: boolean;
+  savedPath: string | null;
+  suggestedFilename: string;
+  itemCount: number;
   wordCount: number;
 }
 

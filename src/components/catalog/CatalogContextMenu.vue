@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import {
-  ArrowDown,
-  ArrowUp,
   FilePlus,
   FolderInput,
+  History,
   Pencil,
   Trash2,
+  Upload,
 } from "@lucide/vue";
 import type { ChapterMeta, VolumeMeta } from "@/types/models";
 
@@ -21,15 +21,15 @@ defineProps<{
   volume: VolumeMeta | null;
   chapter: ChapterMeta | null;
   orderedVolumes: VolumeMeta[];
-  isMobile: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "createInVolume", volumeId: string): void;
   (e: "rename", kind: "volume" | "chapter", id: string, title: string): void;
-  (e: "moveVolume", volume: VolumeMeta, delta: -1 | 1): void;
-  (e: "moveChapter", chapter: ChapterMeta, delta: -1 | 1): void;
   (e: "openMoveToVolume", chapter: ChapterMeta): void;
+  (e: "openSnapshots", chapter: ChapterMeta): void;
+  (e: "exportVolume", volume: VolumeMeta): void;
+  (e: "exportChapter", chapter: ChapterMeta): void;
   (e: "deleteVolume", volume: VolumeMeta): void;
   (e: "deleteChapter", chapter: ChapterMeta): void;
 }>();
@@ -47,17 +47,10 @@ const emit = defineEmits<{
           <Pencil :size="13" />
           <span>重命名分卷</span>
         </button>
-        <template v-if="isMobile && orderedVolumes.length > 1">
-          <div class="ctx-divider" />
-          <button class="ctx-item" @click="emit('moveVolume', volume, -1)">
-            <ArrowUp :size="13" />
-            <span>上移分卷</span>
-          </button>
-          <button class="ctx-item" @click="emit('moveVolume', volume, 1)">
-            <ArrowDown :size="13" />
-            <span>下移分卷</span>
-          </button>
-        </template>
+        <button class="ctx-item" @click="emit('exportVolume', volume)">
+          <Upload :size="13" />
+          <span>导出分卷</span>
+        </button>
         <div class="ctx-divider" />
         <button class="ctx-item danger" @click="emit('deleteVolume', volume)">
           <Trash2 :size="13" />
@@ -78,17 +71,14 @@ const emit = defineEmits<{
           <FolderInput :size="13" />
           <span>移至分卷</span>
         </button>
-        <template v-if="isMobile">
-          <div class="ctx-divider" />
-          <button class="ctx-item" @click="emit('moveChapter', chapter, -1)">
-            <ArrowUp :size="13" />
-            <span>上移一章</span>
-          </button>
-          <button class="ctx-item" @click="emit('moveChapter', chapter, 1)">
-            <ArrowDown :size="13" />
-            <span>下移一章</span>
-          </button>
-        </template>
+        <button class="ctx-item" @click="emit('openSnapshots', chapter)">
+          <History :size="13" />
+          <span>历史快照</span>
+        </button>
+        <button class="ctx-item" @click="emit('exportChapter', chapter)">
+          <Upload :size="13" />
+          <span>导出章节</span>
+        </button>
         <div class="ctx-divider" />
         <button class="ctx-item danger" @click="emit('deleteChapter', chapter)">
           <Trash2 :size="13" />
@@ -103,7 +93,7 @@ const emit = defineEmits<{
 .ctx-menu {
   position: fixed;
   z-index: 200;
-  width: 152px;
+  width: 158px;
   padding: 5px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);

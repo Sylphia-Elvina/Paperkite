@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { computed } from "vue";
+import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 import { useUiStore } from "@/stores/ui";
 import {
   CHAPTER_STYLE_OPTIONS,
@@ -8,6 +10,22 @@ import {
 } from "@/utils/numbering";
 
 const ui = useUiStore();
+
+const volumeStyleOptions = computed<AppSelectOption[]>(() =>
+  VOLUME_STYLE_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    hint: opt.sample,
+  })),
+);
+
+const chapterStyleOptions = computed<AppSelectOption[]>(() =>
+  CHAPTER_STYLE_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    hint: opt.sample,
+  })),
+);
 </script>
 
 <template>
@@ -20,23 +38,15 @@ const ui = useUiStore();
     </div>
 
     <div class="numbering-grid">
-      <label class="field">
+      <div class="field">
         <span>分卷编号格式（预览：{{ formatNumberingPreview("volume", ui.numbering.volumeStyle) }}）</span>
-        <select v-model="ui.numbering.volumeStyle" class="select-input">
-          <option v-for="opt in VOLUME_STYLE_OPTIONS" :key="opt.value" :value="opt.value">
-            {{ opt.label }}（{{ opt.sample }}）
-          </option>
-        </select>
-      </label>
+        <AppSelect v-model="ui.numbering.volumeStyle" :options="volumeStyleOptions" />
+      </div>
 
-      <label class="field">
+      <div class="field">
         <span>章节编号格式（预览：{{ formatNumberingPreview("chapter", ui.numbering.chapterStyle) }}）</span>
-        <select v-model="ui.numbering.chapterStyle" class="select-input">
-          <option v-for="opt in CHAPTER_STYLE_OPTIONS" :key="opt.value" :value="opt.value">
-            {{ opt.label }}（{{ opt.sample }}）
-          </option>
-        </select>
-      </label>
+        <AppSelect v-model="ui.numbering.chapterStyle" :options="chapterStyleOptions" />
+      </div>
     </div>
 
     <div class="count-mode-row">

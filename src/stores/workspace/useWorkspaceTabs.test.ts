@@ -1,6 +1,11 @@
 import { computed, ref } from "vue";
 import { describe, expect, it, vi } from "vitest";
-import { outlineScopeToKey, useWorkspaceTabs } from "./useWorkspaceTabs";
+import {
+  outlineScopeKeyToSnapshotTargetId,
+  outlineScopeToKey,
+  outlineScopeToSnapshotTargetId,
+  useWorkspaceTabs,
+} from "./useWorkspaceTabs";
 import type { BookMeta, EntityCard, NoteItem } from "@/types/models";
 
 function makeBook(): BookMeta {
@@ -50,6 +55,16 @@ describe("useWorkspaceTabs", () => {
     expect(outlineScopeToKey({ book: { outlineId: "bo_1" } })).toBe("book:bo_1");
     expect(outlineScopeToKey({ volume: { volumeId: "v1" } })).toBe("vol:v1");
     expect(outlineScopeToKey({ chapter: { chapterId: "c1" } })).toBe("chap:c1");
+  });
+
+  it("maps outline scopes and keys to backend underscore snapshot target IDs", () => {
+    expect(outlineScopeToSnapshotTargetId({ book: { outlineId: "bo_1" } })).toBe("book_bo_1");
+    expect(outlineScopeToSnapshotTargetId({ volume: { volumeId: "vol_01" } })).toBe("vol_vol_01");
+    expect(outlineScopeToSnapshotTargetId({ chapter: { chapterId: "ch_01" } })).toBe("chap_ch_01");
+    expect(outlineScopeKeyToSnapshotTargetId("book:bo_1")).toBe("book_bo_1");
+    expect(outlineScopeKeyToSnapshotTargetId("vol:vol_01")).toBe("vol_vol_01");
+    expect(outlineScopeKeyToSnapshotTargetId("chap:ch_01")).toBe("chap_ch_01");
+    expect(outlineScopeKeyToSnapshotTargetId("vol_vol_01")).toBe("vol_vol_01");
   });
 
   it("opens, replaces, updates, prunes, and closes tabs cleanly", async () => {

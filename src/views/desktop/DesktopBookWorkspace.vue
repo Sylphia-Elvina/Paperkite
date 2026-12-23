@@ -13,7 +13,6 @@ import {
   ScrollText,
   Search,
   Trash2,
-  Upload,
   Users,
   X,
 } from "@lucide/vue";
@@ -37,7 +36,6 @@ import { copyTextToClipboard } from "@/utils/clipboard";
 
 const emit = defineEmits<{
   (e: "open-snapshots", request?: SnapshotModalRequest): void;
-  (e: "open-transfer"): void;
   (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
   (e: "entity-hover", payload: EntityHoverPayload | null): void;
@@ -348,10 +346,6 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="rail-bottom">
-        <button class="rail-btn" title="导入导出" @click="emit('open-transfer')">
-          <Upload :size="16" />
-          <span>导出</span>
-        </button>
         <button class="rail-btn" title="回收站" @click="emit('open-trash')">
           <Trash2 :size="16" />
           <span>回收</span>
@@ -580,7 +574,6 @@ onBeforeUnmount(() => {
       :can-format-doc="canFormatActiveDoc"
       :can-open-snapshots="canOpenActiveSnapshots"
       @open-snapshots="handleOpenActiveSnapshots"
-      @open-transfer="emit('open-transfer')"
       @format-doc="handleFormatActiveDoc"
       @copy-doc="handleCopyActiveDoc"
     />

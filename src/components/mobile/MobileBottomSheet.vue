@@ -4,7 +4,6 @@ import { copyTextToClipboard } from "@/utils/clipboard";
 import { formatErrorMessage } from "@/utils/error";
 import {
   AlignLeft,
-  ArrowLeftRight,
   Copy,
   Eye,
   EyeOff,
@@ -60,7 +59,6 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "open-snapshots"): void;
-  (e: "open-transfer"): void;
   (e: "open-trash"): void;
   (e: "format-doc"): void;
   (e: "copy-doc"): void;
@@ -293,11 +291,6 @@ function openSnapshots() {
   emit("open-snapshots");
 }
 
-function openTransfer() {
-  emit("close");
-  emit("open-transfer");
-}
-
 function openTrash() {
   emit("close");
   emit("open-trash");
@@ -365,12 +358,6 @@ const mobileToolRegistry = computed<Record<QuickToolId, MobileQuickToolItem | un
     onClick: () => {
       ui.plotCardHidden = !ui.plotCardHidden;
     },
-  },
-  transfer: {
-    id: "transfer",
-    label: "导入导出",
-    icon: ArrowLeftRight,
-    onClick: () => openTransfer(),
   },
   theme: {
     id: "theme",

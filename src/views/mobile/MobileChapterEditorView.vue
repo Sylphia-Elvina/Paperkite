@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Trash2,
   Undo2,
+  Upload,
 } from "@lucide/vue";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
 import NovelEditor from "@/components/NovelEditor.vue";
@@ -27,6 +28,7 @@ import type { EntityCursorPayload } from "@/editor/entityHighlight";
 import type { PrivacyEditorConfig } from "@/editor/privacyMode";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -35,7 +37,6 @@ import { formatErrorMessage } from "@/utils/error";
 
 const emit = defineEmits<{
   (e: "open-snapshots", request?: SnapshotModalRequest): void;
-  (e: "open-transfer"): void;
   (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
   (e: "trigger-sync"): void;
@@ -47,6 +48,7 @@ const ws = useWorkspaceStore();
 const sync = useSyncStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
 
 const { onStageTouchStart, onStageTouchMove, onStageTouchEnd } = useMobileEdgeSwipe();
 
@@ -180,6 +182,21 @@ function openChapterMoreMenu(event: MouseEvent) {
         label: "历史快照",
         icon: History,
         action: () => emit("open-snapshots"),
+      },
+      {
+        id: "ch-export",
+        label: "导出章节",
+        icon: Upload,
+        action: () => {
+          if (!ws.currentBook) return;
+          launcher.openTransfer({
+            mode: "export-chapters",
+            bookId: ws.currentBook.id,
+            bookTitle: ws.currentBook.title,
+            scope: { chapter: { chapterId: ch.id } },
+            scopeLabel: `章节：${ch.title}`,
+          });
+        },
       },
       { type: "divider" },
       {
@@ -456,7 +473,6 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
         doc-kind="chapter"
         @close="ui.closeMobileBottomSheet()"
         @open-snapshots="emit('open-snapshots')"
-        @open-transfer="emit('open-transfer')"
         @open-trash="emit('open-trash')"
         @format-doc="handleFormatChapter"
       />

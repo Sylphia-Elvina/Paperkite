@@ -18,19 +18,17 @@ import {
 import { api } from "@/api/tauri";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { BookMeta, BookSummary, ImportChapterPreview } from "@/types/models";
+import type { BookSummary } from "@/types/models";
 import { compressImageFileToDataUrl } from "@/utils/imageCompress";
-
-const emit = defineEmits<{
-  (e: "export-book", book: BookMeta): void;
-}>();
 
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
 
 const coverInputRef = ref<HTMLInputElement | null>(null);
 const coverTargetBookId = ref<string | null>(null);
@@ -45,15 +43,6 @@ const creating = ref(false);
 const editingBook = ref<BookSummary | null>(null);
 const editTitle = ref("");
 const editSummary = ref("");
-
-// Import book modal
-const showImportModal = ref(false);
-const importTitle = ref("");
-const importRawText = ref("");
-const importPattern = ref("");
-const importPreview = ref<ImportChapterPreview[]>([]);
-const importing = ref(false);
-const importFileRef = ref<HTMLInputElement | null>(null);
 
 const displayedBooks = computed<BookSummary[]>(() => {
   const list = [...(ws.workspace?.books ?? [])];
@@ -134,14 +123,8 @@ async function handleClearCover(bookId: string) {
   await ws.setBookCover(bookId, null, true);
 }
 
-async function handleExportBook(book: BookSummary) {
-  try {
-    const meta =
-      ws.currentBook?.id === book.id ? ws.currentBook : await api.getBookTree(book.id);
-    emit("export-book", meta);
-  } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
-  }
+function handleExportBook(book: BookSummary) {
+  launcher.openTransfer({ mode: "export-book", book });
 }
 
 async function moveBookManual(bookId: string, delta: -1 | 1) {
@@ -244,63 +227,7 @@ function handleBookMoreClick(event: MouseEvent, book: BookSummary, idx: number) 
 }
 
 function openImportModal() {
-  importTitle.value = "";
-  importRawText.value = "";
-  importPattern.value = "";
-  importPreview.value = [];
-  showImportModal.value = true;
-}
-
-async function handleImportFilePicked(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file) return;
-  if (!importTitle.value.trim()) {
-    importTitle.value = file.name.replace(/\.(txt|md|markdown)$/i, "");
-  }
-  importRawText.value = await file.text();
-  await handlePreviewImport();
-}
-
-async function handlePreviewImport() {
-  if (!importRawText.value.trim()) {
-    importPreview.value = [];
-    return;
-  }
-  try {
-    importPreview.value = await api.previewImportTxt(
-      importRawText.value,
-      importPattern.value.trim() || null,
-    );
-  } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
-  }
-}
-
-async function handleExecuteImportBook() {
-  const title = importTitle.value.trim();
-  if (!title || !importRawText.value.trim() || importing.value) return;
-  importing.value = true;
-  try {
-    const book = await api.createBook(title, "", "");
-    const imported = await api.executeImportTxt({
-      bookId: book.id,
-      volumeId: null,
-      rawText: importRawText.value,
-      pattern: importPattern.value.trim() || null,
-      fallbackTitle: title,
-    });
-    ws.workspace = await api.getWorkspace();
-    ws.notifyMutation();
-    showImportModal.value = false;
-    await ws.openBookInTab(book.id);
-    ws.showToast(`已导入《${book.title}》，共 ${imported.length} 章`);
-  } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
-  } finally {
-    importing.value = false;
-  }
+  launcher.openTransfer({ mode: "import-book" });
 }
 </script>
 
@@ -445,75 +372,6 @@ async function handleExecuteImportBook() {
             <button class="btn-ghost" @click="editingBook = null">取消</button>
             <button class="btn-primary" :disabled="!editTitle.trim()" @click="handleSaveBookEdit">
               保存修改
-            </button>
-          </div>
-        </div>
-      </div>
-    </Transition>
-
-    <!-- Import New Book Modal -->
-    <Transition name="pk-modal">
-      <div v-if="showImportModal" class="dialog-mask" v-backdrop-close="() => (showImportModal = false)">
-        <div class="dialog-card wide">
-          <div class="dialog-head">
-            <h3>导入书籍（TXT / Markdown 自动分章）</h3>
-            <button class="icon-close" title="关闭" @click="showImportModal = false"><X :size="15" /></button>
-          </div>
-          <div class="dialog-body">
-            <input
-              ref="importFileRef"
-              type="file"
-              accept=".txt,.md,.markdown,text/plain"
-              class="hidden-input"
-              @change="handleImportFilePicked"
-            />
-            <div class="import-row">
-              <label class="field flex-1">
-                <span>新书书名</span>
-                <input v-model="importTitle" type="text" placeholder="输入导入后的书名" />
-              </label>
-              <button class="btn-outline" @click="importFileRef?.click()">选择本地文本文件</button>
-            </div>
-            <label class="field">
-              <span>自定义分章正则表达式（可选）</span>
-              <div class="import-row">
-                <input
-                  v-model="importPattern"
-                  type="text"
-                  placeholder="留空使用默认分章识别规则"
-                />
-                <button class="btn-outline" @click="handlePreviewImport">预览切分</button>
-              </div>
-            </label>
-            <label class="field">
-              <span>或直接粘贴文本</span>
-              <textarea
-                v-model="importRawText"
-                rows="5"
-                placeholder="在此粘贴整本小说文本，点击「预览切分」查看自动分章结果……"
-              />
-            </label>
-            <div v-if="importPreview.length > 0" class="preview-box">
-              <div class="preview-head">已识别 {{ importPreview.length }} 个章节：</div>
-              <div class="preview-list">
-                <div v-for="(ch, i) in importPreview.slice(0, 12)" :key="i" class="preview-item">
-                  <span class="pv-title">{{ ch.title }}</span>
-                  <span class="pv-words">{{ ch.wordCount }} 字</span>
-                </div>
-                <div v-if="importPreview.length > 12" class="preview-more">
-                  ……其余 {{ importPreview.length - 12 }} 章将在导入时一并创建
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="dialog-foot">
-            <button class="btn-ghost" @click="showImportModal = false">取消</button>
-            <button
-              class="btn-primary"
-              :disabled="!importTitle.trim() || !importRawText.trim() || importing"
-              @click="handleExecuteImportBook"
-            >
-              {{ importing ? "导入中…" : "导入并打开书籍" }}
             </button>
           </div>
         </div>

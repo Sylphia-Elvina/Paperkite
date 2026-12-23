@@ -1,19 +1,29 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   AlertTriangle,
   ArrowUpDown,
+  Check,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
+  Download,
   FilePlus,
   FileText,
+  FolderInput,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   Hash,
+  ListChecks,
   ListOrdered,
+  MinusSquare,
   MoreHorizontal,
   MoreVertical,
   Sparkles,
+  Square,
+  Trash2,
+  Upload,
 } from "@lucide/vue";
 import CatalogContextMenu, {
   type CatalogContextMenuState,
@@ -21,13 +31,19 @@ import CatalogContextMenu, {
 import CatalogNumberingPopover from "@/components/catalog/CatalogNumberingPopover.vue";
 import CatalogRenumberModal from "@/components/catalog/CatalogRenumberModal.vue";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
+import BatchMoveVolumeModal from "@/components/workspace/BatchMoveVolumeModal.vue";
 import CreateItemModal, {
   type CreateModalKind,
   type CreateModalPayload,
 } from "@/components/workspace/CreateItemModal.vue";
+import ListBatchActionBar, {
+  type BatchActionItem,
+} from "@/components/workspace/ListBatchActionBar.vue";
 import { useCatalogDrag } from "@/composables/useCatalogDrag";
-import { useContextMenuStore } from "@/stores/contextMenu";
+import { useListSelection } from "@/composables/useListSelection";
+import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { ChapterMeta, VolumeMeta } from "@/types/models";
@@ -51,6 +67,7 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
 
 const listRef = ref<HTMLElement | null>(null);
 const renameInputRef = ref<HTMLInputElement | null>(null);
@@ -62,14 +79,29 @@ const renamingTarget = ref<{ kind: "volume" | "chapter"; id: string } | null>(nu
 const renameValue = ref("");
 let submittingRename = false;
 
-// Popover, menu & dialog states
+// Popover, menu, sort & batch selection states
 const contextMenu = ref<CatalogContextMenuState | null>(null);
 const showNumberingPopover = ref(false);
-const showReorganizeMenu = ref(false);
 const renumberPreviewItems = ref<RenumberChangeItem[] | null>(null);
 const applyingRenumber = ref(false);
+const sortMode = ref(false);
+const showBatchMoveModal = ref(false);
+
+const selection = useListSelection({
+  longPressEnabled: () =>
+    ui.isMobileViewport &&
+    !sortMode.value &&
+    !renamingTarget.value &&
+    !createModalState.value,
+});
 
 const isBookOverrideActive = computed(() => ws.currentBookNumberingOverride.enabled);
+
+const allChapterIds = computed(() => (ws.currentBook?.chapters ?? []).map((c) => c.id));
+
+watch(allChapterIds, (ids) => {
+  selection.pruneToValid(ids);
+});
 
 const {
   dragSession,
@@ -79,11 +111,14 @@ const {
   cleanupDrag,
 } = useCatalogDrag({
   listRef,
-  isDisabled: () => Boolean(renamingTarget.value) || Boolean(createModalState.value),
+  isDisabled: () =>
+    Boolean(renamingTarget.value) ||
+    Boolean(createModalState.value) ||
+    selection.active.value,
+  disableTouchBodyDrag: () => true,
   onDragActivated: () => {
     closeContextMenu();
     showNumberingPopover.value = false;
-    showReorganizeMenu.value = false;
   },
   getCurrentBook: () => ws.currentBook,
   getOrderedVolumes: () => ws.orderedVolumes,
@@ -103,64 +138,157 @@ function chapterDisplayWords(ch: ChapterMeta): number {
   return ch.id === ws.currentChapterId ? ws.currentChapterWords : ch.wordCount;
 }
 
+function volumeChapterIds(volumeId: string): string[] {
+  return ws.chaptersInVolume(volumeId).map((c) => c.id);
+}
+
+function enterSelectionMode() {
+  closeContextMenu();
+  showNumberingPopover.value = false;
+  sortMode.value = false;
+  selection.enter();
+}
+
+function enterSortMode() {
+  closeContextMenu();
+  showNumberingPopover.value = false;
+  selection.exit();
+  sortMode.value = true;
+}
+
+function exitSortMode() {
+  sortMode.value = false;
+}
+
+function exitActiveMode(): boolean {
+  if (showBatchMoveModal.value) {
+    showBatchMoveModal.value = false;
+    return true;
+  }
+  if (showNumberingPopover.value) {
+    showNumberingPopover.value = false;
+    return true;
+  }
+  if (selection.active.value) {
+    selection.exit();
+    return true;
+  }
+  if (sortMode.value) {
+    sortMode.value = false;
+    return true;
+  }
+  return false;
+}
+
+function openImportChapters() {
+  if (!ws.currentBook) return;
+  closeContextMenu();
+  launcher.openTransfer({
+    mode: "import-chapters",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+  });
+}
+
+function openExportAllChapters() {
+  if (!ws.currentBook) return;
+  closeContextMenu();
+  launcher.openTransfer({
+    mode: "export-chapters",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+    scope: "bookChapters",
+    scopeLabel: "全部章节",
+  });
+}
+
 function toggleNumberingPopover() {
   closeContextMenu();
-  showReorganizeMenu.value = false;
   showNumberingPopover.value = !showNumberingPopover.value;
 }
 
-function toggleReorganizeMenu() {
-  closeContextMenu();
-  showNumberingPopover.value = false;
-  showReorganizeMenu.value = !showReorganizeMenu.value;
+function buildCatalogMoreItems(includeNewVolume: boolean): ContextMenuEntry[] {
+  const items: ContextMenuEntry[] = [];
+  if (includeNewVolume) {
+    items.push({
+      id: "cat-new-volume",
+      label: "新建分卷",
+      icon: FolderPlus,
+      action: () => openCreateVolumeModal(),
+    });
+    items.push({ type: "divider" });
+  }
+  items.push(
+    {
+      id: "cat-import-chapters",
+      label: "导入章节",
+      icon: Download,
+      action: () => openImportChapters(),
+    },
+    {
+      id: "cat-export-chapters",
+      label: "导出章节",
+      icon: Upload,
+      disabled: allChapterIds.value.length === 0,
+      action: () => openExportAllChapters(),
+    },
+    { type: "divider" },
+    {
+      id: "cat-batch-select",
+      label: "批量选择",
+      icon: ListChecks,
+      disabled: allChapterIds.value.length === 0,
+      action: () => enterSelectionMode(),
+    },
+    {
+      id: "cat-sort-mode",
+      label: "调整顺序",
+      icon: ArrowUpDown,
+      disabled: allChapterIds.value.length === 0 && ws.orderedVolumes.length <= 1,
+      action: () => enterSortMode(),
+    },
+    { type: "divider" },
+    {
+      id: "cat-sort-ordinal",
+      label: "按序号归位",
+      icon: ListOrdered,
+      action: () => handleSortByOrdinal(),
+    },
+    {
+      id: "cat-renumber",
+      label: "一键重编号",
+      icon: Sparkles,
+      action: () => handleOpenRenumberPreview(),
+    },
+    {
+      id: "cat-numbering",
+      label: isBookOverrideActive.value ? "自动编号设置（已独立）" : "自动编号设置",
+      icon: Hash,
+      action: () => toggleNumberingPopover(),
+    },
+  );
+  return items;
 }
 
-function openMobileCatalogMenu(event: MouseEvent) {
+function openDesktopCatalogMenu(event: MouseEvent) {
   closeContextMenu();
   showNumberingPopover.value = false;
-  showReorganizeMenu.value = false;
   const btn = event.currentTarget as HTMLElement | null;
-  ctxMenu.toggleNearElement(
-    btn,
-    [
-      {
-        id: "cat-new-volume",
-        label: "新建分卷",
-        icon: FolderPlus,
-        action: () => openCreateVolumeModal(),
-      },
-      { type: "divider" },
-      {
-        id: "cat-sort-ordinal",
-        label: "按标题序号一键归位",
-        icon: ListOrdered,
-        action: () => handleSortByOrdinal(),
-      },
-      {
-        id: "cat-renumber",
-        label: "按当前顺序一键重编号",
-        icon: Sparkles,
-        action: () => handleOpenRenumberPreview(),
-      },
-      { type: "divider" },
-      {
-        id: "cat-numbering",
-        label: isBookOverrideActive.value ? "本书自动编号（已独立设置）" : "本书自动编号设置",
-        icon: Hash,
-        action: () => toggleNumberingPopover(),
-      },
-    ],
-    { align: "right", menuWidth: 214 },
-  );
+  ctxMenu.toggleNearElement(btn, buildCatalogMoreItems(false), { align: "right", menuWidth: 196 });
+}
+
+function openDrawerCatalogMenu(event: MouseEvent) {
+  closeContextMenu();
+  showNumberingPopover.value = false;
+  const btn = event.currentTarget as HTMLElement | null;
+  ctxMenu.toggleNearElement(btn, buildCatalogMoreItems(true), { align: "right", menuWidth: 196 });
 }
 
 async function handleSortByOrdinal() {
-  showReorganizeMenu.value = false;
   await ws.sortCatalogByOrdinal();
 }
 
 function handleOpenRenumberPreview() {
-  showReorganizeMenu.value = false;
   const plan = ws.previewCatalogRenumber();
   if (plan.length === 0) {
     ws.showToast("当前卷章编号均已与顺序一致，无需重编号");
@@ -188,14 +316,12 @@ async function handleSaveNumberingOverride(next: BookNumberingOverride) {
 function openCreateVolumeModal() {
   closeContextMenu();
   showNumberingPopover.value = false;
-  showReorganizeMenu.value = false;
   createModalState.value = { kind: "volume" };
 }
 
 function openCreateChapterModal(volumeId?: string | null) {
   closeContextMenu();
   showNumberingPopover.value = false;
-  showReorganizeMenu.value = false;
   createModalState.value = { kind: "chapter", defaultVolumeId: volumeId };
 }
 
@@ -258,7 +384,12 @@ async function confirmRename() {
 }
 
 async function handleSelectChapter(ch: ChapterMeta) {
-  if (consumeSuppressedClick()) return;
+  if (consumeSuppressedClick() || selection.shouldSuppressClick()) return;
+  if (sortMode.value) return;
+  if (selection.active.value) {
+    selection.toggle(ch.id);
+    return;
+  }
   closeContextMenu();
   if (ui.isMobileViewport) {
     if (ui.mobileLeftDrawerOpen) {
@@ -322,8 +453,96 @@ async function handleDeleteChapter(ch: ChapterMeta) {
   await ws.deleteChapter(ch.id);
 }
 
+function handleOpenChapterSnapshots(ch: ChapterMeta) {
+  closeContextMenu();
+  if (!ws.currentBook) return;
+  void launcher.openChapterSnapshots(ws.currentBook.id, ch.id, ch.title);
+}
+
+function handleExportVolume(vol: VolumeMeta) {
+  closeContextMenu();
+  if (!ws.currentBook) return;
+  launcher.openTransfer({
+    mode: "export-chapters",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+    scope: { volume: { volumeId: vol.id } },
+    scopeLabel: `分卷：${vol.title}`,
+  });
+}
+
+function handleExportChapter(ch: ChapterMeta) {
+  closeContextMenu();
+  if (!ws.currentBook) return;
+  launcher.openTransfer({
+    mode: "export-chapters",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+    scope: { chapter: { chapterId: ch.id } },
+    scopeLabel: `章节：${ch.title}`,
+  });
+}
+
+// ---------- Batch Actions ----------
+const batchActions = computed<BatchActionItem[]>(() => [
+  {
+    id: "batch-move-vol",
+    label: "移至分卷",
+    icon: FolderInput,
+    onClick: () => {
+      showBatchMoveModal.value = true;
+    },
+  },
+  {
+    id: "batch-export",
+    label: "导出",
+    icon: Upload,
+    onClick: () => {
+      if (!ws.currentBook || selection.selectedCount.value === 0) return;
+      const ids = Array.from(selection.selectedIds.value);
+      launcher.openTransfer({
+        mode: "export-chapters",
+        bookId: ws.currentBook.id,
+        bookTitle: ws.currentBook.title,
+        scope: { chapters: { chapterIds: ids } },
+        scopeLabel: `已选 ${ids.length} 个章节`,
+      });
+    },
+  },
+  {
+    id: "batch-delete",
+    label: "删除",
+    icon: Trash2,
+    danger: true,
+    onClick: () => handleBatchDeleteChapters(),
+  },
+]);
+
+async function handleBatchMoveConfirm(targetVolumeId: string | null) {
+  showBatchMoveModal.value = false;
+  const ids = Array.from(selection.selectedIds.value);
+  if (ids.length === 0) return;
+  await ws.batchMoveChaptersToVolume(ids, targetVolumeId);
+  selection.exit();
+}
+
+async function handleBatchDeleteChapters() {
+  const ids = Array.from(selection.selectedIds.value);
+  if (ids.length === 0) return;
+  const ok = await dialog.confirm({
+    title: "批量移入回收站",
+    message: `确定将已选的 ${ids.length} 个章节移入回收站吗？可随时在回收站还原。`,
+    confirmText: "移入回收站",
+    danger: true,
+  });
+  if (!ok) return;
+  await ws.batchDeleteChapters(ids);
+  selection.exit();
+}
+
+// ---------- Row Context Menu ----------
 function handleRowContextMenu(event: MouseEvent, kind: "volume" | "chapter", id: string) {
-  if (ui.isMobileViewport) {
+  if (ui.isMobileViewport || selection.active.value || sortMode.value) {
     event.preventDefault();
     return;
   }
@@ -334,22 +553,11 @@ function openContextMenu(event: MouseEvent, kind: "volume" | "chapter", id: stri
   event.preventDefault();
   event.stopPropagation();
   showNumberingPopover.value = false;
-  showReorganizeMenu.value = false;
-  const menuWidth = 168;
-  const menuHeight = ui.isMobileViewport ? 220 : kind === "volume" ? 132 : 124;
+  const menuWidth = 166;
+  const menuHeight = kind === "volume" ? 168 : 204;
   const x = Math.min(event.clientX, window.innerWidth - menuWidth - 8);
   const y = Math.min(event.clientY, window.innerHeight - menuHeight - 8);
   contextMenu.value = { kind, id, x: Math.max(8, x), y: Math.max(8, y) };
-}
-
-async function moveVolumeStep(vol: VolumeMeta, delta: -1 | 1) {
-  closeContextMenu();
-  await ws.moveVolumeOrder(vol.id, delta);
-}
-
-async function moveChapterStep(ch: ChapterMeta, delta: -1 | 1) {
-  closeContextMenu();
-  await ws.moveChapterOrder(ch.id, delta);
 }
 
 const moveTargetChapter = ref<ChapterMeta | null>(null);
@@ -381,10 +589,25 @@ const contextChapter = computed<ChapterMeta | null>(() => {
   return ws.currentBook.chapters.find((c) => c.id === contextMenu.value?.id) ?? null;
 });
 
+function handleChapterPointerDown(event: PointerEvent, ch: ChapterMeta) {
+  if (selection.active.value) return;
+  if (ui.isMobileViewport && !sortMode.value) {
+    selection.onItemPointerDown(event, ch.id);
+    return;
+  }
+  if (!sortMode.value) {
+    startPointerTrack(event, "chapter", ch.id, ch.title, ch.volumeId);
+  }
+}
+
+function handleVolumePointerDown(event: PointerEvent, vol: VolumeMeta) {
+  if (selection.active.value || sortMode.value) return;
+  startPointerTrack(event, "volume", vol.id, vol.title, null);
+}
+
 function onGlobalClick() {
   closeContextMenu();
   showNumberingPopover.value = false;
-  showReorganizeMenu.value = false;
 }
 
 onMounted(() => {
@@ -395,11 +618,23 @@ onBeforeUnmount(() => {
   window.removeEventListener("click", onGlobalClick);
   cleanupDrag();
 });
+
+defineExpose({
+  openCreateVolumeModal,
+  openImportChapters,
+  openExportAllChapters,
+  enterSelectionMode,
+  enterSortMode,
+  exitActiveMode,
+  handleSortByOrdinal,
+  handleOpenRenumberPreview,
+  toggleNumberingPopover,
+});
 </script>
 
 <template>
   <div class="catalog-root" :class="{ 'is-embedded': props.embedded }">
-    <!-- Top 40px Header: transforms in-place into Root Drop Zone while dragging a volume chapter -->
+    <!-- Fixed-height Top Header: transforms in-place into Root Drop Zone or Sort Mode Banner with 0px shift -->
     <div
       v-if="
         dragSession?.active &&
@@ -414,6 +649,14 @@ onBeforeUnmount(() => {
       <span>拖至此处移出分卷（无卷直属）</span>
     </div>
 
+    <div v-else-if="sortMode" class="sidebar-head head-mode-bar">
+      <span class="mode-label">按住右侧抓手拖动排序</span>
+      <button class="mode-done-btn" @click="exitSortMode">
+        <Check :size="14" />
+        <span>完成</span>
+      </button>
+    </div>
+
     <div v-else class="sidebar-head">
       <span class="sidebar-title" :title="props.embedded ? '章节目录' : ws.currentBook?.title">
         {{ props.embedded ? "章节目录" : (ws.currentBook?.title ?? "作品目录") }}
@@ -425,10 +668,11 @@ onBeforeUnmount(() => {
             <span>新建章节</span>
           </button>
           <button
+            v-if="!props.embedded"
             class="tiny-btn mobile-more-btn"
             :class="{ active: showNumberingPopover || isBookOverrideActive }"
             title="目录更多操作"
-            @click.stop="openMobileCatalogMenu($event)"
+            @click.stop="openDrawerCatalogMenu($event)"
           >
             <MoreHorizontal :size="16" />
           </button>
@@ -442,40 +686,14 @@ onBeforeUnmount(() => {
           </button>
           <button
             class="tiny-btn"
-            :class="{ active: showReorganizeMenu }"
-            title="目录一键重排与重编号"
-            @click.stop="toggleReorganizeMenu"
+            :class="{ active: showNumberingPopover }"
+            title="目录更多操作"
+            @click.stop="openDesktopCatalogMenu($event)"
           >
-            <ArrowUpDown :size="14" />
-          </button>
-          <button
-            class="tiny-btn"
-            :class="{ active: showNumberingPopover || isBookOverrideActive }"
-            title="本书自动编号设置（默认跟随全局）"
-            @click.stop="toggleNumberingPopover"
-          >
-            <Hash :size="14" />
+            <MoreHorizontal :size="15" />
           </button>
         </template>
       </div>
-    </div>
-
-    <!-- One-Click Reorganize Popover Menu -->
-    <div v-if="showReorganizeMenu" class="reorg-popover" @click.stop>
-      <button class="reorg-item" @click="handleSortByOrdinal">
-        <ListOrdered :size="14" class="reorg-icon" />
-        <div class="reorg-text">
-          <strong>按标题序号一键归位</strong>
-          <span>按章/卷号排回正序，中间无序号章保持原位</span>
-        </div>
-      </button>
-      <button class="reorg-item" @click="handleOpenRenumberPreview">
-        <Sparkles :size="14" class="reorg-icon" />
-        <div class="reorg-text">
-          <strong>按当前顺序一键重编号</strong>
-          <span>重刷旧序号前缀并保留副标题（跳过楔子/番外）</span>
-        </div>
-      </button>
     </div>
 
     <!-- Per-book Auto-Numbering Override Popover -->
@@ -493,7 +711,9 @@ onBeforeUnmount(() => {
         <div
           class="catalog-item"
           :class="{
-            active: ws.activeTab?.kind === 'chapter' && ws.activeTab.id === ch.id,
+            active: !selection.active.value && ws.activeTab?.kind === 'chapter' && ws.activeTab.id === ch.id,
+            selected: selection.active.value && selection.isSelected(ch.id),
+            'is-menu-target': contextMenu?.kind === 'chapter' && contextMenu.id === ch.id,
             dragging:
               dragSession?.active && dragSession.kind === 'chapter' && dragSession.id === ch.id,
             'drop-before': isDropState('chapter', ch.id, 'before'),
@@ -501,11 +721,18 @@ onBeforeUnmount(() => {
           }"
           data-drop-kind="chapter"
           :data-drop-id="ch.id"
-          @pointerdown="startPointerTrack($event, 'chapter', ch.id, ch.title, null)"
+          @pointerdown="handleChapterPointerDown($event, ch)"
+          @pointermove="selection.onItemPointerMove($event)"
+          @pointerup="selection.onItemPointerEnd($event)"
+          @pointercancel="selection.onItemPointerEnd($event)"
           @click="handleSelectChapter(ch)"
           @contextmenu="handleRowContextMenu($event, 'chapter', ch.id)"
         >
-          <FileText :size="14" class="item-icon" />
+          <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(ch.id) }">
+            <CheckSquare v-if="selection.isSelected(ch.id)" :size="15" />
+            <Square v-else :size="15" />
+          </span>
+          <FileText v-else :size="14" class="item-icon" />
           <input
             v-if="renamingTarget?.kind === 'chapter' && renamingTarget.id === ch.id"
             ref="renameInputRef"
@@ -519,7 +746,7 @@ onBeforeUnmount(() => {
           />
           <span v-else class="item-title" :title="ch.title">{{ ch.title }}</span>
           <button
-            v-if="ch.hasConflict"
+            v-if="!selection.active.value && !sortMode && ch.hasConflict"
             class="conflict-chip"
             title="存在同步冲突，点击打开左右对比合并"
             @click.stop="emit('openConflict', ch.id)"
@@ -529,9 +756,21 @@ onBeforeUnmount(() => {
           </button>
           <span class="item-words">{{ chapterDisplayWords(ch) }}字</span>
           <button
-            v-if="ui.isMobileViewport"
+            v-if="sortMode"
+            type="button"
+            class="drag-handle-btn"
+            title="按住拖动排序"
+            @click.stop
+            @pointerdown.stop="startPointerTrack($event, 'chapter', ch.id, ch.title, null, { fromHandle: true })"
+          >
+            <GripVertical :size="15" />
+          </button>
+          <button
+            v-else-if="ui.isMobileViewport && !selection.active.value"
+            type="button"
             class="row-more-btn"
             title="章节操作"
+            @pointerdown.stop
             @click.stop="openContextMenu($event, 'chapter', ch.id)"
           >
             <MoreVertical :size="14" />
@@ -544,6 +783,7 @@ onBeforeUnmount(() => {
         <div
           class="volume-row"
           :class="{
+            'is-menu-target': contextMenu?.kind === 'volume' && contextMenu.id === vol.id,
             dragging:
               dragSession?.active && dragSession.kind === 'volume' && dragSession.id === vol.id,
             'drop-before': isDropState('volume', vol.id, 'before'),
@@ -552,10 +792,27 @@ onBeforeUnmount(() => {
           }"
           data-drop-kind="volume"
           :data-drop-id="vol.id"
-          @pointerdown="startPointerTrack($event, 'volume', vol.id, vol.title, null)"
+          @pointerdown="handleVolumePointerDown($event, vol)"
           @click="handleToggleVolume(vol)"
           @contextmenu="handleRowContextMenu($event, 'volume', vol.id)"
         >
+          <button
+            v-if="selection.active.value"
+            type="button"
+            class="vol-select-btn"
+            :class="{
+              checked:
+                selection.isGroupFullySelected(volumeChapterIds(vol.id)) ||
+                selection.isGroupPartiallySelected(volumeChapterIds(vol.id)),
+            }"
+            title="全选或取消本卷章节"
+            @pointerdown.stop
+            @click.stop="selection.toggleGroup(volumeChapterIds(vol.id))"
+          >
+            <CheckSquare v-if="selection.isGroupFullySelected(volumeChapterIds(vol.id))" :size="15" />
+            <MinusSquare v-else-if="selection.isGroupPartiallySelected(volumeChapterIds(vol.id))" :size="15" />
+            <Square v-else :size="15" />
+          </button>
           <ChevronRight v-if="vol.collapsed" :size="13" class="item-icon" />
           <ChevronDown v-else :size="13" class="item-icon" />
           <FolderOpen :size="14" class="item-icon" />
@@ -573,9 +830,21 @@ onBeforeUnmount(() => {
           <span v-else class="item-title" :title="vol.title">{{ vol.title }}</span>
           <span class="item-words">{{ volumeWordCount(vol.id) }}字</span>
           <button
-            v-if="ui.isMobileViewport"
+            v-if="sortMode"
+            type="button"
+            class="drag-handle-btn"
+            title="按住拖动分卷排序"
+            @click.stop
+            @pointerdown.stop="startPointerTrack($event, 'volume', vol.id, vol.title, null, { fromHandle: true })"
+          >
+            <GripVertical :size="15" />
+          </button>
+          <button
+            v-else-if="ui.isMobileViewport && !selection.active.value"
+            type="button"
             class="row-more-btn"
             title="分卷操作"
+            @pointerdown.stop
             @click.stop="openContextMenu($event, 'volume', vol.id)"
           >
             <MoreVertical :size="14" />
@@ -587,7 +856,9 @@ onBeforeUnmount(() => {
             <div
               class="catalog-item indented"
               :class="{
-                active: ws.activeTab?.kind === 'chapter' && ws.activeTab.id === ch.id,
+                active: !selection.active.value && ws.activeTab?.kind === 'chapter' && ws.activeTab.id === ch.id,
+                selected: selection.active.value && selection.isSelected(ch.id),
+                'is-menu-target': contextMenu?.kind === 'chapter' && contextMenu.id === ch.id,
                 dragging:
                   dragSession?.active && dragSession.kind === 'chapter' && dragSession.id === ch.id,
                 'drop-before': isDropState('chapter', ch.id, 'before'),
@@ -595,11 +866,18 @@ onBeforeUnmount(() => {
               }"
               data-drop-kind="chapter"
               :data-drop-id="ch.id"
-              @pointerdown="startPointerTrack($event, 'chapter', ch.id, ch.title, vol.id)"
+              @pointerdown="handleChapterPointerDown($event, ch)"
+              @pointermove="selection.onItemPointerMove($event)"
+              @pointerup="selection.onItemPointerEnd($event)"
+              @pointercancel="selection.onItemPointerEnd($event)"
               @click="handleSelectChapter(ch)"
               @contextmenu="handleRowContextMenu($event, 'chapter', ch.id)"
             >
-              <FileText :size="13" class="item-icon" />
+              <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(ch.id) }">
+                <CheckSquare v-if="selection.isSelected(ch.id)" :size="15" />
+                <Square v-else :size="15" />
+              </span>
+              <FileText v-else :size="13" class="item-icon" />
               <input
                 v-if="renamingTarget?.kind === 'chapter' && renamingTarget.id === ch.id"
                 ref="renameInputRef"
@@ -613,7 +891,7 @@ onBeforeUnmount(() => {
               />
               <span v-else class="item-title" :title="ch.title">{{ ch.title }}</span>
               <button
-                v-if="ch.hasConflict"
+                v-if="!selection.active.value && !sortMode && ch.hasConflict"
                 class="conflict-chip"
                 title="存在同步冲突，点击打开左右对比合并"
                 @click.stop="emit('openConflict', ch.id)"
@@ -623,9 +901,21 @@ onBeforeUnmount(() => {
               </button>
               <span class="item-words">{{ chapterDisplayWords(ch) }}字</span>
               <button
-                v-if="ui.isMobileViewport"
+                v-if="sortMode"
+                type="button"
+                class="drag-handle-btn"
+                title="按住拖动排序"
+                @click.stop
+                @pointerdown.stop="startPointerTrack($event, 'chapter', ch.id, ch.title, vol.id, { fromHandle: true })"
+              >
+                <GripVertical :size="15" />
+              </button>
+              <button
+                v-else-if="ui.isMobileViewport && !selection.active.value"
+                type="button"
                 class="row-more-btn"
                 title="章节操作"
+                @pointerdown.stop
                 @click.stop="openContextMenu($event, 'chapter', ch.id)"
               >
                 <MoreVertical :size="14" />
@@ -636,6 +926,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <!-- Batch Selection Action Bar -->
+    <ListBatchActionBar
+      v-if="selection.active.value"
+      :class="{ 'sticky-embedded': props.embedded }"
+      :selected-count="selection.selectedCount.value"
+      :all-selected="selection.isAllSelected(allChapterIds)"
+      :total-count="allChapterIds.length"
+      :actions="batchActions"
+      @toggle-all="selection.toggleAll(allChapterIds)"
+      @exit="selection.exit()"
+    />
+
     <!-- Context Menu -->
     <CatalogContextMenu
       v-if="contextMenu"
@@ -643,12 +945,12 @@ onBeforeUnmount(() => {
       :volume="contextVolume"
       :chapter="contextChapter"
       :ordered-volumes="ws.orderedVolumes"
-      :is-mobile="ui.isMobileViewport"
       @create-in-volume="(vid) => openCreateChapterModal(vid)"
       @rename="startRename"
-      @move-volume="moveVolumeStep"
-      @move-chapter="moveChapterStep"
       @open-move-to-volume="openMoveToVolumeModal"
+      @open-snapshots="handleOpenChapterSnapshots"
+      @export-volume="handleExportVolume"
+      @export-chapter="handleExportChapter"
       @delete-volume="handleDeleteVolume"
       @delete-chapter="handleDeleteChapter"
     />
@@ -660,6 +962,14 @@ onBeforeUnmount(() => {
       :volumes="ws.orderedVolumes"
       @close="moveTargetChapter = null"
       @select="handleSelectTargetVolume"
+    />
+
+    <BatchMoveVolumeModal
+      v-if="showBatchMoveModal"
+      :volumes="ws.orderedVolumes"
+      :selected-count="selection.selectedCount.value"
+      @confirm="handleBatchMoveConfirm"
+      @close="showBatchMoveModal = false"
     />
 
     <!-- Standalone Create Volume / Chapter Modal -->
@@ -714,6 +1024,18 @@ onBeforeUnmount(() => {
   padding: 0 14px;
   height: 44px;
   background: var(--bg-canvas);
+  position: sticky;
+  top: 0;
+  z-index: 8;
+}
+
+.catalog-root.is-embedded .sidebar-head.head-root-drop {
+  height: 44px;
+  margin: 0;
+  padding: 0 14px;
+  border-radius: 0;
+  border: none;
+  border-bottom: 1.5px dashed var(--accent);
 }
 
 .catalog-root.is-embedded .catalog-list {
@@ -734,10 +1056,10 @@ onBeforeUnmount(() => {
   padding-left: 26px;
 }
 
-.catalog-root.is-embedded .catalog-item:active,
-.catalog-root.is-embedded .volume-row:active {
+.catalog-root.is-embedded .catalog-item:active:not(:has(.row-more-btn:active)):not(:has(.drag-handle-btn:active)),
+.catalog-root.is-embedded .volume-row:active:not(:has(.row-more-btn:active)):not(:has(.drag-handle-btn:active)) {
   background: var(--bg-hover);
-  transform: scale(0.99);
+  transition: none;
 }
 
 .sidebar-head {
@@ -749,6 +1071,31 @@ onBeforeUnmount(() => {
   gap: 6px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.sidebar-head.head-mode-bar {
+  background: var(--accent-soft);
+  border-bottom-color: var(--border-subtle);
+}
+
+.mode-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.mode-done-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .sidebar-title {
@@ -805,15 +1152,6 @@ onBeforeUnmount(() => {
   height: 28px;
 }
 
-/* Inline Create / Rename */
-.inline-create {
-  padding: 6px 10px;
-}
-
-.inline-create.indented {
-  padding-left: 24px;
-}
-
 .inline-input {
   width: 100%;
   height: 24px;
@@ -828,12 +1166,12 @@ onBeforeUnmount(() => {
 
 .head-root-drop {
   justify-content: center;
-  border: 1.5px dashed var(--border-strong);
-  border-radius: var(--radius-sm);
-  margin: 4px 6px;
-  height: 32px;
-  padding: 0 8px;
-  font-size: 11.5px;
+  border: none;
+  border-bottom: 1.5px dashed var(--border-strong);
+  height: 40px;
+  margin: 0;
+  padding: 0 10px;
+  font-size: 12px;
   color: var(--text-secondary);
   background: var(--bg-canvas);
   transition: border-color var(--transition-fast), background var(--transition-fast),
@@ -841,63 +1179,10 @@ onBeforeUnmount(() => {
 }
 
 .head-root-drop.drop-inside {
-  border-color: var(--accent);
+  border-bottom-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
-}
-
-.reorg-popover {
-  position: absolute;
-  top: 42px;
-  left: 8px;
-  right: 8px;
-  z-index: 40;
-  padding: 6px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-popover);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.reorg-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 9px;
-  border-radius: var(--radius-sm);
-  text-align: left;
-  transition: background var(--transition-fast);
-}
-
-.reorg-item:hover {
-  background: var(--bg-hover);
-}
-
-.reorg-icon {
-  color: var(--accent);
-  margin-top: 2px;
-  flex-shrink: 0;
-}
-
-.reorg-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.reorg-text strong {
-  font-size: 12.5px;
-  color: var(--text-primary);
-}
-
-.reorg-text span {
-  font-size: 11px;
-  color: var(--text-muted);
-  line-height: 1.4;
 }
 
 .catalog-list {
@@ -916,7 +1201,6 @@ onBeforeUnmount(() => {
   margin-top: 4px;
 }
 
-/* Strictly fixed height: hover ONLY darkens background, zero layout shift */
 .volume-row,
 .catalog-item {
   position: relative;
@@ -955,12 +1239,21 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
+.catalog-item.selected {
+  background-color: var(--accent-soft);
+}
+
+.volume-row.is-menu-target,
+.catalog-item.is-menu-target {
+  background-color: var(--bg-hover) !important;
+  transition: none !important;
+}
+
 .volume-row.dragging,
 .catalog-item.dragging {
   opacity: 0.42;
 }
 
-/* Clean drag insertion cues (using pseudo-elements so row height NEVER shifts) */
 .volume-row.drop-before::before,
 .catalog-item.drop-before::before,
 .volume-row.drop-after::after,
@@ -989,6 +1282,20 @@ onBeforeUnmount(() => {
 .volume-row.drop-inside {
   background-color: var(--accent-soft);
   box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.select-check,
+.vol-select-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.select-check.checked,
+.vol-select-btn.checked {
+  color: var(--accent);
 }
 
 .item-icon {
@@ -1030,7 +1337,8 @@ onBeforeUnmount(() => {
   color: #ffffff;
 }
 
-.row-more-btn {
+.row-more-btn,
+.drag-handle-btn {
   width: 26px;
   height: 26px;
   border-radius: 5px;
@@ -1041,35 +1349,43 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.row-more-btn:active {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+.drag-handle-btn {
+  cursor: grab;
+  touch-action: none;
+  color: var(--text-secondary);
+}
+
+.drag-handle-btn:active {
+  cursor: grabbing;
+  color: var(--accent);
+}
+
+.sticky-embedded {
+  position: sticky;
+  bottom: 0;
+  z-index: 12;
 }
 </style>
 
 <style>
 .drag-ghost {
   position: fixed;
-  z-index: 220;
+  z-index: 9999;
   pointer-events: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 200px;
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
+  max-width: 220px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--accent);
-  color: var(--text-primary);
+  box-shadow: var(--shadow-popover);
   font-size: 12.5px;
   font-weight: 500;
-  box-shadow: var(--shadow-popover);
-  opacity: 0.94;
-}
-
-.drag-ghost span {
+  color: var(--text-primary);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 </style>

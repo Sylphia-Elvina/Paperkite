@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { ChevronRight, Eye, Pencil, Search, Trash2 } from "@lucide/vue";
+import { ChevronRight, Eye, Pencil, Search, Trash2, Upload } from "@lucide/vue";
 import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
 import EntityArchivePreview from "@/components/workspace/entity/EntityArchivePreview.vue";
 import EntityEditForm from "@/components/workspace/entity/EntityEditForm.vue";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { EntityCard, SummaryField } from "@/types/models";
@@ -28,6 +29,7 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
 
 const activeEntityId = ref<string | null>(null);
 const isEditing = ref(false);
@@ -307,6 +309,21 @@ function openMoreMenu(
       label: "查看出场章节",
       icon: Search,
       action: () => openAppearancesEntry(),
+    });
+    items.push({
+      id: "entity-export",
+      label: "导出设定",
+      icon: Upload,
+      action: () => {
+        if (!ws.currentBook || !targetId) return;
+        launcher.openTransfer({
+          mode: "export-entities",
+          bookId: ws.currentBook.id,
+          bookTitle: ws.currentBook.title,
+          entityIds: [targetId],
+          scopeLabel: `设定：${name.value.trim() || "未命名设定"}`,
+        });
+      },
     });
     items.push({ type: "divider" });
     items.push({

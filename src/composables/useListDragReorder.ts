@@ -22,6 +22,8 @@ export interface UseListDragReorderOptions<T extends string = string> {
   getOrderedIds: () => T[];
   onReorder: (nextIds: T[]) => void | Promise<void>;
   isDisabled?: () => boolean;
+  /** When true, touch row body drag is ignored (only handle or desktop mouse drags). */
+  disableTouchBodyDrag?: () => boolean;
 }
 
 /**
@@ -81,7 +83,9 @@ export function useListDragReorder<T extends string = string>(
     if (options.getOrderedIds().length <= 1) return;
 
     const fromHandle = Boolean(trackOptions?.fromHandle);
+    const isTouch = event.pointerType === "touch";
     if (!fromHandle) {
+      if (isTouch && options.disableTouchBodyDrag?.()) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, button, select, textarea, a, label")) return;
     } else {
@@ -102,8 +106,9 @@ export function useListDragReorder<T extends string = string>(
       fromHandle,
     };
 
-    const isTouch = event.pointerType === "touch";
-    if (!fromHandle) {
+    if (fromHandle) {
+      activateDrag();
+    } else {
       longPressTimer = window.setTimeout(
         () => {
           if (dragSession.value && !dragSession.value.active) {

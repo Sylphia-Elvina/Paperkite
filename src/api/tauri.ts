@@ -14,8 +14,16 @@ import type {
   ExportFormat,
   ExportOptions,
   ExportOutput,
+  ExportSaveResult,
   ExportScope,
+  ImportBatchResult,
+  ImportBookBundleOptions,
+  ImportBookBundlePreview,
   ImportChapterPreview,
+  ImportConflictStrategy,
+  ImportEntityPreview,
+  ImportNotePreview,
+  ImportOutlinePreview,
   LogInfo,
   LogLevel,
   NoteItem,
@@ -262,6 +270,51 @@ export const api = {
     format: ExportFormat;
     options?: ExportOptions;
   }) => invoke<ExportOutput>("export_book", params),
+  exportAndSave: (params: {
+    bookId: string;
+    scope: ExportScope;
+    format: ExportFormat;
+    options?: ExportOptions;
+  }) => invoke<ExportSaveResult>("export_and_save", params),
+  previewImportBookBundle: (zipBase64: string) =>
+    invoke<ImportBookBundlePreview>("preview_import_book_bundle", { zipBase64 }),
+  executeImportBookBundle: (params: {
+    zipBase64: string;
+    options?: ImportBookBundleOptions;
+  }) => invoke<BookMeta>("execute_import_book_bundle", params),
+  previewImportEntities: (params: {
+    bookId: string;
+    rawText: string;
+    filename?: string | null;
+  }) => invoke<ImportEntityPreview[]>("preview_import_entities", params),
+  executeImportEntities: (params: {
+    bookId: string;
+    rawText: string;
+    filename?: string | null;
+    strategy?: ImportConflictStrategy;
+  }) => invoke<ImportBatchResult>("execute_import_entities", params),
+  previewImportOutlines: (params: {
+    bookId: string;
+    rawText: string;
+    filename?: string | null;
+  }) => invoke<ImportOutlinePreview[]>("preview_import_outlines", params),
+  executeImportOutlines: (params: {
+    bookId: string;
+    rawText: string;
+    filename?: string | null;
+    strategy?: ImportConflictStrategy;
+  }) => invoke<ImportBatchResult>("execute_import_outlines", params),
+  previewImportNotes: (params: {
+    bookId: string;
+    rawText: string;
+    filename?: string | null;
+  }) => invoke<ImportNotePreview[]>("preview_import_notes", params),
+  executeImportNotes: (params: {
+    bookId: string;
+    rawText: string;
+    filename?: string | null;
+    strategy?: ImportConflictStrategy;
+  }) => invoke<ImportBatchResult>("execute_import_notes", params),
 
   getSyncConfig: () => invoke<SyncConfigView>("get_sync_config"),
   saveSyncConfig: (input: SaveSyncConfigInput) =>

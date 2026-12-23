@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { Clock, RotateCcw, Trash2, X } from "@lucide/vue";
 import { isTauriRuntime } from "@/api/tauri";
+import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { TrashItemKind } from "@/types/models";
@@ -15,13 +16,15 @@ const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const updatingRetention = ref(false);
 
-const RETENTION_OPTIONS: Array<{ value: number; label: string }> = [
-  { value: 7, label: "7 天" },
-  { value: 15, label: "15 天" },
-  { value: 30, label: "30 天" },
-  { value: 90, label: "90 天" },
-  { value: 0, label: "永不自动清理" },
+const RETENTION_OPTIONS: AppSelectOption[] = [
+  { value: "7", label: "7 天" },
+  { value: "15", label: "15 天" },
+  { value: "30", label: "30 天" },
+  { value: "90", label: "90 天" },
+  { value: "0", label: "永不自动清理" },
 ];
+
+const retentionValue = computed(() => String(ws.trashConfig.autoPurgeDays));
 
 const KIND_LABEL: Record<TrashItemKind, string> = {
   book: "作品",
@@ -52,9 +55,8 @@ function remainingRetentionLabel(deletedAt: string): string | null {
   return `剩余 ${Math.ceil(remainMs / 86_400_000)} 天自动清理`;
 }
 
-async function handleRetentionChange(event: Event) {
-  const selectEl = event.target as HTMLSelectElement;
-  const nextDays = Number(selectEl.value);
+async function handleRetentionChange(nextRaw: string) {
+  const nextDays = Number(nextRaw);
   const prevDays = ws.trashConfig.autoPurgeDays;
   if (Number.isNaN(nextDays) || nextDays === prevDays) return;
 
@@ -73,7 +75,6 @@ async function handleRetentionChange(event: Event) {
         danger: true,
       });
       if (!ok) {
-        selectEl.value = String(prevDays);
         return;
       }
     }
@@ -88,7 +89,6 @@ async function handleRetentionChange(event: Event) {
   try {
     await ws.updateTrashConfig(nextDays);
   } catch (err) {
-    selectEl.value = String(prevDays);
     ws.errorMessage = formatErrorMessage(err);
   } finally {
     updatingRetention.value = false;
@@ -159,17 +159,14 @@ onMounted(() => {
             }}
           </span>
         </div>
-        <select
-          class="retention-select"
-          :value="ws.trashConfig.autoPurgeDays"
-          :disabled="updatingRetention"
-          aria-label="回收站自动清理时长"
-          @change="handleRetentionChange"
-        >
-          <option v-for="opt in RETENTION_OPTIONS" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </option>
-        </select>
+        <div class="retention-select-wrap">
+          <AppSelect
+            :model-value="retentionValue"
+            :options="RETENTION_OPTIONS"
+            :disabled="updatingRetention"
+            @update:model-value="handleRetentionChange"
+          />
+        </div>
       </div>
 
       <div class="trash-body">
@@ -310,13 +307,9 @@ onMounted(() => {
   color: var(--text-muted);
 }
 
-.retention-select {
-  padding: 4px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-size: 12px;
+.retention-select-wrap {
+  min-width: 148px;
+  flex-shrink: 0;
 }
 
 .trash-remain {

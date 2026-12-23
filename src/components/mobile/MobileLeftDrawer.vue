@@ -12,6 +12,7 @@ import {
   ScrollText,
   Search,
   Trash2,
+  Upload,
   Users,
 } from "@lucide/vue";
 import CatalogSidebar from "@/components/CatalogSidebar.vue";
@@ -27,6 +28,7 @@ import OutlineListSidebar from "@/components/workspace/OutlineListSidebar.vue";
 import OutlineTabEditor from "@/components/workspace/OutlineTabEditor.vue";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore, type BookLeftTool } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { ChapterMeta, SnapshotModalRequest } from "@/types/models";
@@ -41,6 +43,7 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
 
 const drawerChapterRef = ref<InstanceType<typeof MobileDrawerChapterPreview> | null>(null);
 const drawerEntityEditorRef = ref<InstanceType<typeof EntityTabEditor> | null>(null);
@@ -202,6 +205,21 @@ function openDrawerDetailMoreMenu(event: MouseEvent) {
           action: async () => {
             const req = await drawerChapterRef.value?.getSnapshotRequest();
             if (req) emit("open-snapshots", req);
+          },
+        },
+        {
+          id: "drawer-ch-export",
+          label: "导出章节",
+          icon: Upload,
+          action: () => {
+            if (!ws.currentBook) return;
+            launcher.openTransfer({
+              mode: "export-chapters",
+              bookId: ws.currentBook.id,
+              bookTitle: ws.currentBook.title,
+              scope: { chapter: { chapterId: ch.id } },
+              scopeLabel: `章节：${ch.title}`,
+            });
           },
         },
         { type: "divider" },

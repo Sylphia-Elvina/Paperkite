@@ -13,6 +13,19 @@ export function outlineScopeToKey(scope: OutlineScope): string {
   return `chap:${scope.chapter.chapterId}`;
 }
 
+export function outlineScopeToSnapshotTargetId(scope: OutlineScope): string {
+  if ("book" in scope) return `book_${scope.book.outlineId}`;
+  if ("volume" in scope) return `vol_${scope.volume.volumeId}`;
+  return `chap_${scope.chapter.chapterId}`;
+}
+
+export function outlineScopeKeyToSnapshotTargetId(scopeKey: string): string {
+  if (scopeKey.startsWith("book:")) return `book_${scopeKey.slice("book:".length)}`;
+  if (scopeKey.startsWith("vol:")) return `vol_${scopeKey.slice("vol:".length)}`;
+  if (scopeKey.startsWith("chap:")) return `chap_${scopeKey.slice("chap:".length)}`;
+  return scopeKey;
+}
+
 export interface UseWorkspaceTabsDeps {
   currentBook: Ref<BookMeta | null>;
   entityById: ComputedRef<Map<string, EntityCard>>;

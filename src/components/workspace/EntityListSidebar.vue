@@ -1,34 +1,47 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
-  ArrowDown,
-  ArrowUp,
+  ArrowUpDown,
   BookOpen,
+  Check,
+  CheckSquare,
+  Download,
   GripVertical,
+  ListChecks,
+  MoreHorizontal,
   MoreVertical,
   Plus,
   Search,
+  Square,
   Tag,
   Trash2,
+  Upload,
 } from "@lucide/vue";
 import SingleLineTagRow from "@/components/common/SingleLineTagRow.vue";
+import BatchTagModal, { type BatchTagMode } from "@/components/workspace/BatchTagModal.vue";
 import CreateItemModal, { type CreateModalPayload } from "@/components/workspace/CreateItemModal.vue";
+import ListBatchActionBar, {
+  type BatchActionItem,
+} from "@/components/workspace/ListBatchActionBar.vue";
 import TagManagerModal from "@/components/workspace/TagManagerModal.vue";
 import { useListDragReorder } from "@/composables/useListDragReorder";
+import { useListSelection } from "@/composables/useListSelection";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { EntityCard } from "@/types/models";
 import { resolveEntityIcon } from "@/utils/entityIcons";
 import { formatErrorMessage } from "@/utils/error";
-import { moveIdInSubset, reorderSubsetInGlobalList } from "@/utils/listReorder";
+import { reorderSubsetInGlobalList } from "@/utils/listReorder";
 import { computeOrderedTags } from "@/utils/tags";
 
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
+const launcher = useModalLauncherStore();
 
 // "__all__" = all entities, "__untagged__" = no tags, otherwise tag name
 const activeTagGroup = computed<string>({
@@ -49,9 +62,23 @@ const filterText = computed<string>({
 
 const showTagManager = ref(false);
 const showCreateModal = ref(false);
+const showBatchTagModal = ref(false);
+const sortMode = ref(false);
+const menuTargetId = ref<string | null>(null);
 const listRef = ref<HTMLElement | null>(null);
 
+watch(
+  () => ctxMenu.menu,
+  (m) => {
+    if (!m) menuTargetId.value = null;
+  },
+);
+
 const isSearchFiltering = computed(() => filterText.value.trim().length > 0);
+
+const selection = useListSelection({
+  longPressEnabled: () => ui.isMobileViewport && !sortMode.value,
+});
 
 function openEntity(id: string) {
   if (ui.isMobileViewport) {
@@ -69,13 +96,14 @@ const orderedTags = computed(() =>
   computeOrderedTags(ws.entities, ws.currentBook?.entityTagOrder ?? []),
 );
 
+const allTagNames = computed(() => orderedTags.value.map((t) => t.name));
+
 const untaggedCount = computed(
   () => ws.entities.filter((e) => e.tags.length === 0).length,
 );
 
 const filteredEntities = computed(() => {
   const q = filterText.value.trim().toLowerCase();
-  // Preserve ws.entities global order directly without secondary sorting
   return ws.entities.filter((e) => {
     if (activeTagGroup.value === "__untagged__") {
       if (e.tags.length > 0) return false;
@@ -89,6 +117,12 @@ const filteredEntities = computed(() => {
       e.tags.some((t) => t.toLowerCase().includes(q))
     );
   });
+});
+
+const visibleEntityIds = computed(() => filteredEntities.value.map((e) => e.id));
+
+watch(visibleEntityIds, (ids) => {
+  selection.pruneToValid(ids);
 });
 
 function resolveSubsetMoveIndices(prevIds: string[], nextIds: string[]): [number, number] | null {
@@ -115,7 +149,9 @@ const {
 } = useListDragReorder<string>({
   listRef,
   getOrderedIds: () => filteredEntities.value.map((e) => e.id),
-  isDisabled: () => isSearchFiltering.value || filteredEntities.value.length <= 1,
+  isDisabled: () =>
+    selection.active.value || isSearchFiltering.value || filteredEntities.value.length <= 1,
+  disableTouchBodyDrag: () => true,
   onReorder: async (nextVisibleIds) => {
     const allIds = ws.entities.map((e) => e.id);
     const visibleIds = filteredEntities.value.map((e) => e.id);
@@ -130,26 +166,129 @@ const {
   },
 });
 
+function enterSelectionMode() {
+  sortMode.value = false;
+  selection.enter();
+}
+
+function enterSortMode() {
+  if (isSearchFiltering.value) {
+    ws.showToast("请先清空筛选关键词再调整顺序");
+    return;
+  }
+  selection.exit();
+  sortMode.value = true;
+}
+
+function exitActiveMode(): boolean {
+  if (showBatchTagModal.value) {
+    showBatchTagModal.value = false;
+    return true;
+  }
+  if (selection.active.value) {
+    selection.exit();
+    return true;
+  }
+  if (sortMode.value) {
+    sortMode.value = false;
+    return true;
+  }
+  return false;
+}
+
+function openImportEntities() {
+  if (!ws.currentBook) return;
+  launcher.openTransfer({
+    mode: "import-entities",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+  });
+}
+
+function openExportAllEntities() {
+  if (!ws.currentBook) return;
+  launcher.openTransfer({
+    mode: "export-entities",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+    entityIds: null,
+    scopeLabel: "全部设定",
+  });
+}
+
+function exportSingleEntity(card: EntityCard) {
+  if (!ws.currentBook) return;
+  launcher.openTransfer({
+    mode: "export-entities",
+    bookId: ws.currentBook.id,
+    bookTitle: ws.currentBook.title,
+    entityIds: [card.id],
+    scopeLabel: `设定：${card.name}`,
+  });
+}
+
+function openDesktopMoreMenu(event: MouseEvent) {
+  const btn = event.currentTarget as HTMLElement | null;
+  ctxMenu.toggleNearElement(
+    btn,
+    [
+      {
+        id: "ent-import",
+        label: "导入设定",
+        icon: Download,
+        action: () => openImportEntities(),
+      },
+      {
+        id: "ent-export-all",
+        label: "导出设定",
+        icon: Upload,
+        disabled: ws.entities.length === 0,
+        action: () => openExportAllEntities(),
+      },
+      { type: "divider" },
+      {
+        id: "ent-batch-select",
+        label: "批量选择",
+        icon: ListChecks,
+        disabled: filteredEntities.value.length === 0,
+        action: () => enterSelectionMode(),
+      },
+      {
+        id: "ent-sort-mode",
+        label: "调整顺序",
+        icon: ArrowUpDown,
+        disabled: isSearchFiltering.value || filteredEntities.value.length <= 1,
+        action: () => enterSortMode(),
+      },
+    ],
+    { align: "right", menuWidth: 176 },
+  );
+}
+
+function handleRowPointerDown(event: PointerEvent, card: EntityCard) {
+  if (selection.active.value) return;
+  if (ui.isMobileViewport && !sortMode.value) {
+    selection.onItemPointerDown(event, card.id);
+    return;
+  }
+  if (!sortMode.value) {
+    startPointerTrack(event, card.id, card.name);
+  }
+}
+
 function handleRowClick(id: string) {
-  if (consumeSuppressedClick()) return;
+  if (consumeSuppressedClick() || selection.shouldSuppressClick()) return;
+  if (sortMode.value) return;
+  if (selection.active.value) {
+    selection.toggle(id);
+    return;
+  }
   openEntity(id);
 }
 
 function handleTagDeleted(tag: string) {
   if (activeTagGroup.value === tag) {
     activeTagGroup.value = "__all__";
-  }
-}
-
-async function moveEntity(id: string, delta: -1 | 1) {
-  const allIds = ws.entities.map((e) => e.id);
-  const visibleIds = filteredEntities.value.map((e) => e.id);
-  const nextAll = moveIdInSubset(allIds, visibleIds, id, delta);
-  if (!nextAll) return;
-  try {
-    await ws.reorderEntities(nextAll);
-  } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
   }
 }
 
@@ -191,39 +330,23 @@ async function handleDeleteEntity(card: EntityCard) {
   await ws.deleteEntity(card.id);
 }
 
-function buildRowMenuItems(card: EntityCard, idx: number, mobile: boolean): ContextMenuEntry[] {
+function buildRowMenuItems(card: EntityCard, mobile: boolean): ContextMenuEntry[] {
   const items: ContextMenuEntry[] = [];
-  if (mobile) {
-    if (!isSearchFiltering.value) {
-      items.push(
-        {
-          id: "ent-move-up",
-          label: "上移",
-          icon: ArrowUp,
-          disabled: idx <= 0,
-          action: () => moveEntity(card.id, -1),
-        },
-        {
-          id: "ent-move-down",
-          label: "下移",
-          icon: ArrowDown,
-          disabled: idx >= filteredEntities.value.length - 1,
-          action: () => moveEntity(card.id, 1),
-        },
-        { type: "divider" },
-      );
-    }
-  } else {
-    items.push(
-      {
-        id: "ent-open",
-        label: "打开设定",
-        icon: BookOpen,
-        action: () => openEntity(card.id),
-      },
-      { type: "divider" },
-    );
+  if (!mobile) {
+    items.push({
+      id: "ent-open",
+      label: "打开设定",
+      icon: BookOpen,
+      action: () => openEntity(card.id),
+    });
   }
+  items.push({
+    id: "ent-export-single",
+    label: "导出设定",
+    icon: Upload,
+    action: () => exportSingleEntity(card),
+  });
+  items.push({ type: "divider" });
   items.push({
     id: "ent-delete",
     label: "删除设定",
@@ -234,25 +357,104 @@ function buildRowMenuItems(card: EntityCard, idx: number, mobile: boolean): Cont
   return items;
 }
 
-function handleEntityContextMenu(event: MouseEvent, card: EntityCard, idx: number) {
-  if (ui.isMobileViewport) {
+function handleEntityContextMenu(event: MouseEvent, card: EntityCard) {
+  if (ui.isMobileViewport || selection.active.value || sortMode.value) {
     event.preventDefault();
     return;
   }
-  ctxMenu.open(event, buildRowMenuItems(card, idx, false));
+  menuTargetId.value = card.id;
+  ctxMenu.open(event, buildRowMenuItems(card, false));
 }
 
-function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) {
+function handleOpenMobileMenu(event: MouseEvent, card: EntityCard) {
+  menuTargetId.value = card.id;
   ctxMenu.toggleNearElement(
     event.currentTarget as HTMLElement,
-    buildRowMenuItems(card, idx, true),
+    buildRowMenuItems(card, true),
+    { align: "right" },
   );
+  if (!ctxMenu.menu) {
+    menuTargetId.value = null;
+  }
 }
+
+// ---------- Batch Actions ----------
+const batchActions = computed<BatchActionItem[]>(() => [
+  {
+    id: "ent-batch-tag",
+    label: "改标签",
+    icon: Tag,
+    onClick: () => {
+      showBatchTagModal.value = true;
+    },
+  },
+  {
+    id: "ent-batch-export",
+    label: "导出",
+    icon: Upload,
+    onClick: () => {
+      if (!ws.currentBook || selection.selectedCount.value === 0) return;
+      const ids = Array.from(selection.selectedIds.value);
+      launcher.openTransfer({
+        mode: "export-entities",
+        bookId: ws.currentBook.id,
+        bookTitle: ws.currentBook.title,
+        entityIds: ids,
+        scopeLabel: `已选 ${ids.length} 条设定`,
+      });
+    },
+  },
+  {
+    id: "ent-batch-delete",
+    label: "删除",
+    icon: Trash2,
+    danger: true,
+    onClick: () => handleBatchDeleteEntities(),
+  },
+]);
+
+async function handleBatchTagConfirm(payload: { mode: BatchTagMode; tags: string[] }) {
+  showBatchTagModal.value = false;
+  const ids = Array.from(selection.selectedIds.value);
+  if (ids.length === 0) return;
+  await ws.batchUpdateEntityTags(ids, payload.mode, payload.tags);
+  selection.exit();
+}
+
+async function handleBatchDeleteEntities() {
+  const ids = Array.from(selection.selectedIds.value);
+  if (ids.length === 0) return;
+  const ok = await dialog.confirm({
+    title: "批量删除设定",
+    message: `确定将已选的 ${ids.length} 条设定移入回收站吗？`,
+    confirmText: "移入回收站",
+    danger: true,
+  });
+  if (!ok) return;
+  await ws.batchDeleteEntities(ids);
+  selection.exit();
+}
+
+defineExpose({
+  enterSelectionMode,
+  enterSortMode,
+  exitActiveMode,
+  openImportEntities,
+  openExportAllEntities,
+});
 </script>
 
 <template>
   <div class="side-panel">
-    <div class="panel-head" :class="{ mobile: ui.isMobileViewport }">
+    <div v-if="sortMode" class="panel-head head-mode-bar" :class="{ mobile: ui.isMobileViewport }">
+      <span class="mode-label">按住右侧抓手拖动排序</span>
+      <button class="mode-done-btn" @click="sortMode = false">
+        <Check :size="14" />
+        <span>完成</span>
+      </button>
+    </div>
+
+    <div v-else class="panel-head" :class="{ mobile: ui.isMobileViewport }">
       <span class="panel-title">设定集</span>
       <div class="head-actions">
         <template v-if="ui.isMobileViewport">
@@ -296,6 +498,15 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
           >
             <Plus :size="15" />
           </button>
+          <button
+            type="button"
+            class="tiny-btn"
+            title="设定更多操作"
+            aria-label="设定更多操作"
+            @click.stop="openDesktopMoreMenu($event)"
+          >
+            <MoreHorizontal :size="15" />
+          </button>
         </template>
       </div>
     </div>
@@ -305,7 +516,7 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
       <input v-model="filterText" class="s-input" type="text" placeholder="筛选名称、别名或标签" />
     </div>
 
-    <!-- Wrapping Tag Group Bar (vertical expansion, no horizontal scrolling, no # prefix) -->
+    <!-- Wrapping Tag Group Bar -->
     <div class="tag-pills">
       <button
         type="button"
@@ -347,24 +558,33 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
         {{ ui.isMobileViewport ? "暂无匹配设定，点击右上角「新建」创建。" : "暂无匹配设定，点击右上角「+」创建。" }}
       </div>
       <div
-        v-for="(card, idx) in filteredEntities"
+        v-for="card in filteredEntities"
         :key="card.id"
         role="button"
         tabindex="0"
         class="list-row"
         :class="{
-          active: ws.activeTab?.kind === 'entity' && ws.activeTab.id === card.id,
+          active: !selection.active.value && ws.activeTab?.kind === 'entity' && ws.activeTab.id === card.id,
+          selected: selection.active.value && selection.isSelected(card.id),
+          'is-menu-target': menuTargetId === card.id,
           dragging: isDragging(card.id),
           'drop-before': isDropState(card.id, 'before'),
           'drop-after': isDropState(card.id, 'after'),
         }"
         :data-drag-item-id="card.id"
-        @pointerdown="startPointerTrack($event, card.id, card.name)"
+        @pointerdown="handleRowPointerDown($event, card)"
+        @pointermove="selection.onItemPointerMove($event)"
+        @pointerup="selection.onItemPointerEnd($event)"
+        @pointercancel="selection.onItemPointerEnd($event)"
         @click="handleRowClick(card.id)"
         @keydown.enter.self="handleRowClick(card.id)"
         @keydown.space.self.prevent="handleRowClick(card.id)"
-        @contextmenu="handleEntityContextMenu($event, card, idx)"
+        @contextmenu="handleEntityContextMenu($event, card)"
       >
+        <span v-if="selection.active.value" class="select-check" :class="{ checked: selection.isSelected(card.id) }">
+          <CheckSquare v-if="selection.isSelected(card.id)" :size="16" />
+          <Square v-else :size="16" />
+        </span>
         <div class="row-icon-box" :class="`tone-${card.colorToken || 'character'}`">
           <component :is="resolveEntityIcon(card.icon)" :size="14" />
         </div>
@@ -377,18 +597,38 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
           />
         </div>
         <button
-          v-if="ui.isMobileViewport"
+          v-if="sortMode"
+          type="button"
+          class="drag-handle-btn"
+          title="按住拖动排序"
+          @click.stop
+          @pointerdown.stop="startPointerTrack($event, card.id, card.name, { fromHandle: true })"
+        >
+          <GripVertical :size="15" />
+        </button>
+        <button
+          v-else-if="ui.isMobileViewport && !selection.active.value"
           type="button"
           class="row-more-btn"
           title="更多操作"
           aria-label="更多操作"
           @pointerdown.stop
-          @click.stop="handleOpenMobileMenu($event, card, idx)"
+          @click.stop="handleOpenMobileMenu($event, card)"
         >
           <MoreVertical :size="14" />
         </button>
       </div>
     </div>
+
+    <ListBatchActionBar
+      v-if="selection.active.value"
+      :selected-count="selection.selectedCount.value"
+      :all-selected="selection.isAllSelected(visibleEntityIds)"
+      :total-count="visibleEntityIds.length"
+      :actions="batchActions"
+      @toggle-all="selection.toggleAll(visibleEntityIds)"
+      @exit="selection.exit()"
+    />
 
     <Teleport to="body">
       <div
@@ -413,6 +653,15 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
       kind="entity"
       @close="showTagManager = false"
       @tag-deleted="handleTagDeleted"
+    />
+
+    <BatchTagModal
+      v-if="showBatchTagModal"
+      :selected-count="selection.selectedCount.value"
+      :existing-tags="allTagNames"
+      item-label="设定"
+      @confirm="handleBatchTagConfirm"
+      @close="showBatchTagModal = false"
     />
   </div>
 </template>
@@ -439,6 +688,29 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
 
 .panel-head.mobile {
   height: 46px;
+}
+
+.panel-head.head-mode-bar {
+  background: var(--accent-soft);
+}
+
+.mode-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.mode-done-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .panel-title {
@@ -600,6 +872,15 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
   background: var(--bg-active);
 }
 
+.list-row.selected {
+  background: var(--accent-soft);
+}
+
+.list-row.is-menu-target {
+  background: var(--bg-hover) !important;
+  transition: none !important;
+}
+
 .list-row.dragging {
   opacity: 0.42;
   touch-action: none;
@@ -619,11 +900,23 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
 }
 
 .list-row.drop-before::before {
-  top: -3px;
+  top: -1px;
 }
 
 .list-row.drop-after::after {
-  bottom: -3px;
+  bottom: -1px;
+}
+
+.select-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.select-check.checked {
+  color: var(--accent);
 }
 
 .row-icon-box {
@@ -634,23 +927,26 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
-.row-icon-box.tone-location {
-  background: var(--entity-location-bg);
-  color: #0284c7;
+.row-icon-box.tone-character {
+  background: var(--hl-character-bg, rgba(37, 99, 235, 0.12));
+  color: var(--hl-character-fg, #2563eb);
+}
+
+.row-icon-box.tone-place {
+  background: var(--hl-place-bg, rgba(5, 150, 105, 0.12));
+  color: var(--hl-place-fg, #059669);
+}
+
+.row-icon-box.tone-item {
+  background: var(--hl-item-bg, rgba(217, 119, 6, 0.12));
+  color: var(--hl-item-fg, #d97706);
 }
 
 .row-icon-box.tone-faction {
-  background: var(--entity-faction-bg);
-  color: #059669;
-}
-
-.row-icon-box.tone-artifact {
-  background: var(--entity-artifact-bg);
-  color: #d97706;
+  background: var(--hl-faction-bg, rgba(124, 58, 237, 0.12));
+  color: var(--hl-faction-fg, #7c3aed);
 }
 
 .row-content {
@@ -658,7 +954,7 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .row-name {
@@ -670,10 +966,11 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
   white-space: nowrap;
 }
 
-.row-more-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
+.row-more-btn,
+.drag-handle-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -681,33 +978,37 @@ function handleOpenMobileMenu(event: MouseEvent, card: EntityCard, idx: number) 
   flex-shrink: 0;
 }
 
-.row-more-btn:active {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+.drag-handle-btn {
+  cursor: grab;
+  touch-action: none;
+  color: var(--text-secondary);
 }
 
+.drag-handle-btn:active {
+  cursor: grabbing;
+  color: var(--accent);
+}
+</style>
+
+<style>
 .sidebar-drag-ghost {
   position: fixed;
-  z-index: 300;
+  z-index: 9999;
   pointer-events: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   max-width: 220px;
   padding: 6px 10px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--accent);
   box-shadow: var(--shadow-popover);
-  color: var(--text-primary);
   font-size: 12.5px;
   font-weight: 500;
-  opacity: 0.94;
-}
-
-.sidebar-drag-ghost span {
+  color: var(--text-primary);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 </style>

@@ -220,11 +220,18 @@ describe("ui store privacy & persistence", () => {
   });
 
   it("syncs privacy CSS variables to documentElement and appends privacy to legacy tool order", async () => {
-    storage.setItem("paperkite.ui.quickToolsOrder", JSON.stringify(["copy", "pure", "plot"]));
+    storage.setItem(
+      "paperkite.ui.quickToolsOrder",
+      JSON.stringify(["copy", "transfer", "pure", "plot"]),
+    );
+    storage.setItem("paperkite.ui.quickToolsHidden", JSON.stringify(["transfer", "plot"]));
     setActivePinia(createPinia());
 
     const ui = useUiStore();
     expect(ui.quickToolOrder).toContain("privacy");
+    expect(ui.quickToolOrder).not.toContain("transfer");
+    expect(ui.hiddenQuickTools).not.toContain("transfer");
+    expect(ui.hiddenQuickTools).toContain("plot");
 
     ui.setPrivacyBlurEnabled(true);
     ui.privacy.blurIntensity = 50;
