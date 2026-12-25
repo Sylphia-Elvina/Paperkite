@@ -5,9 +5,10 @@ import { api } from "@/api/tauri";
 import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
+import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import type { SnapshotMeta, SnapshotModalRequest, SnapshotRecord } from "@/types/models";
 import { formatShortDateTime } from "@/utils/dateFormat";
-import { computeLineDiff } from "@/utils/diff";
+import { computeLineDiffResult } from "@/utils/diff";
 import { formatErrorMessage } from "@/utils/error";
 
 const MAX_MANUAL_QUOTA = 20;
@@ -82,10 +83,13 @@ const filteredSnapshots = computed(() => {
   return snapshots.value;
 });
 
-const diffLines = computed(() => {
-  if (!selectedRecord.value) return [];
-  return computeLineDiff(selectedRecord.value.content, liveCurrentContent.value);
+const diffResult = computed(() => {
+  if (!selectedRecord.value) return { lines: [], degraded: false };
+  return computeLineDiffResult(selectedRecord.value.content, liveCurrentContent.value);
 });
+
+const diffLines = computed(() => diffResult.value.lines);
+const diffDegraded = computed(() => diffResult.value.degraded);
 
 const diffSummary = computed(() => {
   let added = 0;
@@ -475,6 +479,7 @@ onMounted(() => {
                 <strong class="stat-del">-{{ diffSummary.removed }} 行</strong>
               </span>
             </div>
+            <DiffDegradedBanner v-if="viewMode === 'diff' && diffDegraded" />
 
             <div v-if="loadingRecord" class="empty-tip">正在读取快照内容…</div>
             <div v-else-if="viewMode === 'diff'" class="diff-box">
@@ -571,6 +576,7 @@ onMounted(() => {
                 <strong class="stat-del">-{{ diffSummary.removed }} 行</strong>
               </span>
             </div>
+            <DiffDegradedBanner v-if="selectedRecord && viewMode === 'diff' && diffDegraded" />
 
             <div v-if="loadingRecord || !selectedRecord" class="empty-tip">
               正在读取快照内容…

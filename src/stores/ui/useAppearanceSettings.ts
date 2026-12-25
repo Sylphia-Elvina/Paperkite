@@ -1,5 +1,10 @@
 import { computed, ref, watch } from "vue";
 import {
+  normalizeBlankLineMode,
+  type DocumentFormatRule,
+  type ParagraphBlankLineMode,
+} from "@/editor/novelFormatting";
+import {
   DEFAULT_PRIVACY_SETTINGS,
   VALID_PRIVACY_SCOPES,
   calcPrivacyFadeMix,
@@ -20,6 +25,10 @@ import {
 export type DayThemeMode = "light" | "paper";
 export type ThemeMode = DayThemeMode | "dark";
 export type FontPreset = "sans" | "serif" | "kai";
+export type DocumentFormattingKind = "chapter" | "outline" | "note";
+export type DocumentFormattingMap = Record<DocumentFormattingKind, DocumentFormatRule>;
+
+export type { DocumentFormatRule, ParagraphBlankLineMode };
 
 export interface TypographySettings {
   fontPreset: FontPreset;
@@ -27,27 +36,64 @@ export interface TypographySettings {
   lineHeight: number;
   paragraphSpacing: number;
   maxWidth: number;
-  firstLineIndent: boolean;
-  paragraphBlankLine: boolean;
+  docFormatting: DocumentFormattingMap;
 }
 
 const STORAGE_THEME_KEY = "paperkite.ui.theme";
 const STORAGE_DAY_THEME_KEY = "paperkite.ui.dayTheme";
 const STORAGE_TYPOGRAPHY_KEY = "paperkite.ui.typography";
 const STORAGE_TYPOGRAPHY_VERSION_KEY = "paperkite.ui.typographyVersion";
-const CURRENT_TYPOGRAPHY_VERSION = 2;
+const CURRENT_TYPOGRAPHY_VERSION = 3;
 const STORAGE_PURE_MODE_KEY = "paperkite.ui.pureMode";
 const STORAGE_PRIVACY_KEY = "paperkite.ui.privacyMode";
 
-const DEFAULT_TYPOGRAPHY: TypographySettings = {
-  fontPreset: "sans",
-  fontSize: 16,
-  lineHeight: 1.75,
-  paragraphSpacing: 0.1,
-  maxWidth: 720,
+export const DEFAULT_DOC_FORMAT_RULE: DocumentFormatRule = {
   firstLineIndent: true,
-  paragraphBlankLine: true,
+  paragraphBlankLine: "single",
 };
+
+export function createDefaultDocFormatting(): DocumentFormattingMap {
+  return {
+    chapter: { ...DEFAULT_DOC_FORMAT_RULE },
+    outline: { ...DEFAULT_DOC_FORMAT_RULE },
+    note: { ...DEFAULT_DOC_FORMAT_RULE },
+  };
+}
+
+export function formatBlankLineModeLabel(mode: ParagraphBlankLineMode): string {
+  switch (mode) {
+    case "none":
+      return "不空行";
+    case "single":
+      return "空一行";
+    case "multiple":
+      return "空多行";
+  }
+}
+
+function createDefaultTypography(): TypographySettings {
+  return {
+    fontPreset: "sans",
+    fontSize: 16,
+    lineHeight: 1.75,
+    paragraphSpacing: 0.1,
+    maxWidth: 720,
+    docFormatting: createDefaultDocFormatting(),
+  };
+}
+
+function sanitizeDocFormatRule(
+  raw: Partial<DocumentFormatRule> | undefined,
+  fallback: DocumentFormatRule = DEFAULT_DOC_FORMAT_RULE,
+): DocumentFormatRule {
+  return {
+    firstLineIndent:
+      typeof raw?.firstLineIndent === "boolean" ? raw.firstLineIndent : fallback.firstLineIndent,
+    paragraphBlankLine: normalizeBlankLineMode(
+      raw?.paragraphBlankLine ?? fallback.paragraphBlankLine,
+    ),
+  };
+}
 
 function loadDayTheme(): DayThemeMode {
   const saved = readStorageString(STORAGE_DAY_THEME_KEY);
@@ -61,27 +107,70 @@ function loadTheme(fallbackDay: DayThemeMode): ThemeMode {
   return fallbackDay;
 }
 
+interface LegacyTypographyStored extends Partial<TypographySettings> {
+  firstLineIndent?: boolean;
+  paragraphBlankLine?: boolean | ParagraphBlankLineMode;
+}
+
 function loadTypography(): TypographySettings {
   try {
     const raw = localStorage.getItem(STORAGE_TYPOGRAPHY_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<TypographySettings>;
-      const merged: TypographySettings = { ...DEFAULT_TYPOGRAPHY, ...parsed };
+      const parsed = JSON.parse(raw) as LegacyTypographyStored;
+      const defaults = createDefaultTypography();
       const savedVersion = Number(localStorage.getItem(STORAGE_TYPOGRAPHY_VERSION_KEY) ?? "0");
-      if (savedVersion < CURRENT_TYPOGRAPHY_VERSION) {
-        // Smoothly migrate legacy defaults when introducing blank-line paragraph separation
+
+      const legacyChapterFallback: DocumentFormatRule = {
+        firstLineIndent:
+          typeof parsed.firstLineIndent === "boolean"
+            ? parsed.firstLineIndent
+            : DEFAULT_DOC_FORMAT_RULE.firstLineIndent,
+        paragraphBlankLine: normalizeBlankLineMode(
+          parsed.paragraphBlankLine ?? DEFAULT_DOC_FORMAT_RULE.paragraphBlankLine,
+        ),
+      };
+
+      const rawMap = parsed.docFormatting;
+      const docFormatting: DocumentFormattingMap = {
+        chapter: sanitizeDocFormatRule(rawMap?.chapter, legacyChapterFallback),
+        outline: sanitizeDocFormatRule(rawMap?.outline, DEFAULT_DOC_FORMAT_RULE),
+        note: sanitizeDocFormatRule(rawMap?.note, DEFAULT_DOC_FORMAT_RULE),
+      };
+
+      const merged: TypographySettings = {
+        fontPreset:
+          parsed.fontPreset === "sans" ||
+          parsed.fontPreset === "serif" ||
+          parsed.fontPreset === "kai"
+            ? parsed.fontPreset
+            : defaults.fontPreset,
+        fontSize: typeof parsed.fontSize === "number" ? parsed.fontSize : defaults.fontSize,
+        lineHeight:
+          typeof parsed.lineHeight === "number" ? parsed.lineHeight : defaults.lineHeight,
+        paragraphSpacing:
+          typeof parsed.paragraphSpacing === "number"
+            ? parsed.paragraphSpacing
+            : defaults.paragraphSpacing,
+        maxWidth: typeof parsed.maxWidth === "number" ? parsed.maxWidth : defaults.maxWidth,
+        docFormatting,
+      };
+
+      if (savedVersion < 2) {
         if (parsed.paragraphBlankLine === undefined) {
           if (parsed.lineHeight === 1.9) {
-            merged.lineHeight = DEFAULT_TYPOGRAPHY.lineHeight;
+            merged.lineHeight = defaults.lineHeight;
           }
           if (parsed.paragraphSpacing === 0.9) {
-            merged.paragraphSpacing = DEFAULT_TYPOGRAPHY.paragraphSpacing;
+            merged.paragraphSpacing = defaults.paragraphSpacing;
           }
         }
         if (parsed.paragraphSpacing === 0.2) {
-          merged.paragraphSpacing = DEFAULT_TYPOGRAPHY.paragraphSpacing;
+          merged.paragraphSpacing = defaults.paragraphSpacing;
         }
+      }
+      if (savedVersion < CURRENT_TYPOGRAPHY_VERSION) {
         writeStorageString(STORAGE_TYPOGRAPHY_VERSION_KEY, String(CURRENT_TYPOGRAPHY_VERSION));
+        writeStorageJson(STORAGE_TYPOGRAPHY_KEY, merged);
       }
       return merged;
     }
@@ -89,7 +178,7 @@ function loadTypography(): TypographySettings {
   } catch {
     // Ignore malformed saved settings
   }
-  return { ...DEFAULT_TYPOGRAPHY };
+  return createDefaultTypography();
 }
 
 function loadPrivacySettings(): PrivacyModeSettings {
@@ -309,8 +398,26 @@ export function useAppearanceSettings() {
     };
   }
 
+  function getDocFormatRule(kind: DocumentFormattingKind): DocumentFormatRule {
+    return typography.value.docFormatting[kind] ?? DEFAULT_DOC_FORMAT_RULE;
+  }
+
+  function updateDocFormatRule(kind: DocumentFormattingKind, patch: Partial<DocumentFormatRule>) {
+    const current = getDocFormatRule(kind);
+    typography.value.docFormatting[kind] = {
+      firstLineIndent:
+        typeof patch.firstLineIndent === "boolean"
+          ? patch.firstLineIndent
+          : current.firstLineIndent,
+      paragraphBlankLine:
+        patch.paragraphBlankLine !== undefined
+          ? normalizeBlankLineMode(patch.paragraphBlankLine)
+          : current.paragraphBlankLine,
+    };
+  }
+
   function resetTypography() {
-    typography.value = { ...DEFAULT_TYPOGRAPHY };
+    typography.value = createDefaultTypography();
   }
 
   return {
@@ -328,6 +435,8 @@ export function useAppearanceSettings() {
     setPrivacyFadeEnabled,
     setPrivacyBlurEnabled,
     resetPrivacySettings,
+    getDocFormatRule,
+    updateDocFormatRule,
     resetTypography,
   };
 }

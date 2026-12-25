@@ -230,10 +230,7 @@ function handleInsertPunctuation(snippet: string, cursorOffsetFromEnd: number) {
 
 function handleFormatChapter() {
   if (!novelEditorRef.value) return;
-  const changed = novelEditorRef.value.formatContent({
-    firstLineIndent: ui.typography.firstLineIndent,
-    paragraphBlankLine: ui.typography.paragraphBlankLine,
-  });
+  const changed = novelEditorRef.value.formatContent(ui.typography.docFormatting.chapter);
   ws.showToast(changed ? "已完成一键排版（可点击撤销还原）" : "当前排版已规范，无需调整");
 }
 
@@ -389,6 +386,7 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
                   placeholder="记录本章大纲要点……"
                   :pure-mode="ui.pureMode || ui.isPrivacyActive"
                   :privacy-config="plotPrivacyConfig"
+                  :format-rule="ui.typography.docFormatting.outline"
                   :entity-matcher="ws.entityMatcher"
                   @update:model-value="ws.updateChapterOutlineDraft"
                   @entity-cursor-hit="handleCursorEntityHit"
@@ -404,8 +402,7 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
           variant="novel"
           :pure-mode="ui.pureMode || ui.isPrivacyActive"
           :privacy-config="bodyPrivacyConfig"
-          :first-line-indent="ui.typography.firstLineIndent"
-          :paragraph-blank-line="ui.typography.paragraphBlankLine"
+          :format-rule="ui.typography.docFormatting.chapter"
           :entity-matcher="ws.entityMatcher"
           @focusin="privacyFocusTarget = 'body'"
           @update:model-value="ws.updateChapterDraft"

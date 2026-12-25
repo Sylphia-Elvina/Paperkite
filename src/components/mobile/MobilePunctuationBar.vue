@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowUpRight, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from "@lucide/vue";
 import { computeKeyboardOffsetPx, useAndroidImeState } from "@/composables/useAndroidImeState";
+import { usePointerDragStateMachine } from "@/composables/usePointerDragStateMachine";
 import { punctuationCursorOffset, useUiStore } from "@/stores/ui";
 import type { EntityCard } from "@/types/models";
 import { reorderChipList } from "@/utils/chipReorder";
@@ -27,99 +28,36 @@ const showCustomize = ref(false);
 const customInput = ref("");
 const punctScrollRef = ref<HTMLElement | null>(null);
 
-interface PunctTapSession {
-  pointerId: number;
-  sym: string;
-  startX: number;
-  startY: number;
-  startScrollLeft: number;
-  moved: boolean;
-}
-
-const PUNCT_DRAG_THRESHOLD_PX = 8;
-const PUNCT_SCROLL_THRESHOLD_PX = 2;
-let activePunctTap: PunctTapSession | null = null;
+const punctTapGesture = usePointerDragStateMachine<{ sym: string }>({
+  mouseMoveActivatePx: Number.POSITIVE_INFINITY,
+  handleMoveActivatePx: Number.POSITIVE_INFINITY,
+  touchCancelMovePx: 12,
+  mouseLongPressMs: 0,
+  touchLongPressMs: 0,
+  scrollCancelPx: 8,
+  scrollContainer: () => punctScrollRef.value,
+  enableEscapeCancel: false,
+  enableVibrate: false,
+  suppressClickMode: "none",
+  applyBodyDraggingStyle: false,
+  onTap: (session) => {
+    handleInsert(session.meta.sym);
+  },
+});
 
 function onPunctPointerDown(event: PointerEvent, sym: string) {
-  if (event.button !== 0) return;
-  activePunctTap = {
-    pointerId: event.pointerId,
-    sym,
-    startX: event.clientX,
-    startY: event.clientY,
-    startScrollLeft: punctScrollRef.value?.scrollLeft ?? 0,
-    moved: false,
-  };
+  punctTapGesture.start(event, { sym });
 }
 
-function onPunctPointerMove(event: PointerEvent) {
-  if (!activePunctTap || event.pointerId !== activePunctTap.pointerId) return;
-  if (activePunctTap.moved) return;
-  const dist = Math.hypot(
-    event.clientX - activePunctTap.startX,
-    event.clientY - activePunctTap.startY,
-  );
-  const scrollDelta = Math.abs(
-    (punctScrollRef.value?.scrollLeft ?? activePunctTap.startScrollLeft) -
-      activePunctTap.startScrollLeft,
-  );
-  if (dist >= PUNCT_DRAG_THRESHOLD_PX || scrollDelta >= PUNCT_SCROLL_THRESHOLD_PX) {
-    activePunctTap.moved = true;
-  }
-}
-
-function onPunctPointerUp(event: PointerEvent) {
-  if (!activePunctTap || event.pointerId !== activePunctTap.pointerId) return;
-  const session = activePunctTap;
-  activePunctTap = null;
-  const dist = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
-  const scrollDelta = Math.abs(
-    (punctScrollRef.value?.scrollLeft ?? session.startScrollLeft) - session.startScrollLeft,
-  );
-  if (
-    session.moved ||
-    dist >= PUNCT_DRAG_THRESHOLD_PX ||
-    scrollDelta >= PUNCT_SCROLL_THRESHOLD_PX
-  ) {
-    return;
-  }
-  handleInsert(session.sym);
-}
-
-function cancelPunctTap() {
-  activePunctTap = null;
-}
-
-interface ChipDragSession {
+interface ChipDragMeta {
   index: number;
   label: string;
-  pointerId: number;
-  startX: number;
-  startY: number;
-  x: number;
-  y: number;
-  active: boolean;
 }
 
-const dragChip = ref<ChipDragSession | null>(null);
 const chipDrop = ref<{ index: number; position: "before" | "after" } | null>(null);
-let chipLongPressTimer: number | null = null;
-
-function clearChipLongPress() {
-  if (chipLongPressTimer !== null) {
-    window.clearTimeout(chipLongPressTimer);
-    chipLongPressTimer = null;
-  }
-}
-
-function onChipTouchMove(event: TouchEvent) {
-  if (dragChip.value?.active) {
-    event.preventDefault();
-  }
-}
 
 function updateChipDropTarget(clientX: number, clientY: number) {
-  const session = dragChip.value;
+  const session = chipDragGesture.session.value;
   if (!session || !session.active) return;
   const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
   const chipEl = el?.closest("[data-chip-index]") as HTMLElement | null;
@@ -128,7 +66,7 @@ function updateChipDropTarget(clientX: number, clientY: number) {
     return;
   }
   const targetIdx = Number(chipEl.dataset.chipIndex);
-  if (!Number.isInteger(targetIdx) || targetIdx === session.index) {
+  if (!Number.isInteger(targetIdx) || targetIdx === session.meta.index) {
     chipDrop.value = null;
     return;
   }
@@ -140,107 +78,63 @@ function updateChipDropTarget(clientX: number, clientY: number) {
   };
 }
 
-function activateChipDrag() {
-  if (!dragChip.value) return;
-  dragChip.value.active = true;
-  document.body.style.userSelect = "none";
-  try {
-    navigator.vibrate?.(10);
-  } catch {
-    // Ignore if unavailable
-  }
-  updateChipDropTarget(dragChip.value.x, dragChip.value.y);
-}
-
-function onChipPointerMove(event: PointerEvent) {
-  const session = dragChip.value;
-  if (!session || event.pointerId !== session.pointerId) return;
-  session.x = event.clientX;
-  session.y = event.clientY;
-
-  if (!session.active) {
-    const dist = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
-    if (event.pointerType === "touch") {
-      if (dist >= 8) {
-        cleanupChipDrag();
+const chipDragGesture = usePointerDragStateMachine<ChipDragMeta>({
+  ignoreTargetSelector: ".pm-chip-del",
+  mouseMoveActivatePx: 5,
+  touchCancelMovePx: 8,
+  mouseLongPressMs: 180,
+  touchLongPressMs: 260,
+  enableEscapeCancel: true,
+  enableVibrate: true,
+  vibrateMs: 10,
+  suppressClickMode: "none",
+  applyBodyDraggingStyle: { userSelect: "none" },
+  isDisabled: () => ui.mobilePunctuations.length <= 1,
+  onActivate: (session) => {
+    updateChipDropTarget(session.x, session.y);
+  },
+  onMove: (session) => {
+    updateChipDropTarget(session.x, session.y);
+  },
+  onEnd: (session, { wasActive }) => {
+    const target = chipDrop.value;
+    chipDrop.value = null;
+    if (wasActive && target) {
+      const reordered = reorderChipList(
+        ui.mobilePunctuations,
+        session.meta.index,
+        target.index,
+        target.position,
+      );
+      if (reordered) {
+        ui.mobilePunctuations = reordered;
       }
-      return;
     }
-    if (dist >= 5) {
-      clearChipLongPress();
-      activateChipDrag();
-    }
-    return;
-  }
+  },
+  onCancel: () => {
+    chipDrop.value = null;
+  },
+});
 
-  updateChipDropTarget(event.clientX, event.clientY);
-}
-
-function onChipPointerUp(event: PointerEvent) {
-  const session = dragChip.value;
-  if (!session || event.pointerId !== session.pointerId) return;
-  const wasActive = session.active;
-  const target = chipDrop.value;
-  cleanupChipDrag();
-
-  if (wasActive && target) {
-    const reordered = reorderChipList(
-      ui.mobilePunctuations,
-      session.index,
-      target.index,
-      target.position,
-    );
-    if (reordered) {
-      ui.mobilePunctuations = reordered;
-    }
-  }
-}
-
-function cleanupChipDrag() {
-  clearChipLongPress();
-  dragChip.value = null;
-  chipDrop.value = null;
-  document.body.style.userSelect = "";
-  window.removeEventListener("pointermove", onChipPointerMove);
-  window.removeEventListener("pointerup", onChipPointerUp);
-  window.removeEventListener("pointercancel", cleanupChipDrag);
-  window.removeEventListener("touchmove", onChipTouchMove);
-}
+const dragChip = computed(() => {
+  const s = chipDragGesture.session.value;
+  if (!s) return null;
+  return {
+    index: s.meta.index,
+    label: s.meta.label,
+    x: s.x,
+    y: s.y,
+    active: s.active,
+  };
+});
 
 function startChipPointerTrack(event: PointerEvent, index: number, label: string) {
-  if (event.button !== 0) return;
-  if (ui.mobilePunctuations.length <= 1) return;
-  const target = event.target as HTMLElement | null;
-  if (target?.closest(".pm-chip-del")) return;
-
-  cleanupChipDrag();
-  dragChip.value = {
-    index,
-    label,
-    pointerId: event.pointerId,
-    startX: event.clientX,
-    startY: event.clientY,
-    x: event.clientX,
-    y: event.clientY,
-    active: false,
-  };
-
-  const delay = event.pointerType === "touch" ? 260 : 180;
-  chipLongPressTimer = window.setTimeout(() => {
-    if (dragChip.value && !dragChip.value.active) {
-      activateChipDrag();
-    }
-  }, delay);
-
-  window.addEventListener("pointermove", onChipPointerMove);
-  window.addEventListener("pointerup", onChipPointerUp);
-  window.addEventListener("pointercancel", cleanupChipDrag);
-  window.addEventListener("touchmove", onChipTouchMove, { passive: false });
+  chipDragGesture.start(event, { index, label });
 }
 
 watch(showCustomize, (open) => {
   if (!open) {
-    cleanupChipDrag();
+    chipDragGesture.cancel();
   }
 });
 
@@ -264,8 +158,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  cleanupChipDrag();
-  cancelPunctTap();
+  chipDragGesture.cancel();
+  punctTapGesture.cancel();
   window.removeEventListener("resize", updateViewportInset);
   window.visualViewport?.removeEventListener("resize", updateViewportInset);
   window.visualViewport?.removeEventListener("scroll", updateViewportInset);
@@ -273,6 +167,10 @@ onBeforeUnmount(() => {
 
 function handleInsert(snippet: string) {
   emit("insert", snippet, punctuationCursorOffset(snippet));
+}
+
+function openBottomSheet() {
+  emit("open-bottom-sheet");
 }
 
 function handleOpenCapsule() {
@@ -328,17 +226,16 @@ function removePunctuation(idx: number) {
         class="punct-scroll"
         role="toolbar"
         aria-label="快捷标点栏"
-        @scroll="cancelPunctTap"
+        @scroll="punctTapGesture.cancel()"
       >
         <button
           v-for="(sym, idx) in ui.mobilePunctuations"
           :key="`${sym}-${idx}`"
           type="button"
           class="punct-btn"
+          tabindex="-1"
+          @mousedown.prevent
           @pointerdown.prevent="onPunctPointerDown($event, sym)"
-          @pointermove="onPunctPointerMove"
-          @pointerup="onPunctPointerUp"
-          @pointercancel="cancelPunctTap"
         >
           {{ sym }}
         </button>
@@ -346,6 +243,7 @@ function removePunctuation(idx: number) {
         <button
           type="button"
           class="punct-btn punct-config-btn"
+          tabindex="-1"
           title="自定义常用标点"
           @click="showCustomize = true"
         >
@@ -360,7 +258,7 @@ function removePunctuation(idx: number) {
         type="button"
         class="drawer-trigger-btn"
         title="打开工具、出场设定与外观抽屉"
-        @click="emit('open-bottom-sheet')"
+        @click="openBottomSheet"
       >
         <SlidersHorizontal :size="17" />
       </button>
@@ -526,6 +424,7 @@ function removePunctuation(idx: number) {
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
 }
 
 .punct-scroll::-webkit-scrollbar {

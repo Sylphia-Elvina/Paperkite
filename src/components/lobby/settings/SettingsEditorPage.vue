@@ -1,8 +1,15 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { RotateCcw } from "@lucide/vue";
-import { formatNovelContent } from "@/editor/novelFormatting";
-import { useUiStore, type FontPreset } from "@/stores/ui";
+import AppRangeSlider from "@/components/common/AppRangeSlider.vue";
+import { formatDocumentContent } from "@/editor/novelFormatting";
+import {
+  formatBlankLineModeLabel,
+  useUiStore,
+  type DocumentFormattingKind,
+  type FontPreset,
+  type ParagraphBlankLineMode,
+} from "@/stores/ui";
 
 const ui = useUiStore();
 
@@ -12,24 +19,44 @@ const fontOptions: Array<{ value: FontPreset; label: string }> = [
   { value: "kai", label: "霞鹜文楷" },
 ];
 
+const docKindOptions: Array<{ value: DocumentFormattingKind; label: string }> = [
+  { value: "chapter", label: "章节" },
+  { value: "outline", label: "大纲" },
+  { value: "note", label: "笔记" },
+];
+
+const blankLineOptions: Array<{ value: ParagraphBlankLineMode; label: string }> = [
+  { value: "none", label: "不空行" },
+  { value: "single", label: "空一行" },
+  { value: "multiple", label: "空多行" },
+];
+
+const activeDocKind = ref<DocumentFormattingKind>("chapter");
+
+const activeRule = computed(() => ui.typography.docFormatting[activeDocKind.value]);
+
+const activeDocLabel = computed(
+  () => docKindOptions.find((o) => o.value === activeDocKind.value)?.label ?? "章节",
+);
+
 const SAMPLE_BODY = [
   "清晨的微风拂过长街，石板路上还留着昨夜细雨的湿痕。远处钟声轻响，整座城镇在淡金色的日光里缓缓苏醒。",
+  "",
   "「今天的风势正好，适合出发。」同行者合上手中的记事簿，抬头望向天际舒展的云层，语气平静而笃定。",
+  "",
+  "",
   "行囊早已收拾妥当，未写完的篇章也在纸页间静静等待。随着车轮向前滚动，新的旅程在晨光中正式展开。",
 ].join("\n");
 
 const previewLines = computed(() =>
-  formatNovelContent(SAMPLE_BODY, {
-    firstLineIndent: ui.typography.firstLineIndent,
-    paragraphBlankLine: ui.typography.paragraphBlankLine,
-  }).split("\n"),
+  formatDocumentContent(SAMPLE_BODY, activeRule.value).split("\n"),
 );
 </script>
 
 <template>
   <section class="card">
     <div class="card-head-row">
-      <div class="card-title">正文排版</div>
+      <div class="card-title">基础阅读排版</div>
       <button class="btn-ghost small" @click="ui.resetTypography()">
         <RotateCcw :size="13" />
         <span>恢复默认排版</span>
@@ -43,6 +70,7 @@ const previewLines = computed(() =>
           <button
             v-for="opt in fontOptions"
             :key="opt.value"
+            type="button"
             class="seg-btn"
             :class="{ active: ui.typography.fontPreset === opt.value }"
             @click="ui.typography.fontPreset = opt.value"
@@ -52,66 +80,139 @@ const previewLines = computed(() =>
         </div>
       </div>
 
-      <label class="typo-item">
-        <div class="typo-label-row">
-          <span>字号</span>
-          <strong>{{ ui.typography.fontSize }}px</strong>
+      <AppRangeSlider
+        v-model="ui.typography.fontSize"
+        label="字号"
+        :value-text="`${ui.typography.fontSize}px`"
+        :min="13"
+        :max="24"
+        :step="1"
+      />
+
+      <AppRangeSlider
+        v-model="ui.typography.lineHeight"
+        label="行距"
+        :value-text="ui.typography.lineHeight.toFixed(2)"
+        :min="1.4"
+        :max="2.4"
+        :step="0.05"
+      />
+
+      <AppRangeSlider
+        v-model="ui.typography.paragraphSpacing"
+        label="段距"
+        :value-text="`${ui.typography.paragraphSpacing.toFixed(1)}em`"
+        :min="0"
+        :max="2.0"
+        :step="0.1"
+      />
+
+      <AppRangeSlider
+        v-model="ui.typography.maxWidth"
+        label="版心宽度"
+        :value-text="`${ui.typography.maxWidth}px`"
+        :min="560"
+        :max="960"
+        :step="20"
+      />
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head-row">
+      <div class="card-title">文档缩进与空行</div>
+      <span class="preview-meta">章节、大纲与笔记分别生效</span>
+    </div>
+
+    <div class="seg-group" role="tablist" aria-label="文档类型切换">
+      <button
+        v-for="opt in docKindOptions"
+        :key="opt.value"
+        type="button"
+        role="tab"
+        class="seg-btn"
+        :aria-selected="activeDocKind === opt.value"
+        :class="{ active: activeDocKind === opt.value }"
+        @click="activeDocKind = opt.value"
+      >
+        {{ opt.label }}
+      </button>
+    </div>
+
+    <div class="rule-panel">
+      <div class="switch-row">
+        <div class="switch-text">
+          <span class="switch-title">首行缩进</span>
+          <span class="switch-sub">纯视觉缩进两格，不影响正文纯文本内容</span>
         </div>
-        <input v-model.number="ui.typography.fontSize" type="range" min="13" max="24" step="1" />
-      </label>
+        <button
+          type="button"
+          class="pk-switch"
+          role="switch"
+          :aria-checked="activeRule.firstLineIndent"
+          :class="{ on: activeRule.firstLineIndent }"
+          @click="
+            ui.updateDocFormatRule(activeDocKind, {
+              firstLineIndent: !activeRule.firstLineIndent,
+            })
+          "
+        >
+          <span class="pk-switch-thumb" />
+        </button>
+      </div>
 
-      <label class="typo-item">
+      <div class="typo-item">
         <div class="typo-label-row">
-          <span>行距</span>
-          <strong>{{ ui.typography.lineHeight.toFixed(2) }}</strong>
+          <span>段落空行</span>
+          <strong>{{ formatBlankLineModeLabel(activeRule.paragraphBlankLine) }}</strong>
         </div>
-        <input v-model.number="ui.typography.lineHeight" type="range" min="1.4" max="2.4" step="0.05" />
-      </label>
-
-      <label class="typo-item">
-        <div class="typo-label-row">
-          <span>段距</span>
-          <strong>{{ ui.typography.paragraphSpacing.toFixed(1) }}em</strong>
+        <div class="seg-group" role="radiogroup" aria-label="段落空行模式">
+          <button
+            v-for="opt in blankLineOptions"
+            :key="opt.value"
+            type="button"
+            class="seg-btn"
+            :class="{ active: activeRule.paragraphBlankLine === opt.value }"
+            @click="
+              ui.updateDocFormatRule(activeDocKind, {
+                paragraphBlankLine: opt.value,
+              })
+            "
+          >
+            {{ opt.label }}
+          </button>
         </div>
-        <input
-          v-model.number="ui.typography.paragraphSpacing"
-          type="range"
-          min="0"
-          max="2.0"
-          step="0.1"
-        />
-      </label>
-
-      <label class="typo-item">
-        <div class="typo-label-row">
-          <span>版心宽度</span>
-          <strong>{{ ui.typography.maxWidth }}px</strong>
-        </div>
-        <input v-model.number="ui.typography.maxWidth" type="range" min="560" max="960" step="20" />
-      </label>
-
-      <label class="typo-item checkbox-item">
-        <input v-model="ui.typography.firstLineIndent" type="checkbox" />
-        <span>首行缩进</span>
-      </label>
-
-      <label class="typo-item checkbox-item">
-        <input v-model="ui.typography.paragraphBlankLine" type="checkbox" />
-        <span>段间空行</span>
-      </label>
+        <p class="rule-hint">
+          <template v-if="activeRule.paragraphBlankLine === 'single'">
+            每次换行自动执行两次换行；一键排版统一为段间空一行。
+          </template>
+          <template v-else-if="activeRule.paragraphBlankLine === 'multiple'">
+            正常单次换行，可自由留出多个空行；一键排版保留已有空行数。
+          </template>
+          <template v-else>
+            正常单次换行；一键排版自动移除段落间全部空行。
+          </template>
+        </p>
+      </div>
     </div>
   </section>
 
   <section class="card preview-card">
     <div class="card-head-row">
-      <div class="card-title">正文排版示例</div>
+      <div class="card-title">{{ activeDocLabel }}排版示例</div>
       <span class="preview-meta">
-        {{ ui.typography.fontSize }}px · 行距 {{ ui.typography.lineHeight.toFixed(2) }} · 版心 {{ ui.typography.maxWidth }}px
+        {{ ui.typography.fontSize }}px · 行距 {{ ui.typography.lineHeight.toFixed(2) }} ·
+        {{ activeRule.firstLineIndent ? "首行缩进" : "无缩进" }} ·
+        {{ formatBlankLineModeLabel(activeRule.paragraphBlankLine) }}
       </span>
     </div>
 
     <div class="preview-stage">
-      <article class="preview-canvas" aria-label="正文排版效果预览">
+      <article
+        class="preview-canvas"
+        :class="{ 'visual-indent': activeRule.firstLineIndent }"
+        aria-label="排版效果预览"
+      >
         <div
           v-for="(line, idx) in previewLines"
           :key="idx"
@@ -148,11 +249,12 @@ const previewLines = computed(() =>
 .typo-label-row {
   display: flex;
   justify-content: space-between;
+  align-items: center;
 }
 
 .typo-label-row strong {
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .seg-group {
@@ -169,6 +271,9 @@ const previewLines = computed(() =>
   border-radius: 4px;
   font-size: 12.5px;
   color: var(--text-secondary);
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .seg-btn.active {
@@ -178,14 +283,72 @@ const previewLines = computed(() =>
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
-.checkbox-item {
-  flex-direction: row;
+.rule-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 4px;
+}
+
+.switch-row {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  grid-column: 1 / -1;
-  cursor: pointer;
-  color: var(--text-primary);
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.switch-title {
   font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.switch-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.pk-switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+  transition: background var(--transition-fast);
+}
+
+.pk-switch.on {
+  background: var(--accent);
+}
+
+.pk-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-switch.on .pk-switch-thumb {
+  transform: translateX(16px);
+}
+
+.rule-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 .preview-card {
@@ -219,6 +382,11 @@ const previewLines = computed(() =>
 .preview-line {
   margin-bottom: var(--editor-paragraph-spacing);
   white-space: pre-wrap;
+  text-indent: 0;
+}
+
+.preview-canvas.visual-indent .preview-line:not(.empty) {
+  text-indent: 2em;
 }
 
 .preview-line:last-child {

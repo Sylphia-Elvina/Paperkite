@@ -23,7 +23,7 @@ import SettingsEditorPage from "@/components/lobby/settings/SettingsEditorPage.v
 import SettingsNumberingPage from "@/components/lobby/settings/SettingsNumberingPage.vue";
 import SettingsStoragePage from "@/components/lobby/settings/SettingsStoragePage.vue";
 import { useSyncStore } from "@/stores/sync";
-import { useUiStore, type FontPreset } from "@/stores/ui";
+import { formatBlankLineModeLabel, useUiStore, type FontPreset } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { formatErrorMessage } from "@/utils/error";
 import { formatNumberingPreview } from "@/utils/numbering";
@@ -254,8 +254,8 @@ async function handleManualSync() {
               <div class="entry-title">编辑器与排版</div>
               <div class="entry-sub">
                 {{ currentFontLabel }} · {{ ui.typography.fontSize }}px ·
-                {{ ui.typography.firstLineIndent ? "首行缩进" : "无缩进" }} ·
-                {{ ui.typography.paragraphBlankLine ? "段间空行" : "紧凑段落" }}
+                {{ ui.typography.docFormatting.chapter.firstLineIndent ? "首行缩进" : "无缩进" }} ·
+                {{ formatBlankLineModeLabel(ui.typography.docFormatting.chapter.paragraphBlankLine) }}
               </div>
             </div>
             <ChevronRight :size="16" class="entry-arrow" />

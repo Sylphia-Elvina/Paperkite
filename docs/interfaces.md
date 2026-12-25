@@ -11,7 +11,7 @@
 | `workspace.json`                                                                                                  | `WorkspaceIndex` (`src-tauri/src/models/workspace.rs`)                                             | `schemaVersion`, `books[]` (`id`, `title`, `status`, `updatedAt`, `order`, `totalWords`, `coverPath?`), `extensions`                                                                                                                  |
 | `profile.json`, `assets/avatar.*`, `books/<bookId>/cover.*`                                                       | `AuthorProfile` / `AuthorProfileView` (`src-tauri/src/models/workspace.rs`)                        | 本地作者笔名、签名、头像与书籍封面资产（纳入 WebDAV 同步白名单）                                                                                                                                                                                                  |
 | `books/<bookId>/book.json`                                                                                        | `BookMeta` (`src-tauri/src/models/book.rs`)                                                        | `schemaVersion`, `id`, `title`, `author`, `summary`, `status`, `volumes[]`, `bookOutlines[]`, `entityTagOrder[]`, `noteTagOrder[]`, `chapters[]` (`volumeId?`, `format`, `wordCount`, `hasConflict`), `extensions`（含可选单书 `numbering`） |
-| `books/<bookId>/chapters/<chapterId>.txt`                                                                         | UTF-8 纯文本 (`LF`)                                                                                   | 无格式标记正文，支持真实全角空格（`\u3000\u3000`）首行缩进，经 `atomic_write_bytes` 原子写入                                                                                                                                                                      |
+| `books/<bookId>/chapters/<chapterId>.txt`                                                                         | UTF-8 纯文本 (`LF`)                                                                                   | 无格式标记极致纯文本正文（编辑态采用纯视觉首行缩进，导出/复制按选项动态补全角空格），经 `atomic_write_bytes` 原子写入                                                                                                                                                                      |
 | `books/<bookId>/outlines/{book_*,vol_*,chap_*}.md`                                                                | `OutlineScope` (`src-tauri/src/models/book.rs`)                                                    | 三级大纲（`Book { outlineId }` / `Volume { volumeId }` / `Chapter { chapterId }`）Markdown 文本                                                                                                                                               |
 | `books/<bookId>/entities/<entityId>.json`                                                                         | `EntityCard` (`src-tauri/src/models/entity.rs`)                                                    | `schemaVersion`, `id`, `icon`, `name`, `aliases[]`, `highlightEnabled`, `colorToken`, `summaryFields[]`, `detailMarkdown`, `tags[]`, `order?`, `extensions`                                                                           |
 | `books/<bookId>/notes/<noteId>.json` | `NoteItem` (`src-tauri/src/models/note.rs`) | `schemaVersion`, `id`, `scope`（仅 `Book`）, `bookId`, `title`, `tags[]`, `order?`, `content`, `extensions` |
@@ -40,7 +40,7 @@
 
 ---
 
-## 3. Tauri IPC Commands 清单（78 个）
+## 3. Tauri IPC Commands 清单（79 个）
 
 > 前端统一经 `src/api/tauri.ts` 强类型调用；Rust 按业务域拆分在 `src-tauri/src/commands/{system,workspace,catalog,content,snapshot,trash,search,transfer,sync}.rs` 并统一经 `src-tauri/src/lib.rs` 注册，命令返回边界统一落错日志且错误序列化为 `{ code, message }`。
 
@@ -52,7 +52,7 @@
 | **Outline** | `create_book_outline`, `update_book_outline`, `delete_book_outline`, `reorder_book_outlines`, `read_outline`, `save_outline` | 多总纲 CRUD/排序及总纲 / 卷纲 / 章纲正文读写 |
 | **Entity** | `list_entities`, `save_entity`, `reorder_entities`, `delete_entity`, `find_entity_appearances` | 设定卡 CRUD/排序及基于 `aho-corasick` 的全书出场章节反查 |
 | **Note** | `list_notes`, `save_note`, `reorder_notes`, `delete_note` | 本书独立笔记 CRUD（支持全局排序与标签分组） |
-| **Snapshot** | `list_snapshots`, `read_snapshot`, `create_manual_snapshot`, `restore_snapshot`, `delete_snapshot` | 章节/大纲/笔记全文档快照列表（索引加速）、读取解压、手动留档、恢复前兜底留档与单条手动删除 |
+| **Snapshot** | `list_snapshots`, `read_snapshot`, `create_manual_snapshot`, `create_system_snapshot`, `restore_snapshot`, `delete_snapshot` | 章节/大纲/笔记全文档快照列表（索引加速）、读取解压、手动留档、批量操作前系统快照留档（归入自动配额）、恢复前兜底留档与单条手动删除 |
 | **Trash** | `list_trash`, `restore_trash_item`, `purge_trash_item`, `empty_trash`, `get_trash_config`, `set_trash_config` | 软删除回收站查看/还原/清理与本地自动清理保留天数配置 |
 | **Search & Transfer** | `search_workspace`, `search_book`, `replace_in_book`, `preview_import_txt`, `execute_import_txt`, `export_book`, `export_and_save`, `preview_import_book_bundle`, `execute_import_book_bundle`, `preview_import_entities`, `execute_import_entities`, `preview_import_outlines`, `execute_import_outlines`, `preview_import_notes`, `execute_import_notes` | 全库检索、书内多命中检索与按勾选文档批量替换、正则分章导入、双端原生路径导出（TXT/MD/整书 `.zip` 书包）以及设定/大纲/笔记结构化导入预览与执行 |
 | **Sync & Conflict** | `get_sync_config`, `save_sync_config`, `test_sync_connection`, `trigger_sync`, `get_sync_status`, `list_conflicts`, `resolve_conflict` | WebDAV 配置、连接测试、增量同步、状态查询、冲突列表与 Diff 解决 |

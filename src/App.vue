@@ -16,6 +16,7 @@ import TrashModal from "@/components/TrashModal.vue";
 import DesktopStatusBar from "@/components/shell/DesktopStatusBar.vue";
 import DesktopTopBar from "@/components/shell/DesktopTopBar.vue";
 import { getAppInfo, isTauriRuntime, type AppInfo } from "@/api/tauri";
+import { useGlobalImeDomSync } from "@/composables/useAndroidImeState";
 import { useAppBackNavigation } from "@/composables/useAppBackNavigation";
 import type { EntityHoverPayload } from "@/editor/entityHighlight";
 import { useContextMenuStore } from "@/stores/contextMenu";
@@ -39,6 +40,8 @@ const sync = useSyncStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 const launcher = useModalLauncherStore();
+
+useGlobalImeDomSync();
 
 const appInfo = ref<AppInfo | null>(null);
 const bookWorkspaceRef = ref<InstanceType<typeof BookWorkspaceView> | null>(null);

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft, RotateCcw, Shield, ShieldCheck } from "@lucide/vue";
+import AppRangeSlider from "@/components/common/AppRangeSlider.vue";
 import { useUiStore, type PrivacyFocusScope } from "@/stores/ui";
 
 withDefaults(
@@ -95,32 +96,24 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
 
         <Transition name="pk-collapse">
           <div v-if="ui.privacy.fadeEnabled" class="pp-slider-stack">
-            <label class="pp-slider-group">
-              <div class="pp-slider-head">
-                <span>聚焦区变淡强度</span>
-                <strong>{{ ui.privacy.focusFadeIntensity }}%</strong>
-              </div>
-              <input
-                v-model.number="ui.privacy.focusFadeIntensity"
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-              />
-            </label>
-            <label class="pp-slider-group">
-              <div class="pp-slider-head">
-                <span>非聚焦区变淡强度</span>
-                <strong>{{ ui.privacy.dimFadeIntensity }}%</strong>
-              </div>
-              <input
-                v-model.number="ui.privacy.dimFadeIntensity"
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-              />
-            </label>
+            <AppRangeSlider
+              v-model="ui.privacy.focusFadeIntensity"
+              label="聚焦区变淡强度"
+              :value-text="`${ui.privacy.focusFadeIntensity}%`"
+              :min="0"
+              :max="100"
+              :step="1"
+              divider-top
+            />
+            <AppRangeSlider
+              v-model="ui.privacy.dimFadeIntensity"
+              label="非聚焦区变淡强度"
+              :value-text="`${ui.privacy.dimFadeIntensity}%`"
+              :min="0"
+              :max="100"
+              :step="1"
+              divider-top
+            />
           </div>
         </Transition>
       </div>
@@ -145,19 +138,16 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
         </div>
 
         <Transition name="pk-collapse">
-          <label v-if="ui.privacy.blurEnabled" class="pp-slider-group">
-            <div class="pp-slider-head">
-              <span>模糊强度</span>
-              <strong>{{ ui.privacy.blurIntensity }}%</strong>
-            </div>
-            <input
-              v-model.number="ui.privacy.blurIntensity"
-              type="range"
-              min="1"
-              max="100"
-              step="1"
-            />
-          </label>
+          <AppRangeSlider
+            v-if="ui.privacy.blurEnabled"
+            v-model="ui.privacy.blurIntensity"
+            label="模糊强度"
+            :value-text="`${ui.privacy.blurIntensity}%`"
+            :min="1"
+            :max="100"
+            :step="1"
+            divider-top
+          />
         </Transition>
       </div>
 
@@ -367,34 +357,6 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.pp-slider-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.pp-slider-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.pp-slider-head strong {
-  color: var(--text-primary);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.pp-slider-group input[type="range"] {
-  width: 100%;
-  accent-color: var(--accent);
-  cursor: pointer;
 }
 
 .pp-scope-grid {

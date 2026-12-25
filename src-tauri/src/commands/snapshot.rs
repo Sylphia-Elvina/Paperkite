@@ -67,6 +67,22 @@ pub fn create_manual_snapshot(
 }
 
 #[tauri::command]
+pub fn create_system_snapshot(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+    chapter_id: Option<String>,
+    target_kind: Option<SnapshotTargetKind>,
+    target_id: Option<String>,
+    reason: String,
+) -> PaperkiteResult<bool> {
+    let res = (|| {
+        let target = resolve_snapshot_target(chapter_id, target_kind, target_id)?;
+        store.create_system_snapshot_for_target(&book_id, &target, &reason)
+    })();
+    log_cmd_result(res)
+}
+
+#[tauri::command]
 pub fn restore_snapshot(
     store: State<'_, WorkspaceStore>,
     book_id: String,

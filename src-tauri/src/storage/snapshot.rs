@@ -21,6 +21,13 @@ use crate::util::{normalize_line_endings, sha256_hex};
 
 pub const MAX_MANUAL_SNAPSHOTS_PER_TARGET: usize = 20;
 pub const MAX_AUTO_SNAPSHOTS_PER_TARGET: usize = 30;
+pub const ALLOWED_SYSTEM_SNAPSHOT_REASONS: &[&str] = &[
+    "pre-batch-format",
+    "before_replace",
+    "before_restore",
+    "pre-sync",
+    "pre-conflict-resolve",
+];
 const AUTO_SNAPSHOT_INTERVAL_SECS: i64 = 300;
 const AUTO_SNAPSHOT_WORD_DELTA: usize = 300;
 const SNAPSHOT_INDEX_FILE: &str = "index.json";
@@ -462,6 +469,25 @@ impl WorkspaceStore {
         prune_index_entries(&dir, &mut index);
         atomic_write_json(&dir.join(SNAPSHOT_INDEX_FILE), &index)?;
         Ok(true)
+    }
+
+    pub fn create_system_snapshot_for_target(
+        &self,
+        book_id: &str,
+        target: &SnapshotTarget,
+        reason: &str,
+    ) -> PaperkiteResult<bool> {
+        let reason = reason.trim();
+        if !ALLOWED_SYSTEM_SNAPSHOT_REASONS.contains(&reason) {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "不支持的系统快照原因: {reason}"
+            )));
+        }
+        let content = self.read_snapshot_target_content(book_id, target)?;
+        if content.trim().is_empty() {
+            return Ok(false);
+        }
+        self.maybe_create_snapshot_for_target(book_id, target, &content, true, reason)
     }
 
     pub fn list_snapshots_for_target(
@@ -1065,6 +1091,98 @@ mod tests {
             let after_del = store.list_snapshots_for_target(&bid, &target).unwrap();
             assert!(!after_del.iter().any(|item| item.id == manual.id));
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn system_snapshot_uses_auto_quota_validates_reason_and_skips_empty() {
+        let (root, store, bid) = setup_store("snap_system");
+        let cid = store
+            .create_chapter(&bid, None, "第一章".into(), None)
+            .unwrap()
+            .id;
+        let target = SnapshotTarget::chapter(&cid);
+
+        // Empty or whitespace-only document skips safely without creating snapshot directory.
+        store.save_chapter(&bid, &cid, "   \n  ".into()).unwrap();
+        assert!(!store
+            .create_system_snapshot_for_target(&bid, &target, "pre-batch-format")
+            .unwrap());
+        assert!(!store.snapshots_dir(&bid, &cid).unwrap().exists());
+
+        // Reject empty, manual, and unknown reasons.
+        for bad_reason in ["", "   ", "manual", "auto", "unknown-reason"] {
+            let err = store
+                .create_system_snapshot_for_target(&bid, &target, bad_reason)
+                .unwrap_err();
+            assert!(matches!(err, PaperkiteError::InvalidInput(_)));
+        }
+
+        // Non-empty content creates a forced system snapshot even right after an auto snapshot.
+        let initial = "批量排版前的正文内容。";
+        store.save_chapter(&bid, &cid, initial.into()).unwrap();
+        assert!(store
+            .create_system_snapshot_for_target(&bid, &target, "pre-batch-format")
+            .unwrap());
+        let list = store.list_snapshots_for_target(&bid, &target).unwrap();
+        let sys = list
+            .iter()
+            .find(|item| item.reason == "pre-batch-format")
+            .expect("pre-batch-format snapshot should exist");
+        let rec = store
+            .read_snapshot_for_target(&bid, &target, &sys.id)
+            .unwrap();
+        assert_eq!(rec.content, initial);
+        assert_eq!(rec.reason, "pre-batch-format");
+
+        // System snapshots share the 30 auto quota and never evict the 20 manual snapshots.
+        for i in 0..MAX_MANUAL_SNAPSHOTS_PER_TARGET {
+            assert!(store
+                .maybe_create_snapshot_for_target(
+                    &bid,
+                    &target,
+                    &format!("手动留档 {i}"),
+                    true,
+                    "manual",
+                )
+                .unwrap());
+        }
+        for i in 0..MAX_AUTO_SNAPSHOTS_PER_TARGET {
+            assert!(store
+                .maybe_create_snapshot_for_target(
+                    &bid,
+                    &target,
+                    &format!("自动版本 {i}"),
+                    true,
+                    "auto",
+                )
+                .unwrap());
+        }
+        let latest_content = "最终排版前正文";
+        store
+            .save_chapter(&bid, &cid, latest_content.into())
+            .unwrap();
+        assert!(store
+            .create_system_snapshot_for_target(&bid, &target, "pre-batch-format")
+            .unwrap());
+
+        let after = store.list_snapshots_for_target(&bid, &target).unwrap();
+        let manual_count = after.iter().filter(|s| s.reason == "manual").count();
+        let auto_count = after.iter().filter(|s| s.reason != "manual").count();
+        assert_eq!(manual_count, MAX_MANUAL_SNAPSHOTS_PER_TARGET);
+        assert_eq!(auto_count, MAX_AUTO_SNAPSHOTS_PER_TARGET);
+        let newest_sys = after
+            .iter()
+            .find(|s| s.reason == "pre-batch-format")
+            .expect("newest pre-batch-format snapshot should stay in auto quota");
+        assert_eq!(
+            store
+                .read_snapshot_for_target(&bid, &target, &newest_sys.id)
+                .unwrap()
+                .content,
+            latest_content
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

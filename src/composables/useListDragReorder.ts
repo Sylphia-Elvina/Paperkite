@@ -1,4 +1,8 @@
-import { onBeforeUnmount, ref, type Ref } from "vue";
+import { computed, ref, type Ref } from "vue";
+import {
+  usePointerDragStateMachine,
+  type PointerDragSession,
+} from "@/composables/usePointerDragStateMachine";
 
 export interface ListDragSession<T extends string = string> {
   id: T;
@@ -24,6 +28,27 @@ export interface UseListDragReorderOptions<T extends string = string> {
   isDisabled?: () => boolean;
   /** When true, touch row body drag is ignored (only handle or desktop mouse drags). */
   disableTouchBodyDrag?: () => boolean;
+}
+
+interface ListDragMeta<T extends string> {
+  id: T;
+  label: string;
+}
+
+function toListDragSession<T extends string>(
+  session: PointerDragSession<ListDragMeta<T>>,
+): ListDragSession<T> {
+  return {
+    id: session.meta.id,
+    label: session.meta.label,
+    pointerId: session.pointerId,
+    startX: session.startX,
+    startY: session.startY,
+    x: session.x,
+    y: session.y,
+    active: session.active,
+    fromHandle: session.fromHandle,
+  };
 }
 
 /**
@@ -59,125 +84,14 @@ export function computeReorderedList<T extends string>(
 export function useListDragReorder<T extends string = string>(
   options: UseListDragReorderOptions<T>,
 ) {
-  const dragSession = ref<ListDragSession<T> | null>(null) as Ref<ListDragSession<T> | null>;
   const dropIndicator = ref<ListDropIndicator<T> | null>(null) as Ref<ListDropIndicator<T> | null>;
 
-  let longPressTimer: number | null = null;
-  let autoScrollRaf: number | null = null;
-  let suppressNextClick = false;
-
-  function consumeSuppressedClick(): boolean {
-    if (!suppressNextClick) return false;
-    suppressNextClick = false;
-    return true;
-  }
-
-  function startPointerTrack(
-    event: PointerEvent,
-    id: T,
-    label: string,
-    trackOptions?: { fromHandle?: boolean },
+  function updateDropTarget(
+    session: PointerDragSession<ListDragMeta<T>>,
+    clientX: number,
+    clientY: number,
   ) {
-    if (event.button !== 0) return;
-    if (options.isDisabled?.()) return;
-    if (options.getOrderedIds().length <= 1) return;
-
-    const fromHandle = Boolean(trackOptions?.fromHandle);
-    const isTouch = event.pointerType === "touch";
-    if (!fromHandle) {
-      if (isTouch && options.disableTouchBodyDrag?.()) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("input, button, select, textarea, a, label")) return;
-    } else {
-      // Prevent default text selection / scroll when grabbing the dedicated handle
-      event.preventDefault();
-    }
-
-    cleanupDragTimers();
-    dragSession.value = {
-      id,
-      label,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      x: event.clientX,
-      y: event.clientY,
-      active: false,
-      fromHandle,
-    };
-
-    if (fromHandle) {
-      activateDrag();
-    } else {
-      longPressTimer = window.setTimeout(
-        () => {
-          if (dragSession.value && !dragSession.value.active) {
-            activateDrag();
-          }
-        },
-        isTouch ? 340 : 160,
-      );
-    }
-
-    window.addEventListener("pointermove", onWindowPointerMove);
-    window.addEventListener("pointerup", onWindowPointerUp);
-    window.addEventListener("pointercancel", cancelDrag);
-    window.addEventListener("touchmove", onWindowTouchMove, { passive: false });
-    window.addEventListener("keydown", onDragKeydown);
-  }
-
-  function onWindowTouchMove(event: TouchEvent) {
-    if (dragSession.value?.active) {
-      event.preventDefault();
-    }
-  }
-
-  function activateDrag() {
-    if (!dragSession.value) return;
-    dragSession.value.active = true;
-    suppressNextClick = true;
-    document.body.style.userSelect = "none";
-    document.body.style.cursor = "grabbing";
-    try {
-      navigator.vibrate?.(12);
-    } catch {
-      // Ignore if vibration API is unavailable
-    }
-    updateDropTarget(dragSession.value.x, dragSession.value.y);
-    startAutoScrollLoop();
-  }
-
-  function onWindowPointerMove(event: PointerEvent) {
-    const session = dragSession.value;
-    if (!session || event.pointerId !== session.pointerId) return;
-    session.x = event.clientX;
-    session.y = event.clientY;
-
-    if (!session.active) {
-      const dist = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
-      if (event.pointerType === "touch" && !session.fromHandle) {
-        if (dist >= 8) {
-          cancelDrag();
-        }
-        return;
-      }
-      const threshold = session.fromHandle ? 3 : 5;
-      if (dist >= threshold) {
-        if (longPressTimer !== null) {
-          window.clearTimeout(longPressTimer);
-          longPressTimer = null;
-        }
-        activateDrag();
-      }
-      return;
-    }
-
-    updateDropTarget(event.clientX, event.clientY);
-  }
-
-  function updateDropTarget(clientX: number, clientY: number) {
-    const session = dragSession.value;
-    if (!session || !session.active) return;
+    if (!session.active) return;
 
     const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
     const dropEl = el?.closest("[data-drag-item-id]") as HTMLElement | null;
@@ -187,7 +101,7 @@ export function useListDragReorder<T extends string = string>(
     }
 
     const targetId = dropEl.dataset.dragItemId as T | undefined;
-    if (!targetId || targetId === session.id) {
+    if (!targetId || targetId === session.meta.id) {
       dropIndicator.value = null;
       return;
     }
@@ -200,88 +114,67 @@ export function useListDragReorder<T extends string = string>(
     };
   }
 
-  function startAutoScrollLoop() {
-    if (autoScrollRaf !== null) return;
-    const step = () => {
-      const session = dragSession.value;
-      const scroller = options.listRef.value;
-      if (!session || !session.active || !scroller) {
-        autoScrollRaf = null;
-        return;
-      }
-      const rect = scroller.getBoundingClientRect();
-      const edge = 32;
-      if (session.y < rect.top + edge) {
-        scroller.scrollTop -= Math.max(3, Math.round(((rect.top + edge - session.y) / edge) * 10));
-      } else if (session.y > rect.bottom - edge) {
-        scroller.scrollTop += Math.max(
-          3,
-          Math.round(((session.y - (rect.bottom - edge)) / edge) * 10),
+  const gesture = usePointerDragStateMachine<ListDragMeta<T>>({
+    mouseMoveActivatePx: 5,
+    handleMoveActivatePx: 3,
+    touchCancelMovePx: 8,
+    mouseLongPressMs: 160,
+    touchLongPressMs: 340,
+    enableEscapeCancel: true,
+    enableVibrate: true,
+    vibrateMs: 12,
+    suppressClickMode: "timeout",
+    suppressClickTimeoutMs: 50,
+    scrollContainer: () => options.listRef.value,
+    autoScrollEdgePx: 32,
+    ignoreTargetSelector: "input, button, select, textarea, a, label",
+    disableTouchBodyDrag: options.disableTouchBodyDrag,
+    isDisabled: () => Boolean(options.isDisabled?.()) || options.getOrderedIds().length <= 1,
+    preventDefaultOnHandle: true,
+    activateImmediatelyOnHandle: true,
+    applyBodyDraggingStyle: true,
+    onActivate(session) {
+      updateDropTarget(session, session.x, session.y);
+    },
+    onMove(session, event) {
+      updateDropTarget(session, event.clientX, event.clientY);
+    },
+    async onEnd(session, { wasActive }) {
+      const indicator = dropIndicator.value;
+      dropIndicator.value = null;
+      if (wasActive && indicator) {
+        const nextIds = computeReorderedList(
+          options.getOrderedIds(),
+          session.meta.id,
+          indicator.targetId,
+          indicator.position,
         );
+        if (nextIds) {
+          await options.onReorder(nextIds);
+        }
       }
-      autoScrollRaf = window.requestAnimationFrame(step);
-    };
-    autoScrollRaf = window.requestAnimationFrame(step);
-  }
+    },
+    onCancel() {
+      dropIndicator.value = null;
+    },
+  });
 
-  async function onWindowPointerUp(event: PointerEvent) {
-    const session = dragSession.value;
-    if (!session || event.pointerId !== session.pointerId) return;
-    const wasActive = session.active;
-    const indicator = dropIndicator.value;
-    cleanupDrag();
+  const dragSession = computed<ListDragSession<T> | null>(() => {
+    const s = gesture.session.value;
+    return s ? toListDragSession(s) : null;
+  });
 
-    if (wasActive && indicator) {
-      const nextIds = computeReorderedList(
-        options.getOrderedIds(),
-        session.id,
-        indicator.targetId,
-        indicator.position,
-      );
-      if (nextIds) {
-        await options.onReorder(nextIds);
-      }
-    }
-    if (wasActive) {
-      window.setTimeout(() => {
-        suppressNextClick = false;
-      }, 50);
-    }
-  }
-
-  function onDragKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      cancelDrag();
-    }
-  }
-
-  function cancelDrag() {
-    cleanupDrag();
-    suppressNextClick = false;
-  }
-
-  function cleanupDragTimers() {
-    if (longPressTimer !== null) {
-      window.clearTimeout(longPressTimer);
-      longPressTimer = null;
-    }
-    if (autoScrollRaf !== null) {
-      window.cancelAnimationFrame(autoScrollRaf);
-      autoScrollRaf = null;
-    }
+  function startPointerTrack(
+    event: PointerEvent,
+    id: T,
+    label: string,
+    trackOptions?: { fromHandle?: boolean },
+  ) {
+    gesture.start(event, { id, label }, { fromHandle: trackOptions?.fromHandle });
   }
 
   function cleanupDrag() {
-    cleanupDragTimers();
-    dragSession.value = null;
-    dropIndicator.value = null;
-    document.body.style.userSelect = "";
-    document.body.style.cursor = "";
-    window.removeEventListener("pointermove", onWindowPointerMove);
-    window.removeEventListener("pointerup", onWindowPointerUp);
-    window.removeEventListener("pointercancel", cancelDrag);
-    window.removeEventListener("touchmove", onWindowTouchMove);
-    window.removeEventListener("keydown", onDragKeydown);
+    gesture.cancel();
   }
 
   function isDragging(id: T): boolean {
@@ -293,17 +186,13 @@ export function useListDragReorder<T extends string = string>(
     return Boolean(ind && ind.targetId === id && ind.position === pos);
   }
 
-  onBeforeUnmount(() => {
-    cleanupDrag();
-  });
-
   return {
     dragSession,
     dropIndicator,
     startPointerTrack,
     isDragging,
     isDropState,
-    consumeSuppressedClick,
+    consumeSuppressedClick: gesture.consumeSuppressedClick,
     cleanupDrag,
   };
 }

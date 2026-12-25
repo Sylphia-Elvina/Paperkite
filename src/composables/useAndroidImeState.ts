@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, readonly, ref, type DeepReadonly, type Ref } from "vue";
+import { onBeforeUnmount, onMounted, readonly, ref, watch, type DeepReadonly, type Ref } from "vue";
 
 export const IME_INSET_THRESHOLD_PX = 60;
 
@@ -21,6 +21,7 @@ interface PaperkiteImeDatasetDoc {
   documentElement?: {
     dataset?: {
       paperkiteImeOpen?: string;
+      paperkiteImeVisible?: string;
     };
   };
 }
@@ -91,4 +92,68 @@ export function useAndroidImeState(): DeepReadonly<Ref<boolean>> {
   });
 
   return readonly(nativeImeOpen);
+}
+
+function isEditableElement(el: Element | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return true;
+  return (el as HTMLElement).isContentEditable === true;
+}
+
+/**
+ * Mounts once at the app root to keep `html[data-paperkite-ime-visible]` synced
+ * across both Android 11+ native WindowInsets bridge (`paperkiteImeOpen`) and
+ * fallback viewport-resize platforms (Android 7–10 ADJUST_RESIZE / mobile webviews).
+ *
+ * Importantly, this never mutates `data-paperkite-ime-open`, which remains reserved
+ * strictly for the native WindowInsets plugin so `computeKeyboardOffsetPx` stays exact.
+ */
+export function useGlobalImeDomSync() {
+  const nativeOpen = useAndroidImeState();
+  let baselineHeight = 0;
+
+  function syncDomFlag() {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const isMobile = window.innerWidth < 768;
+    const currentHeight = window.visualViewport?.height ?? window.innerHeight;
+    if (!isMobile) {
+      baselineHeight = Math.max(baselineHeight, currentHeight);
+      document.documentElement.dataset.paperkiteImeVisible = "0";
+      return;
+    }
+
+    if (!isEditableElement(document.activeElement) && !nativeOpen.value) {
+      baselineHeight = Math.max(baselineHeight, currentHeight);
+    } else if (baselineHeight === 0) {
+      baselineHeight = currentHeight;
+    }
+
+    const viewportInset = Math.max(0, baselineHeight - currentHeight);
+    const fallbackOpen = isEditableElement(document.activeElement) && viewportInset > 120;
+    const visible = nativeOpen.value || fallbackOpen;
+    document.documentElement.dataset.paperkiteImeVisible = visible ? "1" : "0";
+  }
+
+  watch(nativeOpen, () => {
+    syncDomFlag();
+  });
+
+  onMounted(() => {
+    if (typeof window === "undefined") return;
+    baselineHeight = window.visualViewport?.height ?? window.innerHeight;
+    syncDomFlag();
+    window.addEventListener("resize", syncDomFlag);
+    window.visualViewport?.addEventListener("resize", syncDomFlag);
+    document.addEventListener("focusin", syncDomFlag);
+    document.addEventListener("focusout", syncDomFlag);
+  });
+
+  onBeforeUnmount(() => {
+    if (typeof window === "undefined") return;
+    window.removeEventListener("resize", syncDomFlag);
+    window.visualViewport?.removeEventListener("resize", syncDomFlag);
+    document.removeEventListener("focusin", syncDomFlag);
+    document.removeEventListener("focusout", syncDomFlag);
+  });
 }

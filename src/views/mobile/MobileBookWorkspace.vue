@@ -198,15 +198,11 @@ function handleDetailInsertPunctuation(snippet: string, cursorOffsetFromEnd: num
 }
 
 function handleDetailFormat() {
-  const opts = {
-    firstLineIndent: ui.typography.firstLineIndent,
-    paragraphBlankLine: ui.typography.paragraphBlankLine,
-  };
   let changed = false;
   if (ui.mobileBookDetail?.kind === "outline") {
-    changed = outlineEditorRef.value?.formatContent(opts) ?? false;
+    changed = outlineEditorRef.value?.formatContent(ui.typography.docFormatting.outline) ?? false;
   } else if (ui.mobileBookDetail?.kind === "note") {
-    changed = noteEditorRef.value?.formatContent(opts) ?? false;
+    changed = noteEditorRef.value?.formatContent(ui.typography.docFormatting.note) ?? false;
   }
   ws.showToast(changed ? "已完成一键排版（可点击撤销还原）" : "当前排版已规范，无需调整");
 }

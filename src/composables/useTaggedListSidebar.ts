@@ -42,6 +42,8 @@ export interface UseTaggedListSidebarOptions<T extends TaggedListItemBase> {
   onImport: () => void;
   /** Opens export flow for all items in this category. */
   onExportAll: () => void;
+  /** Optional extra entries injected into the desktop/more dropdown menu. */
+  extraMoreItems?: () => ContextMenuEntry[];
   /** Opens export flow for currently selected IDs. */
   onExportBatch: (ids: string[]) => void;
   /** Persists batch tag updates for selected IDs. */
@@ -176,6 +178,7 @@ export function useTaggedListSidebar<T extends TaggedListItemBase>(
     const btn = event.currentTarget as HTMLElement | null;
     const prefix = options.idPrefix;
     const label = options.itemLabel;
+    const extra = options.extraMoreItems?.() ?? [];
     ctxMenu.toggleNearElement(
       btn,
       [
@@ -192,6 +195,7 @@ export function useTaggedListSidebar<T extends TaggedListItemBase>(
           disabled: options.getItems().length === 0,
           action: () => options.onExportAll(),
         },
+        ...extra,
         { type: "divider" },
         {
           id: `${prefix}-batch-select`,

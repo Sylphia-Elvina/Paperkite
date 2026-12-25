@@ -205,6 +205,19 @@ export const api = {
       targetKind,
       targetId,
     }),
+  createSystemSnapshot: (
+    bookId: string,
+    targetId: string,
+    reason: string,
+    targetKind: SnapshotTargetKind = "chapter",
+  ) =>
+    invoke<boolean>("create_system_snapshot", {
+      bookId,
+      chapterId: targetKind === "chapter" ? targetId : null,
+      targetKind,
+      targetId,
+      reason,
+    }),
   restoreSnapshot: (
     bookId: string,
     targetId: string,

@@ -2,13 +2,13 @@
 import { computed, ref } from "vue";
 import { formatErrorMessage } from "@/utils/error";
 import {
+  AlignLeft,
   ArrowLeft,
   ArrowUpDown,
   BookOpen,
   ChevronDown,
   ChevronUp,
   Download,
-  FolderPlus,
   Hash,
   ListChecks,
   ListOrdered,
@@ -201,9 +201,9 @@ defineExpose({
           <Transition name="pk-pop-up">
             <div v-if="showMoreMenu" class="more-menu">
               <template v-if="ui.mobileBookTab === 'book'">
-                <button class="menu-row" @click="runMenuAction(() => catalogRef?.openCreateVolumeModal())">
-                  <FolderPlus :size="14" />
-                  <span>新建分卷</span>
+                <button class="menu-row" @click="runMenuAction(() => catalogRef?.handleBatchFormatChapters())">
+                  <AlignLeft :size="14" />
+                  <span>一键排版</span>
                 </button>
                 <div class="menu-divider" />
                 <button class="menu-row" @click="runMenuAction(() => catalogRef?.openImportChapters())">
@@ -259,6 +259,11 @@ defineExpose({
               </template>
 
               <template v-else-if="ui.mobileBookTab === 'outlines'">
+                <button class="menu-row" @click="runMenuAction(() => outlineRef?.handleBatchFormatOutlines())">
+                  <AlignLeft :size="14" />
+                  <span>一键排版</span>
+                </button>
+                <div class="menu-divider" />
                 <button class="menu-row" @click="runMenuAction(() => outlineRef?.openImportOutlines())">
                   <Download :size="14" />
                   <span>导入大纲</span>
@@ -279,6 +284,11 @@ defineExpose({
               </template>
 
               <template v-else>
+                <button class="menu-row" @click="runMenuAction(() => noteRef?.handleBatchFormatNotes())">
+                  <AlignLeft :size="14" />
+                  <span>一键排版</span>
+                </button>
+                <div class="menu-divider" />
                 <button class="menu-row" @click="runMenuAction(() => noteRef?.openImportNotes())">
                   <Download :size="14" />
                   <span>导入笔记</span>
@@ -792,6 +802,11 @@ defineExpose({
   border-top: 1px solid var(--border-subtle);
   padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
   user-select: none;
+}
+
+:global(html[data-paperkite-ime-open="1"]) .hub-bottom-nav,
+:global(html[data-paperkite-ime-visible="1"]) .hub-bottom-nav {
+  display: none;
 }
 
 .hub-nav-btn {

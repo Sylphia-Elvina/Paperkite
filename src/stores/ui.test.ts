@@ -337,4 +337,52 @@ describe("ui store privacy & persistence", () => {
     ui.expandOutlineVolume("bk_1", "vol_1");
     expect(ui.isOutlineVolumeCollapsed("bk_1", "vol_1")).toBe(false);
   });
+
+  it("defaults chapter, outline, and note formatting to indent-on + single blank line and persists per-doc overrides", async () => {
+    const ui = useUiStore();
+    expect(ui.typography.docFormatting).toEqual({
+      chapter: { firstLineIndent: true, paragraphBlankLine: "single" },
+      outline: { firstLineIndent: true, paragraphBlankLine: "single" },
+      note: { firstLineIndent: true, paragraphBlankLine: "single" },
+    });
+
+    ui.updateDocFormatRule("outline", { firstLineIndent: false, paragraphBlankLine: "multiple" });
+    ui.updateDocFormatRule("note", { paragraphBlankLine: "none" });
+    await nextTick();
+
+    setActivePinia(createPinia());
+    const reloaded = useUiStore();
+    expect(reloaded.typography.docFormatting).toEqual({
+      chapter: { firstLineIndent: true, paragraphBlankLine: "single" },
+      outline: { firstLineIndent: false, paragraphBlankLine: "multiple" },
+      note: { firstLineIndent: true, paragraphBlankLine: "none" },
+    });
+  });
+
+  it("migrates legacy v2 boolean typography settings into chapter docFormatting", () => {
+    storage.setItem(
+      "paperkite.ui.typography",
+      JSON.stringify({
+        fontPreset: "kai",
+        fontSize: 18,
+        lineHeight: 1.85,
+        paragraphSpacing: 0.3,
+        maxWidth: 800,
+        firstLineIndent: false,
+        paragraphBlankLine: false,
+      }),
+    );
+    storage.setItem("paperkite.ui.typographyVersion", "2");
+
+    setActivePinia(createPinia());
+    const ui = useUiStore();
+    expect(ui.typography.fontPreset).toBe("kai");
+    expect(ui.typography.fontSize).toBe(18);
+    expect(ui.typography.docFormatting).toEqual({
+      chapter: { firstLineIndent: false, paragraphBlankLine: "none" },
+      outline: { firstLineIndent: true, paragraphBlankLine: "single" },
+      note: { firstLineIndent: true, paragraphBlankLine: "single" },
+    });
+    expect(storage.getItem("paperkite.ui.typographyVersion")).toBe("3");
+  });
 });

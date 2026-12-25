@@ -348,7 +348,7 @@ const {
 
                 <!-- Tab 3: Appearance & Typography -->
                 <div v-else key="appearance" class="sheet-body">
-                  <AssistAppearanceSection />
+                  <AssistAppearanceSection :doc-kind="docKind" />
                 </div>
               </Transition>
             </div>
@@ -374,6 +374,7 @@ const {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  touch-action: manipulation;
   transition: background-color 220ms ease;
 }
 

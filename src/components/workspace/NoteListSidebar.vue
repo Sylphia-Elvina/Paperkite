@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import {
+  AlignLeft,
   BookOpen,
   Check,
   CheckSquare,
@@ -20,6 +21,7 @@ import BatchTagModal from "@/components/workspace/BatchTagModal.vue";
 import CreateItemModal from "@/components/workspace/CreateItemModal.vue";
 import ListBatchActionBar from "@/components/workspace/ListBatchActionBar.vue";
 import TagManagerModal from "@/components/workspace/TagManagerModal.vue";
+import { useBatchFormatting } from "@/composables/useBatchFormatting";
 import { useTaggedListSidebar } from "@/composables/useTaggedListSidebar";
 import type { ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
@@ -32,6 +34,11 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const launcher = useModalLauncherStore();
+const { formatBookNotes } = useBatchFormatting();
+
+function handleBatchFormatNotes() {
+  void formatBookNotes();
+}
 
 // "__all__" = all notes, "__untagged__" = no tags, otherwise tag name
 const activeTagGroup = computed<string>({
@@ -193,6 +200,16 @@ const {
   onReorder: (nextAll) => ws.reorderNotes(nextAll),
   onImport: openImportNotes,
   onExportAll: openExportAllNotes,
+  extraMoreItems: () => [
+    { type: "divider" },
+    {
+      id: "note-batch-format",
+      label: "一键排版",
+      icon: AlignLeft,
+      disabled: ws.bookNotes.length === 0,
+      action: () => handleBatchFormatNotes(),
+    },
+  ],
   onExportBatch: (ids) => {
     if (!ws.currentBook) return;
     launcher.openTransfer({
@@ -226,6 +243,7 @@ defineExpose({
   exitActiveMode,
   openImportNotes,
   openExportAllNotes,
+  handleBatchFormatNotes,
 });
 </script>
 

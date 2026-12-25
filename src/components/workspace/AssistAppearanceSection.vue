@@ -1,16 +1,25 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { RotateCcw } from "@lucide/vue";
-import { useUiStore, type FontPreset, type ThemeMode } from "@/stores/ui";
+import AppRangeSlider from "@/components/common/AppRangeSlider.vue";
+import {
+  useUiStore,
+  type DocumentFormattingKind,
+  type FontPreset,
+  type ParagraphBlankLineMode,
+  type ThemeMode,
+} from "@/stores/ui";
 
 const props = withDefaults(
   defineProps<{
     showMaxWidth?: boolean;
     compactLabels?: boolean;
+    docKind?: DocumentFormattingKind;
   }>(),
   {
     showMaxWidth: false,
     compactLabels: false,
+    docKind: "chapter",
   },
 );
 
@@ -21,6 +30,29 @@ const fontOptions: Array<{ value: FontPreset; label: string }> = [
   { value: "serif", label: "宋体" },
   { value: "kai", label: "文楷" },
 ];
+
+const docKindOptions: Array<{ value: DocumentFormattingKind; label: string }> = [
+  { value: "chapter", label: "章节" },
+  { value: "outline", label: "大纲" },
+  { value: "note", label: "笔记" },
+];
+
+const blankLineOptions: Array<{ value: ParagraphBlankLineMode; label: string }> = [
+  { value: "none", label: "不空行" },
+  { value: "single", label: "空一行" },
+  { value: "multiple", label: "空多行" },
+];
+
+const selectedDocKind = ref<DocumentFormattingKind>(props.docKind);
+
+watch(
+  () => props.docKind,
+  (next) => {
+    selectedDocKind.value = next;
+  },
+);
+
+const activeRule = computed(() => ui.typography.docFormatting[selectedDocKind.value]);
 
 const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
   props.compactLabels
@@ -61,6 +93,7 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
         <button
           v-for="opt in themeOptions"
           :key="opt.value"
+          type="button"
           class="seg-btn"
           :class="{ active: ui.theme === opt.value }"
           @click="ui.setTheme(opt.value)"
@@ -76,6 +109,7 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
         <button
           v-for="opt in fontOptions"
           :key="opt.value"
+          type="button"
           class="seg-btn"
           :class="{ active: ui.typography.fontPreset === opt.value }"
           @click="ui.typography.fontPreset = opt.value"
@@ -85,65 +119,104 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
       </div>
     </div>
 
-    <label class="ctrl-group">
-      <div class="ctrl-head">
-        <span>字号</span>
-        <strong>{{ ui.typography.fontSize }}px</strong>
+    <AppRangeSlider
+      v-model="ui.typography.fontSize"
+      label="字号"
+      :value-text="`${ui.typography.fontSize}px`"
+      :min="13"
+      :max="24"
+      :step="1"
+      :compact="compactLabels"
+    />
+
+    <AppRangeSlider
+      v-model="ui.typography.lineHeight"
+      label="行距"
+      :value-text="ui.typography.lineHeight.toFixed(2)"
+      :min="1.4"
+      :max="2.4"
+      :step="0.05"
+      :compact="compactLabels"
+    />
+
+    <AppRangeSlider
+      v-model="ui.typography.paragraphSpacing"
+      label="段距"
+      :value-text="`${ui.typography.paragraphSpacing.toFixed(1)}em`"
+      :min="0"
+      :max="2.0"
+      :step="0.1"
+      :compact="compactLabels"
+    />
+
+    <AppRangeSlider
+      v-if="showMaxWidth"
+      v-model="ui.typography.maxWidth"
+      label="版心宽度"
+      :value-text="`${ui.typography.maxWidth}px`"
+      :min="560"
+      :max="960"
+      :step="20"
+      :compact="compactLabels"
+    />
+
+    <div class="format-rules-box">
+      <div class="ctrl-group">
+        <span class="ctrl-lbl">缩进与空行</span>
+        <div class="seg-row" role="tablist" aria-label="文档类型">
+          <button
+            v-for="opt in docKindOptions"
+            :key="opt.value"
+            type="button"
+            role="tab"
+            class="seg-btn"
+            :aria-selected="selectedDocKind === opt.value"
+            :class="{ active: selectedDocKind === opt.value }"
+            @click="selectedDocKind = opt.value"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
       </div>
-      <input v-model.number="ui.typography.fontSize" type="range" min="13" max="24" step="1" />
-    </label>
 
-    <label class="ctrl-group">
-      <div class="ctrl-head">
-        <span>行距</span>
-        <strong>{{ ui.typography.lineHeight.toFixed(2) }}</strong>
+      <div class="switch-row">
+        <span class="switch-lbl">首行缩进</span>
+        <button
+          type="button"
+          class="pk-switch"
+          role="switch"
+          :aria-checked="activeRule.firstLineIndent"
+          :class="{ on: activeRule.firstLineIndent }"
+          @click="
+            ui.updateDocFormatRule(selectedDocKind, {
+              firstLineIndent: !activeRule.firstLineIndent,
+            })
+          "
+        >
+          <span class="pk-switch-thumb" />
+        </button>
       </div>
-      <input
-        v-model.number="ui.typography.lineHeight"
-        type="range"
-        min="1.4"
-        max="2.4"
-        step="0.05"
-      />
-    </label>
 
-    <label class="ctrl-group">
-      <div class="ctrl-head">
-        <span>段距</span>
-        <strong>{{ ui.typography.paragraphSpacing.toFixed(1) }}em</strong>
+      <div class="ctrl-group">
+        <span class="ctrl-lbl">段落空行</span>
+        <div class="seg-row" role="radiogroup" aria-label="段落空行">
+          <button
+            v-for="opt in blankLineOptions"
+            :key="opt.value"
+            type="button"
+            class="seg-btn"
+            :class="{ active: activeRule.paragraphBlankLine === opt.value }"
+            @click="
+              ui.updateDocFormatRule(selectedDocKind, {
+                paragraphBlankLine: opt.value,
+              })
+            "
+          >
+            {{ opt.label }}
+          </button>
+        </div>
       </div>
-      <input
-        v-model.number="ui.typography.paragraphSpacing"
-        type="range"
-        min="0"
-        max="2.0"
-        step="0.1"
-      />
-    </label>
-
-    <label v-if="showMaxWidth" class="ctrl-group">
-      <div class="ctrl-head">
-        <span>版心宽度</span>
-        <strong>{{ ui.typography.maxWidth }}px</strong>
-      </div>
-      <input
-        v-model.number="ui.typography.maxWidth"
-        type="range"
-        min="560"
-        max="960"
-        step="20"
-      />
-    </label>
-
-    <label class="check-row">
-      <input v-model="ui.typography.firstLineIndent" type="checkbox" />
-      <span>首行缩进</span>
-    </label>
-
-    <label class="check-row">
-      <input v-model="ui.typography.paragraphBlankLine" type="checkbox" />
-      <span>段间空行</span>
-    </label>
+    </div>
   </div>
 </template>
 
@@ -193,6 +266,7 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .ctrl-head strong {
@@ -255,19 +329,64 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
-.check-row {
+.format-rules-box {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-primary);
-  padding-top: 4px;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  color: var(--text-secondary);
 }
 
-.appearance-section.compact .check-row {
-  gap: 7px;
+.appearance-section.compact .format-rules-box {
+  gap: 9px;
   font-size: 12px;
-  color: var(--text-secondary);
-  cursor: pointer;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.switch-lbl {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.appearance-section.compact .switch-lbl {
+  font-size: 12.5px;
+}
+
+.pk-switch {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+  transition: background var(--transition-fast);
+}
+
+.pk-switch.on {
+  background: var(--accent);
+}
+
+.pk-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-switch.on .pk-switch-thumb {
+  transform: translateX(16px);
 }
 </style>

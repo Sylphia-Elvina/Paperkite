@@ -223,10 +223,6 @@ async function handleCopyActiveDoc() {
 }
 
 function handleFormatActiveDoc() {
-  const opts = {
-    firstLineIndent: ui.typography.firstLineIndent,
-    paragraphBlankLine: ui.typography.paragraphBlankLine,
-  };
   const kind = ws.activeTab?.kind;
   let changed = false;
   if (kind === "chapter") {
@@ -234,13 +230,13 @@ function handleFormatActiveDoc() {
       ws.showToast("请先打开一个章节再排版");
       return;
     }
-    changed = chapterEditorRef.value.formatContent(opts);
+    changed = chapterEditorRef.value.formatContent(ui.typography.docFormatting.chapter);
   } else if (kind === "outline") {
     if (!outlineEditorRef.value) return;
-    changed = outlineEditorRef.value.formatContent(opts);
+    changed = outlineEditorRef.value.formatContent(ui.typography.docFormatting.outline);
   } else if (kind === "note") {
     if (!noteEditorRef.value) return;
-    changed = noteEditorRef.value.formatContent(opts);
+    changed = noteEditorRef.value.formatContent(ui.typography.docFormatting.note);
   } else {
     ws.showToast("当前文档不支持一键排版");
     return;
@@ -471,6 +467,7 @@ onBeforeUnmount(() => {
                     placeholder="记录本章大纲要点……"
                     :pure-mode="ui.pureMode || ui.isPrivacyActive"
                     :privacy-config="plotPrivacyConfig"
+                    :format-rule="ui.typography.docFormatting.outline"
                     :entity-matcher="ws.entityMatcher"
                     @update:model-value="ws.updateChapterOutlineDraft"
                     @entity-hover="(p) => emit('entity-hover', p)"
@@ -487,8 +484,7 @@ onBeforeUnmount(() => {
             variant="novel"
             :pure-mode="ui.pureMode || ui.isPrivacyActive"
             :privacy-config="bodyPrivacyConfig"
-            :first-line-indent="ui.typography.firstLineIndent"
-            :paragraph-blank-line="ui.typography.paragraphBlankLine"
+            :format-rule="ui.typography.docFormatting.chapter"
             :entity-matcher="ws.entityMatcher"
             @focusin="privacyFocusTarget = 'body'"
             @update:model-value="ws.updateChapterDraft"

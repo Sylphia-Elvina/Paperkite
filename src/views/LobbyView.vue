@@ -247,6 +247,11 @@ function selectLobbyTab(tab: LobbyTab) {
   user-select: none;
 }
 
+:global(html[data-paperkite-ime-open="1"]) .mobile-bottom-nav,
+:global(html[data-paperkite-ime-visible="1"]) .mobile-bottom-nav {
+  display: none;
+}
+
 .mb-nav-btn {
   display: flex;
   flex-direction: column;

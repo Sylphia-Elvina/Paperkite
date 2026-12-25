@@ -8,6 +8,7 @@ import type { NovelFormatOptions } from "@/editor/novelFormatting";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
+import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { SnapshotModalRequest } from "@/types/models";
 import { formatErrorMessage } from "@/utils/error";
@@ -37,6 +38,7 @@ const emit = defineEmits<{
 }>();
 
 const ws = useWorkspaceStore();
+const ui = useUiStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 const launcher = useModalLauncherStore();
@@ -44,7 +46,10 @@ const launcher = useModalLauncherStore();
 watch(
   () => launcher.noteRestoredVersion,
   () => {
-    if (activeNoteId.value && launcher.lastRestoredNoteId === activeNoteId.value) {
+    if (
+      activeNoteId.value &&
+      (launcher.lastRestoredNoteId === "*" || launcher.lastRestoredNoteId === activeNoteId.value)
+    ) {
       const fresh = ws.bookNotes.find((n) => n.id === activeNoteId.value);
       if (fresh) {
         applyRestoredContent(fresh.content);
@@ -367,6 +372,7 @@ onBeforeUnmount(() => {
         :model-value="content"
         variant="note"
         placeholder="记录当前作品的灵感、废弃片段与资料摘录……"
+        :format-rule="ui.typography.docFormatting.note"
         @update:model-value="handleContentInput"
         @history-change="handleHistoryChange"
       />

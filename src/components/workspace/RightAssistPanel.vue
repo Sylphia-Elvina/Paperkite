@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   LayoutGrid,
   Maximize2,
@@ -51,6 +51,12 @@ const railTabs: Array<{ id: BookRightTab; label: string; icon: typeof LayoutGrid
 
 const showToolsConfig = ref(false);
 const generalSubpage = ref<"root" | "privacy">("root");
+
+const appearanceDocKind = computed<"chapter" | "outline" | "note">(() => {
+  const kind = props.activeDocKind ?? ws.activeTab?.kind ?? null;
+  if (kind === "outline" || kind === "note") return kind;
+  return "chapter";
+});
 
 function openBookSearch() {
   ui.bookLeftTool = "search";
@@ -234,7 +240,7 @@ watch(
 
       <!-- Tab 3: Appearance (Inline Typography & Daytime Theme preference) -->
       <div v-else class="panel-scroll">
-        <AssistAppearanceSection show-max-width compact-labels />
+        <AssistAppearanceSection show-max-width compact-labels :doc-kind="appearanceDocKind" />
       </div>
     </aside>
 

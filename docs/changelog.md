@@ -5,6 +5,27 @@
 
 ---
 
+## 2026-12-25 — v1.3.2：纯视觉独立排版体系、移动端交互修复、Diff 算法与统一手势状态机升级
+
+### 缺陷修复与移动端体验优化
+- **根治移动端空白编辑页双光标分裂**（`src/editor/cleanPlaceholder.ts`, `createEditor.ts`, `novelLayout.ts`, `privacyMode.ts`）：移除 `@codemirror/view` 内置 `placeholder()`（其 `contenteditable="false"` 内联节点与 `cm-widgetBuffer` 会导致 Android WebView 原生水滴手柄吸附至占位文案末尾与自绘光标分裂），改用 `.cm-scroller` 内独立纯视觉覆盖层实现占位提示（仅 `doc.length === 0 && !view.composing` 时显示，用户输入任意字符含空格立即隐藏，且对齐纯视觉缩进）。
+- **修复移动端下抽屉遮罩点击偶发不关闭与标点栏失灵/收起键盘**（`src/directives/backdropClose.ts`, `MobileBottomSheet.vue`, `MobilePunctuationBar.vue`, `createEditor.ts`）：`v-backdrop-close` 增加 `pointerId` 严格校验与触控 `pointerup`（位移 `<= 14px`）直关 + `350ms` 合成点击防重入，`.sheet-mask` 补充 `touch-action: manipulation`；标点栏接入统一手势状态机 `onTap` 路径（`window` 级跟踪、放宽位移/滚动容差至 `12px`/`8px`、按钮增加 `tabindex="-1"` 与 `@mousedown.prevent`、容器设 `touch-action: pan-x`），`insertText` 补充 `scrollIntoView: true`。
+- **修复软键盘顶起底部导航栏并优化「新建」弹窗体验**（`useAndroidImeState.ts`, `App.vue`, `LobbyView.vue`, `MobileBookHubView.vue`, `CatalogSidebar.vue`, `CreateItemModal.vue`）：新增根级 `useGlobalImeDomSync()` 维护 `html[data-paperkite-ime-visible]`（不污染原生插件专属的 `data-paperkite-ime-open`），软键盘展开时隐藏大厅与书籍页底部导航栏；书籍页三点菜单移除「新建分卷」，目录右侧「新建章节」改为「新建」，在 `CreateItemModal` 顶部内嵌「章节 / 分卷」切换并补齐 `<Transition name="pk-modal" appear>` 入场及视口/高度变化的 FLIP 平滑补间动画。
+
+### 新增功能与架构升级
+- **章节 / 大纲 / 笔记独立纯视觉缩进与三档段落空行**（`useAppearanceSettings.ts`, `novelFormatting.ts`, `NovelEditor.vue`, `SettingsEditorPage.vue`, `AssistAppearanceSection.vue`, `RightAssistPanel.vue`, `MobileBottomSheet.vue`）：
+  - 排版配置升级至 `typographyVersion = 3`（平滑迁移 v2 布尔配置至章节规则），章节、大纲（含章纲卡片）与笔记分别独立配置「首行缩进（纯视觉 CSS `text-indent: 2em`）」与「段落空行（`不空行` / `空一行` / `空多行`）」，三者默认均为「首行缩进开 + 空一行」；
+  - 「空一行」模式下按回车（含移动端 `inputHandler`）无条件插入 `\n\n` 且不修改用户输入；一键排版在「空多行」下原样保留已有空行数，并统一清理旧稿段首全角空格；设置页采用三段 Tab 切换并联动预览，编辑页外观栏默认绑定当前文档类型并可随时切换。
+- **目录级批量「一键排版」与系统快照兜底**（`src-tauri/src/storage/snapshot.rs`, `commands/snapshot.rs`, `lib.rs`, `src/api/tauri.ts`, `useBatchFormatting.ts`, `CatalogSidebar.vue`, `OutlineListSidebar.vue`, `NoteListSidebar.vue`, `MobileBookHubView.vue`）：新增 `create_system_snapshot` IPC 命令（总数增至 79，支持 `pre-batch-format` 等白名单原因并归入自动/系统 30 份配额，不侵占用户手动配额）；在章节、大纲、笔记双端对称右上角三点菜单接入确认式目录批量排版。
+- **全仓滑条样式统一复用**（`src/components/common/AppRangeSlider.vue`, `SettingsEditorPage.vue`, `AssistAppearanceSection.vue`, `PrivacyModePanel.vue`）：抽离公共滑条组件对齐隐私模式视觉样式，全仓 11 处 `<input type="range">` 统一收敛复用。
+- **历史快照与冲突合并 Diff 算法升级与降级提示**（`src/utils/diff.ts`, `diff.test.ts`, `DiffDegradedBanner.vue`, `SnapshotModal.vue`, `ConflictMergeModal.vue`）：升级为「首尾相同行裁剪 + 显式栈 Patience 唯一行锚点（跳过纯空行）+ 带预算 Myers SES 收尾」，新增 `computeLineDiffResult` / `computeSideBySideBlocksResult` 与 250 轮还原恒等式模糊测试；超预算降级时在快照与冲突视图顶部展示统一警示横幅。
+- **统一拖拽手势底层状态机**（`src/utils/pointerGesture.ts`, `usePointerDragStateMachine.ts`, `useCatalogDrag.ts`, `useListDragReorder.ts`, `MobilePunctuationBar.vue`）：收敛三处重复的 pointer/touch 长按、位移/滚动取消、边缘滚动与点击抑制逻辑，并补齐 `useCatalogDrag` 卸载清理与单测。
+
+### 变更与废弃原因
+- **正文首行缩进由「写入真实全角空格 `\u3000\u3000`」迁移为「纯视觉 CSS `text-indent: 2em`」**（`novelFormatting.ts`, `novelLayout.ts`, `createEditor.ts`）：原因——消除空白页自动预填空格覆盖占位提示与误触发脏状态的问题，防止编辑时误删半格缩进，并使大纲/笔记与章节共享一致的无侵入纯文本体验；旧稿既有段首空格可通过单篇或目录级「一键排版」一键清理，导出与一键复制仍按选项动态补全角空格。
+
+---
+
 ## 2026-12-24 — v1.3.1：全栈架构重构、后端隐藏缺陷修复与历史遗留清理
 
 ### 缺陷修复与并发安全加固

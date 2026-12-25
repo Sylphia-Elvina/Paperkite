@@ -50,7 +50,10 @@ watch(
   async () => {
     const bookId = loadedBookId ?? ws.currentBook?.id;
     if (!bookId) return;
-    if (launcher.lastRestoredOutlineKey === outlineScopeKeyToSnapshotTargetId(props.scopeKey)) {
+    if (
+      launcher.lastRestoredOutlineKey === "*" ||
+      launcher.lastRestoredOutlineKey === outlineScopeKeyToSnapshotTargetId(props.scopeKey)
+    ) {
       const doc = await api.readOutline(bookId, props.scope);
       applyRestoredContent(doc.content);
     }
@@ -425,6 +428,7 @@ onBeforeUnmount(() => {
         variant="outline"
         :placeholder="scopePlaceholder"
         :pure-mode="ui.pureMode"
+        :format-rule="ui.typography.docFormatting.outline"
         :entity-matcher="ws.entityMatcher"
         @update:model-value="handleInput"
         @history-change="handleHistoryChange"

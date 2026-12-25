@@ -201,8 +201,9 @@ export function useAssistPanelModel(options: UseAssistPanelModelOptions) {
         scope: { chapter: { chapterId: ws.currentChapterId } },
         format: "txt",
         options: {
-          indentParagraphs: ui.typography.firstLineIndent,
-          blankLineBetweenParagraphs: ui.typography.paragraphBlankLine,
+          indentParagraphs: ui.typography.docFormatting.chapter.firstLineIndent,
+          blankLineBetweenParagraphs:
+            ui.typography.docFormatting.chapter.paragraphBlankLine !== "none",
           includeTitles: true,
         },
       });

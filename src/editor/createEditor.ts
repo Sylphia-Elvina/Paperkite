@@ -8,7 +8,11 @@ import {
   undoDepth,
 } from "@codemirror/commands";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { EditorView, drawSelection, keymap, placeholder } from "@codemirror/view";
+import { EditorView, drawSelection, keymap } from "@codemirror/view";
+import {
+  createCleanPlaceholderExtension,
+  setPlaceholderTextEffect,
+} from "./cleanPlaceholder";
 import {
   createEntityHighlightExtension,
   setEntityMatcherEffect,
@@ -19,9 +23,12 @@ import {
 import { EntityMatcher } from "./entityMatcher";
 import { defaultEditorExtensions, type EditorExtensionRegistry } from "./extensions";
 import {
-  createSmartIndentExtension,
-  formatNovelContent,
+  createParagraphFormattingExtension,
+  formatDocumentContent,
+  normalizeBlankLineMode,
+  type DocumentFormatRule,
   type NovelFormatOptions,
+  type ParagraphBlankLineMode,
 } from "./novelFormatting";
 import { compactPlotLayoutTheme, novelLayoutTheme, outlineLayoutTheme } from "./novelLayout";
 import {
@@ -43,7 +50,7 @@ export interface CreateNovelEditorOptions {
   pureMode?: boolean;
   privacyConfig?: PrivacyEditorConfig;
   firstLineIndent?: boolean;
-  paragraphBlankLine?: boolean;
+  paragraphBlankLine?: ParagraphBlankLineMode | boolean;
   variant?: NovelEditorVariant;
   entityMatcher?: EntityMatcher;
   registry?: EditorExtensionRegistry;
@@ -57,10 +64,12 @@ export interface NovelEditorHandle {
   view: EditorView;
   getContent: () => string;
   setContent: (next: string) => void;
+  setPlaceholderText: (text: string) => void;
   setPureMode: (pure: boolean) => void;
   setPrivacyConfig: (config: PrivacyEditorConfig) => void;
   setFirstLineIndent: (enabled: boolean) => void;
-  setParagraphBlankLine: (enabled: boolean) => void;
+  setParagraphBlankLine: (mode: ParagraphBlankLineMode | boolean) => void;
+  setFormatRule: (rule: DocumentFormatRule) => void;
   formatContent: (options: NovelFormatOptions) => boolean;
   setEntityMatcher: (matcher: EntityMatcher) => void;
   insertText: (snippet: string, cursorOffsetFromEnd?: number) => void;
@@ -72,14 +81,19 @@ export interface NovelEditorHandle {
   destroy: () => void;
 }
 
+function buildVisualIndentExtension(enabled: boolean): Extension {
+  return enabled ? EditorView.editorAttributes.of({ class: "pk-visual-indent" }) : [];
+}
+
 export function createNovelEditor(options: CreateNovelEditorOptions): NovelEditorHandle {
   const registry = options.registry ?? defaultEditorExtensions;
   const pluginCompartment = new Compartment();
+  const visualIndentCompartment = new Compartment();
   let currentPureMode = options.pureMode ?? false;
-  let currentFirstLineIndent =
-    (options.variant ?? "novel") === "novel" ? Boolean(options.firstLineIndent) : false;
-  let currentParagraphBlankLine =
-    (options.variant ?? "novel") === "novel" ? Boolean(options.paragraphBlankLine) : false;
+  let currentRule: DocumentFormatRule = {
+    firstLineIndent: Boolean(options.firstLineIndent),
+    paragraphBlankLine: normalizeBlankLineMode(options.paragraphBlankLine ?? "none"),
+  };
   const initialMatcher = options.entityMatcher ?? new EntityMatcher([]);
   let isExternalUpdate = false;
 
@@ -114,16 +128,10 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
     drawSelection(),
     EditorView.lineWrapping,
     keymap.of([...defaultKeymap, ...historyKeymap]),
-    ...((options.variant ?? "novel") === "novel"
-      ? [
-          createSmartIndentExtension(() => ({
-            firstLineIndent: currentFirstLineIndent,
-            paragraphBlankLine: currentParagraphBlankLine,
-          })),
-        ]
-      : []),
+    createParagraphFormattingExtension(() => currentRule),
+    visualIndentCompartment.of(buildVisualIndentExtension(currentRule.firstLineIndent)),
     layoutTheme,
-    placeholder(options.placeholderText ?? "在这里开始书写你的故事……"),
+    createCleanPlaceholderExtension(options.placeholderText ?? "在这里开始书写你的故事……"),
     createEntityHighlightExtension(
       initialMatcher,
       disableEntityHighlight ? true : currentPureMode,
@@ -151,6 +159,12 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
     parent: options.parent,
   });
 
+  function applyVisualIndent(enabled: boolean) {
+    view.dispatch({
+      effects: visualIndentCompartment.reconfigure(buildVisualIndentExtension(enabled)),
+    });
+  }
+
   return {
     view,
     getContent: () => view.state.doc.toString(),
@@ -162,6 +176,11 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
         changes: { from: 0, to: current.length, insert: next },
       });
       isExternalUpdate = false;
+    },
+    setPlaceholderText: (text: string) => {
+      view.dispatch({
+        effects: setPlaceholderTextEffect.of(text),
+      });
     },
     setPureMode: (pure: boolean) => {
       if (disableEntityHighlight || pure === currentPureMode) return;
@@ -179,16 +198,27 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       });
     },
     setFirstLineIndent: (enabled: boolean) => {
-      if ((options.variant ?? "novel") !== "novel") return;
-      currentFirstLineIndent = enabled;
+      if (currentRule.firstLineIndent === enabled) return;
+      currentRule = { ...currentRule, firstLineIndent: enabled };
+      applyVisualIndent(enabled);
     },
-    setParagraphBlankLine: (enabled: boolean) => {
-      if ((options.variant ?? "novel") !== "novel") return;
-      currentParagraphBlankLine = enabled;
+    setParagraphBlankLine: (mode: ParagraphBlankLineMode | boolean) => {
+      const normalized = normalizeBlankLineMode(mode);
+      if (currentRule.paragraphBlankLine === normalized) return;
+      currentRule = { ...currentRule, paragraphBlankLine: normalized };
+    },
+    setFormatRule: (rule: DocumentFormatRule) => {
+      const nextIndent = Boolean(rule.firstLineIndent);
+      const nextMode = normalizeBlankLineMode(rule.paragraphBlankLine);
+      const indentChanged = currentRule.firstLineIndent !== nextIndent;
+      currentRule = { firstLineIndent: nextIndent, paragraphBlankLine: nextMode };
+      if (indentChanged) {
+        applyVisualIndent(nextIndent);
+      }
     },
     formatContent: (formatOpts: NovelFormatOptions) => {
       const current = view.state.doc.toString();
-      const formatted = formatNovelContent(current, formatOpts);
+      const formatted = formatDocumentContent(current, formatOpts);
       if (formatted === current) return false;
       view.dispatch({
         changes: { from: 0, to: current.length, insert: formatted },
@@ -208,6 +238,7 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       view.dispatch({
         changes: { from, to, insert: snippet },
         selection: { anchor },
+        scrollIntoView: true,
       });
       view.focus();
     },

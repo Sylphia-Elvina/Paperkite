@@ -77,6 +77,7 @@ pub fn run() {
             commands::list_snapshots,
             commands::read_snapshot,
             commands::create_manual_snapshot,
+            commands::create_system_snapshot,
             commands::restore_snapshot,
             commands::delete_snapshot,
             commands::list_trash,

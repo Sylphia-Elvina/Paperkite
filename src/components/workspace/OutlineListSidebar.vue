@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
+  AlignLeft,
   ArrowUpDown,
   BookOpen,
   Check,
@@ -30,6 +31,7 @@ import ListBatchActionBar, {
 import OutlineBookGroup from "@/components/workspace/outline/OutlineBookGroup.vue";
 import OutlineChapterGroup from "@/components/workspace/outline/OutlineChapterGroup.vue";
 import OutlineVolumeGroup from "@/components/workspace/outline/OutlineVolumeGroup.vue";
+import { useBatchFormatting } from "@/composables/useBatchFormatting";
 import { useCatalogDrag } from "@/composables/useCatalogDrag";
 import { useListDragReorder } from "@/composables/useListDragReorder";
 import { useListSelection } from "@/composables/useListSelection";
@@ -252,11 +254,25 @@ function openOutlineSnapshots(scope: OutlineScope, title: string) {
   void launcher.openOutlineSnapshots(ws.currentBook.id, scope, title);
 }
 
+const { formatBookOutlines } = useBatchFormatting();
+
+function handleBatchFormatOutlines() {
+  ctxMenu.close();
+  void formatBookOutlines();
+}
+
 function openDesktopMoreMenu(event: MouseEvent) {
   const btn = event.currentTarget as HTMLElement | null;
   ctxMenu.toggleNearElement(
     btn,
     [
+      {
+        id: "out-batch-format",
+        label: "一键排版",
+        icon: AlignLeft,
+        action: () => handleBatchFormatOutlines(),
+      },
+      { type: "divider" },
       {
         id: "out-import",
         label: "导入大纲",
@@ -732,6 +748,7 @@ defineExpose({
   exitActiveMode,
   openImportOutlines,
   openExportAllOutlines,
+  handleBatchFormatOutlines,
 });
 </script>
 

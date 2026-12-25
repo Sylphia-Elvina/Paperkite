@@ -379,7 +379,7 @@ export function createPrivacyModeExtension(
       {
         borderLeftColor: "var(--privacy-caret-color)",
       },
-    "&.pk-privacy-active .cm-placeholder": {
+    "&.pk-privacy-active .pk-cm-placeholder": {
       color: "var(--privacy-dim-color)",
       filter: "blur(var(--privacy-dim-blur))",
       opacity: "var(--privacy-dim-opacity)",

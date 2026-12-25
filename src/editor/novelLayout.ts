@@ -20,6 +20,7 @@ export const novelLayoutTheme: Extension = EditorView.theme({
     outline: "none",
   },
   ".cm-scroller": {
+    position: "relative",
     overflow: "visible",
     cursor: "text",
     fontFamily: "var(--editor-font-family)",
@@ -47,15 +48,30 @@ export const novelLayoutTheme: Extension = EditorView.theme({
     borderLeftColor: "var(--accent)",
     borderLeftWidth: "2px",
   },
-  ".cm-placeholder": {
+  "&.pk-visual-indent .cm-line": {
+    textIndent: "2em",
+  },
+  ".pk-cm-placeholder": {
+    position: "absolute",
+    pointerEvents: "none",
+    userSelect: "none",
     color: "var(--text-muted)",
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    lineHeight: "inherit",
     textIndent: "0",
+    whiteSpace: "pre-wrap",
+    wordBreak: "break-word",
+    zIndex: "1",
+  },
+  "&.pk-visual-indent .pk-cm-placeholder": {
+    textIndent: "2em",
   },
 });
 
 /**
  * Compact plain-text theme for the collapsible "Chapter Plot" card directly under the chapter title.
- * Shares entity highlighting & hover card hooks without novel first-line indents or large margins.
+ * Shares entity highlighting & hover card hooks with outline formatting rules.
  */
 export const compactPlotLayoutTheme: Extension = EditorView.theme({
   "&": {
@@ -69,6 +85,7 @@ export const compactPlotLayoutTheme: Extension = EditorView.theme({
     outline: "none",
   },
   ".cm-scroller": {
+    position: "relative",
     overflow: "auto",
     cursor: "text",
     fontFamily: "var(--font-sans)",
@@ -89,6 +106,9 @@ export const compactPlotLayoutTheme: Extension = EditorView.theme({
     textIndent: "0",
     wordBreak: "break-word",
   },
+  "&.pk-visual-indent .cm-line": {
+    textIndent: "2em",
+  },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
     backgroundColor: "var(--accent-soft)",
   },
@@ -96,14 +116,26 @@ export const compactPlotLayoutTheme: Extension = EditorView.theme({
     borderLeftColor: "var(--accent)",
     borderLeftWidth: "2px",
   },
-  ".cm-placeholder": {
+  ".pk-cm-placeholder": {
+    position: "absolute",
+    pointerEvents: "none",
+    userSelect: "none",
     color: "var(--text-muted)",
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    lineHeight: "inherit",
     textIndent: "0",
+    whiteSpace: "pre-wrap",
+    wordBreak: "break-word",
+    zIndex: "1",
+  },
+  "&.pk-visual-indent .pk-cm-placeholder": {
+    textIndent: "2em",
   },
 });
 
 /**
- * Clean full-height theme for standalone Book/Volume/Chapter outline editors
+ * Clean full-height theme for standalone Book/Volume/Chapter outline & note editors
  * with entity highlighting and hover cards enabled.
  */
 export const outlineLayoutTheme: Extension = EditorView.theme({
@@ -120,6 +152,7 @@ export const outlineLayoutTheme: Extension = EditorView.theme({
     outline: "none",
   },
   ".cm-scroller": {
+    position: "relative",
     overflow: "auto",
     cursor: "text",
     fontFamily: "var(--editor-font-family)",
@@ -138,6 +171,9 @@ export const outlineLayoutTheme: Extension = EditorView.theme({
     textIndent: "0",
     wordBreak: "break-word",
   },
+  "&.pk-visual-indent .cm-line": {
+    textIndent: "2em",
+  },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
     backgroundColor: "var(--accent-soft)",
   },
@@ -145,8 +181,20 @@ export const outlineLayoutTheme: Extension = EditorView.theme({
     borderLeftColor: "var(--accent)",
     borderLeftWidth: "2px",
   },
-  ".cm-placeholder": {
+  ".pk-cm-placeholder": {
+    position: "absolute",
+    pointerEvents: "none",
+    userSelect: "none",
     color: "var(--text-muted)",
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    lineHeight: "inherit",
     textIndent: "0",
+    whiteSpace: "pre-wrap",
+    wordBreak: "break-word",
+    zIndex: "1",
+  },
+  "&.pk-visual-indent .pk-cm-placeholder": {
+    textIndent: "2em",
   },
 });

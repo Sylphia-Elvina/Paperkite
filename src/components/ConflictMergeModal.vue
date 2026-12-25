@@ -3,9 +3,10 @@ import { computed, onMounted, ref, watch } from "vue";
 import { AlertTriangle, Check, GitMerge, X } from "@lucide/vue";
 import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
+import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import type { ConflictItem } from "@/types/models";
 import { formatShortDateTime } from "@/utils/dateFormat";
-import { computeSideBySideBlocks } from "@/utils/diff";
+import { computeSideBySideBlocksResult } from "@/utils/diff";
 
 const props = defineProps<{
   focusChapterId?: string | null;
@@ -29,13 +30,16 @@ const selectedConflict = computed<ConflictItem | null>(
   () => sync.conflicts.find((c) => c.id === selectedId.value) ?? sync.conflicts[0] ?? null,
 );
 
-const blocks = computed(() => {
-  if (!selectedConflict.value) return [];
-  return computeSideBySideBlocks(
+const diffResult = computed(() => {
+  if (!selectedConflict.value) return { blocks: [], degraded: false };
+  return computeSideBySideBlocksResult(
     selectedConflict.value.currentContent,
     selectedConflict.value.conflictContent,
   );
 });
+
+const blocks = computed(() => diffResult.value.blocks);
+const diffDegraded = computed(() => diffResult.value.degraded);
 
 const KIND_LABELS: Record<string, string> = {
   chapter: "正文",
@@ -191,6 +195,8 @@ onMounted(async () => {
               <button class="secondary-btn" @click="adoptAll('right')">全选右侧（副本）</button>
             </div>
           </div>
+
+          <DiffDegradedBanner v-if="viewMode === 'split' && diffDegraded" />
 
           <div v-if="viewMode === 'split'" class="diff-scroll">
             <div class="split-header">
@@ -682,7 +688,7 @@ onMounted(async () => {
     border-bottom: 1px solid var(--border-subtle);
   }
 
-  .stage-bar {
+  .stage-toolbar {
     flex-wrap: wrap;
     gap: 8px;
   }
@@ -714,7 +720,7 @@ onMounted(async () => {
     margin-bottom: 4px;
   }
 
-  .block-head {
+  .block-bar {
     flex-wrap: wrap;
     gap: 6px;
   }

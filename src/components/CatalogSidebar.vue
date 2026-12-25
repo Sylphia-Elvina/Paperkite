@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   AlertTriangle,
+  AlignLeft,
   ArrowUpDown,
   Check,
   CheckSquare,
@@ -38,6 +39,7 @@ import CreateItemModal, {
 import ListBatchActionBar, {
   type BatchActionItem,
 } from "@/components/workspace/ListBatchActionBar.vue";
+import { useBatchFormatting } from "@/composables/useBatchFormatting";
 import { useCatalogDrag } from "@/composables/useCatalogDrag";
 import { useListSelection } from "@/composables/useListSelection";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
@@ -208,23 +210,28 @@ function openExportAllChapters() {
   });
 }
 
+const { formatBookChapters } = useBatchFormatting();
+
+function handleBatchFormatChapters() {
+  ctxMenu.close();
+  void formatBookChapters();
+}
+
 function toggleNumberingPopover() {
   ctxMenu.close();
   showNumberingPopover.value = !showNumberingPopover.value;
 }
 
-function buildCatalogMoreItems(includeNewVolume: boolean): ContextMenuEntry[] {
-  const items: ContextMenuEntry[] = [];
-  if (includeNewVolume) {
-    items.push({
-      id: "cat-new-volume",
-      label: "新建分卷",
-      icon: FolderPlus,
-      action: () => openCreateVolumeModal(),
-    });
-    items.push({ type: "divider" });
-  }
-  items.push(
+function buildCatalogMoreItems(): ContextMenuEntry[] {
+  return [
+    {
+      id: "cat-batch-format",
+      label: "一键排版",
+      icon: AlignLeft,
+      disabled: allChapterIds.value.length === 0,
+      action: () => handleBatchFormatChapters(),
+    },
+    { type: "divider" },
     {
       id: "cat-import-chapters",
       label: "导入章节",
@@ -272,22 +279,21 @@ function buildCatalogMoreItems(includeNewVolume: boolean): ContextMenuEntry[] {
       icon: Hash,
       action: () => toggleNumberingPopover(),
     },
-  );
-  return items;
+  ];
 }
 
 function openDesktopCatalogMenu(event: MouseEvent) {
   showNumberingPopover.value = false;
   menuTargetKey.value = null;
   const btn = event.currentTarget as HTMLElement | null;
-  ctxMenu.toggleNearElement(btn, buildCatalogMoreItems(false), { align: "right", menuWidth: 196 });
+  ctxMenu.toggleNearElement(btn, buildCatalogMoreItems(), { align: "right", menuWidth: 196 });
 }
 
 function openDrawerCatalogMenu(event: MouseEvent) {
   showNumberingPopover.value = false;
   menuTargetKey.value = null;
   const btn = event.currentTarget as HTMLElement | null;
-  ctxMenu.toggleNearElement(btn, buildCatalogMoreItems(true), { align: "right", menuWidth: 196 });
+  ctxMenu.toggleNearElement(btn, buildCatalogMoreItems(), { align: "right", menuWidth: 196 });
 }
 
 async function handleSortByOrdinal() {
@@ -734,6 +740,7 @@ defineExpose({
   openCreateVolumeModal,
   openImportChapters,
   openExportAllChapters,
+  handleBatchFormatChapters,
   enterSelectionMode,
   enterSortMode,
   exitActiveMode,
@@ -774,9 +781,9 @@ defineExpose({
       </span>
       <div class="head-actions">
         <template v-if="ui.isMobileViewport">
-          <button class="mobile-new-btn" title="新建章节" @click="openCreateChapterModal()">
+          <button class="mobile-new-btn" title="新建章节或分卷" @click="openCreateChapterModal()">
             <FilePlus :size="14" />
-            <span>新建章节</span>
+            <span>新建</span>
           </button>
           <button
             v-if="!props.embedded"
@@ -1071,6 +1078,7 @@ defineExpose({
       v-if="createModalState"
       :kind="createModalState.kind"
       :default-volume-id="createModalState.defaultVolumeId"
+      allow-catalog-kind-switch
       @close="createModalState = null"
       @submit="handleCreateModalSubmit"
     />

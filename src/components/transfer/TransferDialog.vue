@@ -50,8 +50,10 @@ const targetBookSummary = computed(() => getTransferTargetSummary(props.request)
 
 // ---------- Export State ----------
 const exportFormat = ref<ExportFormat>("txt");
-const indentParagraphs = ref(ui.typography.firstLineIndent);
-const blankLineBetweenParagraphs = ref(ui.typography.paragraphBlankLine);
+const indentParagraphs = ref(ui.typography.docFormatting.chapter.firstLineIndent);
+const blankLineBetweenParagraphs = ref(
+  ui.typography.docFormatting.chapter.paragraphBlankLine !== "none",
+);
 const includeTitles = ref(true);
 const includeEntities = ref(false);
 const includeOutlines = ref(false);
@@ -113,8 +115,9 @@ watch(
   (req) => {
     errorMsg.value = null;
     exportFormat.value = getDefaultExportFormat(req.mode);
-    indentParagraphs.value = ui.typography.firstLineIndent;
-    blankLineBetweenParagraphs.value = ui.typography.paragraphBlankLine;
+    indentParagraphs.value = ui.typography.docFormatting.chapter.firstLineIndent;
+    blankLineBetweenParagraphs.value =
+      ui.typography.docFormatting.chapter.paragraphBlankLine !== "none";
     includeTitles.value = true;
     includeEntities.value = false;
     includeOutlines.value = false;

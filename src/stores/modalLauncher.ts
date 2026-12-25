@@ -214,6 +214,16 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     snapshotRequest.value = null;
   }
 
+  function notifyAllOutlinesUpdated() {
+    lastRestoredOutlineKey.value = "*";
+    outlineRestoredVersion.value += 1;
+  }
+
+  function notifyAllNotesUpdated() {
+    lastRestoredNoteId.value = "*";
+    noteRestoredVersion.value += 1;
+  }
+
   return {
     transferRequest,
     snapshotRequest,
@@ -228,5 +238,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     openOutlineSnapshots,
     openNoteSnapshots,
     closeSnapshotModal,
+    notifyAllOutlinesUpdated,
+    notifyAllNotesUpdated,
   };
 });

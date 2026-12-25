@@ -1,4 +1,8 @@
-import { ref, type Ref } from "vue";
+import { computed, ref, type Ref } from "vue";
+import {
+  usePointerDragStateMachine,
+  type PointerDragSession,
+} from "@/composables/usePointerDragStateMachine";
 import type { BookMeta, ChapterMeta, VolumeMeta } from "@/types/models";
 
 export interface DragSession {
@@ -37,134 +41,56 @@ export interface UseCatalogDragOptions {
   ) => Promise<void>;
 }
 
+interface CatalogDragMeta {
+  kind: "volume" | "chapter";
+  id: string;
+  title: string;
+  sourceVolumeId: string | null;
+}
+
+function toDragSession(session: PointerDragSession<CatalogDragMeta>): DragSession {
+  return {
+    kind: session.meta.kind,
+    id: session.meta.id,
+    title: session.meta.title,
+    sourceVolumeId: session.meta.sourceVolumeId,
+    pointerId: session.pointerId,
+    startX: session.startX,
+    startY: session.startY,
+    x: session.x,
+    y: session.y,
+    active: session.active,
+    fromHandle: session.fromHandle,
+  };
+}
+
 /**
  * Pointer-based drag & drop engine for catalog volumes and chapters.
  * Supports mouse drag (>=6px or 180ms hold), touch long-press (380ms, cancelling on scroll),
  * edge auto-scrolling, and Escape cancellation.
  */
 export function useCatalogDrag(options: UseCatalogDragOptions) {
-  const dragSession = ref<DragSession | null>(null);
   const dropIndicator = ref<DropIndicator | null>(null);
 
-  let longPressTimer: number | null = null;
-  let autoScrollRaf: number | null = null;
-  let suppressNextClick = false;
-
-  function consumeSuppressedClick(): boolean {
-    if (!suppressNextClick) return false;
-    suppressNextClick = false;
-    return true;
+  function resolveScrollContainer(startEl: HTMLElement | null): HTMLElement | null {
+    let el = startEl;
+    while (el) {
+      const style = window.getComputedStyle(el);
+      const overflowY = style.overflowY;
+      if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight + 2) {
+        return el;
+      }
+      el = el.parentElement;
+    }
+    return startEl;
   }
 
-  function startPointerTrack(
-    event: PointerEvent,
-    kind: "volume" | "chapter",
-    id: string,
-    title: string,
-    sourceVolumeId: string | null,
-    trackOptions?: { fromHandle?: boolean },
+  function updateDropTarget(
+    session: PointerDragSession<CatalogDragMeta>,
+    clientX: number,
+    clientY: number,
   ) {
-    if (event.button !== 0) return;
-    if (options.isDisabled()) return;
-    const fromHandle = Boolean(trackOptions?.fromHandle);
-    const isTouch = event.pointerType === "touch";
-
-    if (!fromHandle) {
-      if (isTouch && options.disableTouchBodyDrag?.()) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("input, button")) return;
-    } else {
-      event.preventDefault();
-    }
-
-    cleanupDragTimers();
-    dragSession.value = {
-      kind,
-      id,
-      title,
-      sourceVolumeId,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      x: event.clientX,
-      y: event.clientY,
-      active: false,
-      fromHandle,
-    };
-
-    if (fromHandle) {
-      activateDrag();
-    } else {
-      longPressTimer = window.setTimeout(
-        () => {
-          if (dragSession.value && !dragSession.value.active) {
-            activateDrag();
-          }
-        },
-        isTouch ? 380 : 180,
-      );
-    }
-
-    window.addEventListener("pointermove", onWindowPointerMove);
-    window.addEventListener("pointerup", onWindowPointerUp);
-    window.addEventListener("pointercancel", cancelDrag);
-    window.addEventListener("touchmove", onWindowTouchMove, { passive: false });
-    window.addEventListener("keydown", onDragKeydown);
-  }
-
-  function onWindowTouchMove(event: TouchEvent) {
-    if (dragSession.value?.active) {
-      event.preventDefault();
-    }
-  }
-
-  function activateDrag() {
-    if (!dragSession.value) return;
-    dragSession.value.active = true;
-    suppressNextClick = true;
-    options.onDragActivated();
-    document.body.style.userSelect = "none";
-    document.body.style.cursor = "grabbing";
-    try {
-      navigator.vibrate?.(12);
-    } catch {
-      // Ignore if vibration API is unavailable
-    }
-    updateDropTarget(dragSession.value.x, dragSession.value.y);
-    startAutoScrollLoop();
-  }
-
-  function onWindowPointerMove(event: PointerEvent) {
-    const session = dragSession.value;
-    if (!session || event.pointerId !== session.pointerId) return;
-    session.x = event.clientX;
-    session.y = event.clientY;
-
-    if (!session.active) {
-      const dist = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
-      if (event.pointerType === "touch" && !session.fromHandle) {
-        // On touch screens, moving before long-press means scrolling the list, not dragging.
-        if (dist >= 8) {
-          cancelDrag();
-        }
-        return;
-      }
-      if (dist >= (session.fromHandle ? 3 : 6)) {
-        if (longPressTimer !== null) {
-          window.clearTimeout(longPressTimer);
-          longPressTimer = null;
-        }
-        activateDrag();
-      }
-      return;
-    }
-
-    updateDropTarget(event.clientX, event.clientY);
-  }
-
-  function updateDropTarget(clientX: number, clientY: number) {
-    const session = dragSession.value;
-    if (!session || !session.active) return;
+    if (!session.active) return;
 
     const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
     const dropEl = el?.closest("[data-drop-kind]") as HTMLElement | null;
@@ -178,8 +104,8 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
     const rect = dropEl.getBoundingClientRect();
     const relY = (clientY - rect.top) / Math.max(1, rect.height);
 
-    if (session.kind === "volume") {
-      if (targetKind !== "volume" || targetId === session.id) {
+    if (session.meta.kind === "volume") {
+      if (targetKind !== "volume" || targetId === session.meta.id) {
         dropIndicator.value = null;
         return;
       }
@@ -211,7 +137,7 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
     }
 
     if (targetKind === "chapter") {
-      if (targetId === session.id) {
+      if (targetId === session.meta.id) {
         dropIndicator.value = null;
         return;
       }
@@ -221,95 +147,6 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
         position: relY < 0.5 ? "before" : "after",
       };
     }
-  }
-
-  function resolveScrollContainer(startEl: HTMLElement | null): HTMLElement | null {
-    let el = startEl;
-    while (el) {
-      const style = window.getComputedStyle(el);
-      const overflowY = style.overflowY;
-      if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight + 2) {
-        return el;
-      }
-      el = el.parentElement;
-    }
-    return startEl;
-  }
-
-  function startAutoScrollLoop() {
-    if (autoScrollRaf !== null) return;
-    const step = () => {
-      const session = dragSession.value;
-      const scroller = resolveScrollContainer(options.listRef.value);
-      if (!session || !session.active || !scroller) {
-        autoScrollRaf = null;
-        return;
-      }
-      const rect = scroller.getBoundingClientRect();
-      const edge = 36;
-      if (session.y < rect.top + edge) {
-        scroller.scrollTop -= Math.max(3, Math.round(((rect.top + edge - session.y) / edge) * 10));
-      } else if (session.y > rect.bottom - edge) {
-        scroller.scrollTop += Math.max(
-          3,
-          Math.round(((session.y - (rect.bottom - edge)) / edge) * 10),
-        );
-      }
-      autoScrollRaf = window.requestAnimationFrame(step);
-    };
-    autoScrollRaf = window.requestAnimationFrame(step);
-  }
-
-  async function onWindowPointerUp(event: PointerEvent) {
-    const session = dragSession.value;
-    if (!session || event.pointerId !== session.pointerId) return;
-    const wasActive = session.active;
-    const indicator = dropIndicator.value;
-    cleanupDrag();
-
-    if (wasActive && indicator) {
-      await commitDrop(session, indicator);
-    }
-    if (wasActive) {
-      window.setTimeout(() => {
-        suppressNextClick = false;
-      }, 50);
-    }
-  }
-
-  function onDragKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      cancelDrag();
-    }
-  }
-
-  function cancelDrag() {
-    cleanupDrag();
-    suppressNextClick = false;
-  }
-
-  function cleanupDragTimers() {
-    if (longPressTimer !== null) {
-      window.clearTimeout(longPressTimer);
-      longPressTimer = null;
-    }
-    if (autoScrollRaf !== null) {
-      window.cancelAnimationFrame(autoScrollRaf);
-      autoScrollRaf = null;
-    }
-  }
-
-  function cleanupDrag() {
-    cleanupDragTimers();
-    dragSession.value = null;
-    dropIndicator.value = null;
-    document.body.style.userSelect = "";
-    document.body.style.cursor = "";
-    window.removeEventListener("pointermove", onWindowPointerMove);
-    window.removeEventListener("pointerup", onWindowPointerUp);
-    window.removeEventListener("pointercancel", cancelDrag);
-    window.removeEventListener("touchmove", onWindowTouchMove);
-    window.removeEventListener("keydown", onDragKeydown);
   }
 
   async function commitDrop(session: DragSession, indicator: DropIndicator) {
@@ -396,6 +233,68 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
     }
   }
 
+  const gesture = usePointerDragStateMachine<CatalogDragMeta>({
+    mouseMoveActivatePx: 6,
+    handleMoveActivatePx: 3,
+    touchCancelMovePx: 8,
+    mouseLongPressMs: 180,
+    touchLongPressMs: 380,
+    enableEscapeCancel: true,
+    enableVibrate: true,
+    vibrateMs: 12,
+    suppressClickMode: "timeout",
+    suppressClickTimeoutMs: 50,
+    scrollContainer: () => resolveScrollContainer(options.listRef.value),
+    autoScrollEdgePx: 36,
+    ignoreTargetSelector: "input, button",
+    disableTouchBodyDrag: options.disableTouchBodyDrag,
+    isDisabled: options.isDisabled,
+    preventDefaultOnHandle: true,
+    activateImmediatelyOnHandle: true,
+    applyBodyDraggingStyle: true,
+    onActivate(session) {
+      options.onDragActivated();
+      updateDropTarget(session, session.x, session.y);
+    },
+    onMove(session, event) {
+      updateDropTarget(session, event.clientX, event.clientY);
+    },
+    async onEnd(session, { wasActive }) {
+      const indicator = dropIndicator.value;
+      dropIndicator.value = null;
+      if (wasActive && indicator) {
+        await commitDrop(toDragSession(session), indicator);
+      }
+    },
+    onCancel() {
+      dropIndicator.value = null;
+    },
+  });
+
+  const dragSession = computed<DragSession | null>(() => {
+    const s = gesture.session.value;
+    return s ? toDragSession(s) : null;
+  });
+
+  function startPointerTrack(
+    event: PointerEvent,
+    kind: "volume" | "chapter",
+    id: string,
+    title: string,
+    sourceVolumeId: string | null,
+    trackOptions?: { fromHandle?: boolean },
+  ) {
+    gesture.start(
+      event,
+      { kind, id, title, sourceVolumeId },
+      { fromHandle: trackOptions?.fromHandle },
+    );
+  }
+
+  function cleanupDrag() {
+    gesture.cancel();
+  }
+
   function isDropState(
     kind: "volume" | "chapter" | "root-zone",
     id: string,
@@ -410,7 +309,7 @@ export function useCatalogDrag(options: UseCatalogDragOptions) {
     dropIndicator,
     startPointerTrack,
     isDropState,
-    consumeSuppressedClick,
+    consumeSuppressedClick: gesture.consumeSuppressedClick,
     cleanupDrag,
   };
 }

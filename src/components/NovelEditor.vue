@@ -7,7 +7,11 @@ import {
 } from "@/editor/createEditor";
 import type { EntityCursorPayload, EntityHoverPayload } from "@/editor/entityHighlight";
 import { EntityMatcher } from "@/editor/entityMatcher";
-import type { NovelFormatOptions } from "@/editor/novelFormatting";
+import type {
+  DocumentFormatRule,
+  NovelFormatOptions,
+  ParagraphBlankLineMode,
+} from "@/editor/novelFormatting";
 import {
   DEFAULT_PRIVACY_EDITOR_CONFIG,
   type PrivacyEditorConfig,
@@ -20,7 +24,8 @@ const props = withDefaults(
     pureMode?: boolean;
     privacyConfig?: PrivacyEditorConfig;
     firstLineIndent?: boolean;
-    paragraphBlankLine?: boolean;
+    paragraphBlankLine?: ParagraphBlankLineMode | boolean;
+    formatRule?: DocumentFormatRule;
     variant?: NovelEditorVariant;
     entityMatcher?: EntityMatcher;
   }>(),
@@ -28,7 +33,7 @@ const props = withDefaults(
     placeholder: "在这里开始书写你的故事……",
     pureMode: false,
     firstLineIndent: false,
-    paragraphBlankLine: false,
+    paragraphBlankLine: "none",
     variant: "novel",
   },
 );
@@ -51,8 +56,10 @@ onMounted(() => {
     placeholderText: props.placeholder,
     pureMode: props.pureMode,
     privacyConfig: props.privacyConfig ?? DEFAULT_PRIVACY_EDITOR_CONFIG,
-    firstLineIndent: props.firstLineIndent,
-    paragraphBlankLine: props.paragraphBlankLine,
+    firstLineIndent: props.formatRule ? props.formatRule.firstLineIndent : props.firstLineIndent,
+    paragraphBlankLine: props.formatRule
+      ? props.formatRule.paragraphBlankLine
+      : props.paragraphBlankLine,
     variant: props.variant,
     entityMatcher: props.entityMatcher,
     onChange: (next) => emit("update:modelValue", next),
@@ -61,6 +68,13 @@ onMounted(() => {
     onEntityCursorHit: (payload) => emit("entityCursorHit", payload),
   });
 });
+
+watch(
+  () => props.placeholder,
+  (next) => {
+    handle?.setPlaceholderText(next);
+  },
+);
 
 watch(
   () => props.modelValue,
@@ -87,16 +101,30 @@ watch(
 );
 
 watch(
+  () => props.formatRule,
+  (rule) => {
+    if (rule) {
+      handle?.setFormatRule(rule);
+    }
+  },
+  { deep: true },
+);
+
+watch(
   () => props.firstLineIndent,
   (enabled) => {
-    handle?.setFirstLineIndent(enabled);
+    if (!props.formatRule) {
+      handle?.setFirstLineIndent(enabled);
+    }
   },
 );
 
 watch(
   () => props.paragraphBlankLine,
-  (enabled) => {
-    handle?.setParagraphBlankLine(enabled);
+  (mode) => {
+    if (!props.formatRule) {
+      handle?.setParagraphBlankLine(mode);
+    }
   },
 );
 
@@ -136,11 +164,6 @@ function handleHostMouseDown(event: MouseEvent) {
   ) {
     event.preventDefault();
     const docLen = handle.view.state.doc.length;
-    if (docLen === 0 && props.variant === "novel" && props.firstLineIndent) {
-      // Let the smart-indent focus handler seed leading full-width spaces and place caret at offset 2.
-      handle.focus();
-      return;
-    }
     handle.view.dispatch({ selection: { anchor: docLen } });
     handle.focus();
   }
