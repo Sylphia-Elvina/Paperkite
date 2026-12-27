@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::MutexGuard;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,72 @@ impl WorkspaceStore {
         self.save_note_internal(input, true)
     }
 
+    pub(crate) fn save_note_locked(
+        &self,
+        _book_guard: &MutexGuard<'_, ()>,
+        input: SaveNoteInput,
+    ) -> PaperkiteResult<NoteItem> {
+        let bid = input
+            .book_id
+            .as_deref()
+            .ok_or_else(|| PaperkiteError::InvalidInput("保存本书笔记需要提供 bookId".into()))?
+            .to_string();
+
+        let now = Utc::now();
+        let (id, existing_path) = match input.id {
+            Some(ref eid) if !eid.trim().is_empty() => {
+                let p = self.book_note_path(&bid, eid)?;
+                (eid.clone(), Some(p))
+            }
+            _ => (new_prefixed_id("nt"), None),
+        };
+
+        let existing_note = existing_path
+            .as_ref()
+            .filter(|p| p.exists())
+            .and_then(|p| read_json_file::<NoteItem>(p).ok());
+
+        let (created_at, order) = match existing_note {
+            Some(existing) => (existing.created_at, existing.order),
+            None => {
+                let next_top = self
+                    .list_notes(NoteScope::Book, Some(&bid))?
+                    .iter()
+                    .filter_map(|n| n.order)
+                    .min()
+                    .map(|m| m - 1)
+                    .unwrap_or(-1);
+                (now, Some(next_top))
+            }
+        };
+
+        let path = self.book_note_path(&bid, &id)?;
+
+        let tags: Vec<String> = input
+            .tags
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let note = NoteItem {
+            schema_version: SCHEMA_VERSION,
+            id,
+            scope: NoteScope::Book,
+            book_id: Some(bid),
+            title: input.title.trim().to_string(),
+            tags,
+            order,
+            content: normalize_line_endings(&input.content),
+            created_at,
+            updated_at: now,
+            extensions: input.extensions,
+        };
+
+        atomic_write_json(&path, &note)?;
+        Ok(note)
+    }
+
     pub(crate) fn save_note_internal(
         &self,
         input: SaveNoteInput,
@@ -69,61 +136,9 @@ impl WorkspaceStore {
             .to_string();
 
         let note = {
-            let book_lock = self.book_mutex(&bid);
-            let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Utc::now();
-            let (id, existing_path) = match input.id {
-                Some(ref eid) if !eid.trim().is_empty() => {
-                    let p = self.book_note_path(&bid, eid)?;
-                    (eid.clone(), Some(p))
-                }
-                _ => (new_prefixed_id("nt"), None),
-            };
-
-            let existing_note = existing_path
-                .as_ref()
-                .filter(|p| p.exists())
-                .and_then(|p| read_json_file::<NoteItem>(p).ok());
-
-            let (created_at, order) = match existing_note {
-                Some(existing) => (existing.created_at, existing.order),
-                None => {
-                    let next_top = self
-                        .list_notes(NoteScope::Book, Some(&bid))?
-                        .iter()
-                        .filter_map(|n| n.order)
-                        .min()
-                        .map(|m| m - 1)
-                        .unwrap_or(-1);
-                    (now, Some(next_top))
-                }
-            };
-
-            let path = self.book_note_path(&bid, &id)?;
-
-            let tags: Vec<String> = input
-                .tags
-                .into_iter()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect();
-
-            let note = NoteItem {
-                schema_version: SCHEMA_VERSION,
-                id,
-                scope: NoteScope::Book,
-                book_id: Some(bid.clone()),
-                title: input.title.trim().to_string(),
-                tags,
-                order,
-                content: normalize_line_endings(&input.content),
-                created_at,
-                updated_at: now,
-                extensions: input.extensions,
-            };
-
-            atomic_write_json(&path, &note)?;
-            note
+            let book_lock = self.book_mutex(&bid)?;
+            let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.save_note_locked(&guard, input)?
         };
 
         if create_snapshot {
@@ -146,7 +161,7 @@ impl WorkspaceStore {
     ) -> PaperkiteResult<Vec<NoteItem>> {
         let bid = book_id
             .ok_or_else(|| PaperkiteError::InvalidInput("重排本书笔记需要提供 bookId".into()))?;
-        let book_lock = self.book_mutex(bid);
+        let book_lock = self.book_mutex(bid)?;
         let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let current = self.list_notes(NoteScope::Book, Some(bid))?;
         if current.is_empty() {

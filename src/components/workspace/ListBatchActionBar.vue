@@ -146,7 +146,7 @@ const emit = defineEmits<{
 }
 
 .batch-act-btn.danger {
-  color: var(--danger);
+  color: var(--status-danger);
 }
 
 .batch-act-btn.danger:hover:not(:disabled) {

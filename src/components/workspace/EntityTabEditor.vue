@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ChevronRight, Eye, Pencil, Search, Trash2, Upload } from "@lucide/vue";
 import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
 import EntityArchivePreview from "@/components/workspace/entity/EntityArchivePreview.vue";
@@ -54,6 +54,7 @@ let lastHydratedUpdatedAt = "";
 let hasHydratedCurrent = false;
 let isDeleted = false;
 let switchSeq = 0;
+let unregisterFlusher: (() => void) | null = null;
 
 const availableBookTags = computed(() =>
   computeOrderedTags(ws.entities, ws.currentBook?.entityTagOrder ?? []).map((t) => t.name),
@@ -115,14 +116,14 @@ function hydrateForTargetId(targetId: string) {
 
 async function saveNow(options?: { suppressEmitSaved?: boolean }): Promise<boolean> {
   clearSaveTimer();
-  if (isDeleted) return false;
+  if (isDeleted) return true;
 
   if (inFlightSave) {
-    if (dirty.value) {
+    if (dirty.value && name.value.trim()) {
       queuedSave = true;
     }
     await inFlightSave;
-    return !dirty.value;
+    return isDeleted || !dirty.value || !name.value.trim();
   }
 
   if (!dirty.value) {
@@ -163,6 +164,7 @@ async function saveNow(options?: { suppressEmitSaved?: boolean }): Promise<boole
 
       try {
         const saved = await ws.saveEntity(payload, { silent: true });
+        if (isDeleted) return;
         if (saved) {
           activeEntityId.value = saved.id;
           lastHydratedUpdatedAt = saved.updatedAt;
@@ -216,9 +218,11 @@ watch(
     }
 
     const seq = ++switchSeq;
-    if ((dirty.value || saveTimer !== null || inFlightSave) && name.value.trim()) {
-      await saveNow({ suppressEmitSaved: true });
+    if (inFlightSave || ((dirty.value || saveTimer !== null) && name.value.trim())) {
+      const ok = await saveNow({ suppressEmitSaved: true });
       if (seq !== switchSeq) return;
+      if (newId === activeEntityId.value) return;
+      if (!ok) return;
     } else {
       clearSaveTimer();
     }
@@ -226,6 +230,22 @@ watch(
     hydrateForTargetId(newId);
   },
   { immediate: true },
+);
+
+watch(
+  () => launcher.entityRestoredVersion,
+  () => {
+    if (!activeEntityId.value) return;
+    const isTargeted = launcher.lastRestoredEntityId === activeEntityId.value;
+    const isBroadcast = launcher.lastRestoredEntityId === "*";
+    if (!isTargeted && !isBroadcast) return;
+    if (isBroadcast && (dirty.value || inFlightSave || saveTimer !== null)) return;
+    const card = ws.entityById.get(activeEntityId.value);
+    if (!card) return;
+    clearSaveTimer();
+    dirty.value = false;
+    applyCardToForm(card);
+  },
 );
 
 watch(
@@ -237,7 +257,7 @@ watch(
   (updatedAt) => {
     if (!updatedAt || !activeEntityId.value) return;
     if (activeEntityId.value !== props.entityId) return;
-    if (isEditing.value || dirty.value || inFlightSave || saveTimer !== null) return;
+    if (dirty.value || inFlightSave || saveTimer !== null) return;
     if (hasHydratedCurrent && updatedAt === lastHydratedUpdatedAt) return;
     const card = ws.entityById.get(activeEntityId.value);
     if (card) {
@@ -376,12 +396,30 @@ function openAppearancesEntry() {
 }
 
 async function handleOpenAppearanceChapter(chapterId: string) {
-  await ws.openChapterTab(chapterId);
+  try {
+    await ws.openChapterTab(chapterId);
+  } catch (err) {
+    ws.setError(err);
+  }
 }
 
+onMounted(() => {
+  unregisterFlusher = ws.registerPendingSaveFlusher(() => {
+    if (isDeleted || (!dirty.value && saveTimer === null && !inFlightSave)) {
+      return Promise.resolve(true);
+    }
+    if (!inFlightSave && !name.value.trim()) {
+      return Promise.resolve(true);
+    }
+    return saveNow({ suppressEmitSaved: true });
+  });
+});
+
 onBeforeUnmount(() => {
-  if (!isDeleted && (dirty.value || saveTimer !== null) && name.value.trim()) {
-    void saveNow({ suppressEmitSaved: true });
+  unregisterFlusher?.();
+  unregisterFlusher = null;
+  if (!isDeleted && (inFlightSave || ((dirty.value || saveTimer !== null) && name.value.trim()))) {
+    void ws.trackPendingBackgroundSave(saveNow({ suppressEmitSaved: true }));
   } else {
     clearSaveTimer();
   }

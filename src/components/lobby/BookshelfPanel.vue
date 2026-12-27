@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { formatErrorMessage } from "@/utils/error";
 import {
   ArrowLeft,
   ArrowRight,
@@ -64,6 +63,8 @@ function openCreateModal() {
   showCreateModal.value = true;
 }
 
+const savingEdit = ref(false);
+
 async function handleCreateBook() {
   const t = newTitle.value.trim();
   if (!t || creating.value) return;
@@ -71,6 +72,8 @@ async function handleCreateBook() {
   try {
     await ws.createBook(t, newSummary.value.trim(), false);
     showCreateModal.value = false;
+  } catch (err) {
+    ws.setError(err);
   } finally {
     creating.value = false;
   }
@@ -88,15 +91,22 @@ async function openEditBook(book: BookSummary) {
 }
 
 async function handleSaveBookEdit() {
-  if (!editingBook.value) return;
+  if (!editingBook.value || savingEdit.value) return;
   const t = editTitle.value.trim();
   if (!t) return;
-  await ws.updateBookMeta({
-    bookId: editingBook.value.id,
-    title: t,
-    summary: editSummary.value,
-  });
-  editingBook.value = null;
+  savingEdit.value = true;
+  try {
+    await ws.updateBookMeta({
+      bookId: editingBook.value.id,
+      title: t,
+      summary: editSummary.value,
+    });
+    editingBook.value = null;
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    savingEdit.value = false;
+  }
 }
 
 function triggerCoverPicker(bookId: string) {
@@ -113,14 +123,18 @@ async function handleCoverFileChange(event: Event) {
     const dataUrl = await compressImageFileToDataUrl(file, 480, 640, 0.85);
     await ws.setBookCover(coverTargetBookId.value, dataUrl, false);
   } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
+    ws.setError(err);
   } finally {
     coverTargetBookId.value = null;
   }
 }
 
 async function handleClearCover(bookId: string) {
-  await ws.setBookCover(bookId, null, true);
+  try {
+    await ws.setBookCover(bookId, null, true);
+  } catch (err) {
+    ws.setError(err);
+  }
 }
 
 function handleExportBook(book: BookSummary) {
@@ -134,7 +148,11 @@ async function moveBookManual(bookId: string, delta: -1 | 1) {
   if (idx === -1 || targetIdx < 0 || targetIdx >= list.length) return;
   [list[idx], list[targetIdx]] = [list[targetIdx], list[idx]];
   ui.bookSortMode = "manual";
-  await ws.reorderBooks(list.map((b) => b.id));
+  try {
+    await ws.reorderBooks(list.map((b) => b.id));
+  } catch (err) {
+    ws.setError(err);
+  }
 }
 
 async function handleDeleteBook(book: BookSummary) {
@@ -145,7 +163,11 @@ async function handleDeleteBook(book: BookSummary) {
     danger: true,
   });
   if (!ok) return;
-  await ws.deleteBook(book.id);
+  try {
+    await ws.deleteBook(book.id);
+  } catch (err) {
+    ws.setError(err);
+  }
 }
 
 function buildBookMenuItems(book: BookSummary, idx: number): ContextMenuEntry[] {
@@ -370,8 +392,8 @@ function openImportModal() {
           </div>
           <div class="dialog-foot">
             <button class="btn-ghost" @click="editingBook = null">取消</button>
-            <button class="btn-primary" :disabled="!editTitle.trim()" @click="handleSaveBookEdit">
-              保存修改
+            <button class="btn-primary" :disabled="savingEdit || !editTitle.trim()" @click="handleSaveBookEdit">
+              {{ savingEdit ? "保存中…" : "保存修改" }}
             </button>
           </div>
         </div>

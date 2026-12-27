@@ -5,7 +5,7 @@ import { api, isTauriRuntime } from "@/api/tauri";
 import type { AppSelectOption } from "@/components/common/AppSelect.vue";
 import TransferExportPanel from "@/components/transfer/TransferExportPanel.vue";
 import TransferImportPanel from "@/components/transfer/TransferImportPanel.vue";
-import type { TransferDialogRequest } from "@/stores/modalLauncher";
+import { useModalLauncherStore, type TransferDialogRequest } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type {
@@ -43,6 +43,7 @@ const emit = defineEmits<{
 
 const ws = useWorkspaceStore();
 const ui = useUiStore();
+const launcher = useModalLauncherStore();
 
 const isExportMode = computed(() => isExportTransferMode(props.request.mode));
 const dialogTitle = computed(() => getTransferDialogTitle(props.request));
@@ -267,8 +268,10 @@ async function handleExport() {
   errorMsg.value = null;
   exporting.value = true;
   try {
-    if (ws.currentBook?.id === req.bookId) {
-      await ws.flushPendingSaves();
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      errorMsg.value = "当前存在未保存成功的修改，请先保存后再执行导出";
+      return;
     }
     const options = {
       indentParagraphs: indentParagraphs.value,
@@ -328,6 +331,11 @@ async function handleImportSubmit() {
   errorMsg.value = null;
   importing.value = true;
   try {
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      errorMsg.value = "当前存在未保存成功的修改，请先保存后再执行导入";
+      return;
+    }
     if (props.request.mode === "import-book") {
       if (isBundleSelected.value && zipBase64.value) {
         const created = await api.executeImportBookBundle({
@@ -402,6 +410,13 @@ async function handleImportSubmit() {
         strategy: importStrategy.value,
       });
       await ws.refreshCurrentBookTree();
+      if (ws.currentBook?.id === props.request.bookId && ws.currentChapterId) {
+        const fresh = await api.readOutline(props.request.bookId, {
+          chapter: { chapterId: ws.currentChapterId },
+        });
+        ws.syncChapterOutlineFromTab(ws.currentChapterId, fresh.content);
+      }
+      launcher.notifyAllOutlinesUpdated();
       ws.notifyMutation();
       ws.showToast(formatBatchResult("大纲", res));
       emit("close");
@@ -416,6 +431,7 @@ async function handleImportSubmit() {
         strategy: importStrategy.value,
       });
       await ws.refreshBookNotes();
+      launcher.notifyAllNotesUpdated();
       ws.notifyMutation();
       ws.showToast(formatBatchResult("笔记", res));
       emit("close");
@@ -612,7 +628,7 @@ async function handleImportSubmit() {
 
 .td-error {
   font-size: 12.5px;
-  color: var(--danger);
+  color: var(--status-danger);
   line-height: 1.5;
 }
 

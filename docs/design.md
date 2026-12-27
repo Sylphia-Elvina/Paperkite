@@ -81,7 +81,9 @@ flowchart TD
         ├── device.json                 # 本机唯一设备标识
         ├── sync-config.json            # WebDAV 非敏感连接参数
         ├── sync-state.json             # 上次同步基线 manifest 与退避状态
-        ├── sync-bases/<bookId>.json    # 上次同步的 book.json 本地基线（支撑目录真三路合并）
+        ├── sync-bases/                 # 上次同步的本地三方基线（支撑 workspace.json 与 book.json 真三路合并）
+        │   ├── workspace.json
+        │   └── <bookId>.json
         ├── trash-config.json           # 回收站自动清理时长配置
         ├── export-prefs.json           # 桌面端上次导出目录偏好
         └── snapshots/<bookId>/         # 本地全文档历史快照（手动 / 自动双配额隔离）
@@ -91,6 +93,8 @@ flowchart TD
 ```
 
 ### 3.2 防丢稿与运行日志不变量
+- **前端统一保存闭环与编辑器隔离**：章节正文、内嵌章纲与大纲/笔记/设定辅助编辑器统一收口至 single-flight + 代次保护自动保存控制器（`useAutoSaveController`）与 Store 级全局 Flush 注册表；Windows 关窗与自动更新前必须刷盘校验（失败弹窗确认/中止），Android 切后台无条件优先本地落盘再按配置触发同步；CodeMirror 6 通过 `docKey` 切换原地重建 `EditorState` 彻底隔离跨文档 Undo 历史，外部同步/恢复不污染撤销栈且 IME 组合期零破坏重建。
+- **后端并发事务与启动降级自救**：全后端写路径严格遵守 `book_lock -> workspace_lock -> snapshot_lock` 单向无环锁层级；回收站移入/还原、删卷及换封面/头像采用两阶段事务（先落盘备份/新资源、提交索引，最后清理旧源）；`read_chapter` 对缺失 `.txt` 显式报错阻断假清空覆写；启动初始化失败进入安全保护降级态（`StartupHealth`），提供打开目录与备份损坏索引后从 `books/*/book.json` 重建的自救入口（高版本 `schemaVersion` 拒绝降级覆盖）。
 - **全文档双配额快照**：覆盖章节、三级大纲与本书笔记；满足定时/定量阈值或在同步覆写、冲突解决、批量替换、批量排版、快照恢复等破坏性操作前自动留档；手动留档与自动/系统备份独立配额滚动淘汰，互不挤占；彻底清理回收站或删除总纲/分卷时联动清除孤儿快照及同步基线。
 - **软删除回收站**：删除书籍、章节、设定、笔记均先进入回收站，按用户可配保留天数在启动与打开时自动清理。
 - **防膨胀运行日志**：独立于工作区并排除同步，自动捕获 Rust Panic、IPC 失败与前端未捕获异常，具备容量上限、滚动轮转与高频重复抑制。
@@ -130,7 +134,7 @@ sequenceDiagram
     App->>LocalState: 3. 更新本地同步基线
 ```
 
-- **防限流、并发安全与三路合并**：支持自动/仅手动模式、防抖与最小同步间隔限流及 `429`/`503` 指数退避；`book.json` 借助本机同步基线执行字段级真三路合并（防止离线删卷/删章被远端复活）；后端 `WorkspaceStore` 遵循单向无环并发写锁（`book -> workspace -> snapshot`），网络 I/O 期间零持锁。
+- **防限流、并发安全、三路合并与协议边界**：支持自动/仅手动模式、防抖与最小同步间隔限流及 `429`/`503` 有上限（`<= 3600s`）指数退避；`sync-manifest.json` 写入附加 `If-Match` / `If-None-Match: *` 乐观并发锁（遇 `412` 自动重试合并，仅提交成功后落盘本地基线）；网络下载/合并落盘前在对应写锁内复核磁盘 SHA-256 防 TOCTOU 覆盖实时输入，上传哈希严格取自实传字节；`workspace.json` 与 `book.json`（含 `bookOutlines`、卷、章及书目字段）均基于 `.paperkite/sync-bases/` 执行字段级真三路合并；`hasConflict` 角标由本地 `chapters/` 目录扫描实时派生，不落盘不污染他端；同步路径白名单严格绑定 ID 校验并阻断盘符前缀/ADS 穿越；WebDAV 端对公网地址强制 HTTPS（纯 HTTP 仅放行回环及局域网 NAS），禁止 `https -> http` 重定向降级与跨主机重定向。
 
 ---
 
@@ -145,7 +149,7 @@ sequenceDiagram
 - **桌面端（`>= 768px`）**：无边框多书籍多文档同级标签工作台，左右辅助栏与四类列表协同；支持鼠标拖拽与批量/排序模式。
 - **移动端（`< 768px`）**：三级页面流转（大厅 → 独立书籍信息页 → 全屏写作/详情页），由页面栈统一管理前进与返回；全写作页共享左抽屉、防误触快捷标点栏与可调高底部工具抽屉，软键盘展开时自动隐藏底部导航栏防止顶起。
 - **四个独立 Android 原生插件（严禁跨职责耦合）**：
-  - `paperkite-keystore`：WebDAV 凭证系统安全存储；
+  - `paperkite-keystore`：WebDAV 凭证系统安全存储（`vaultLock` 事务串行化、`fd.sync()` 原子落盘、损坏先备份报错不静默清库、仅永久失效异常删单条）；
   - `paperkite-android-nav`：系统返回键按「浮层/模式 → 抽屉/子页 → 页面栈」逐级拦截；
   - `paperkite-android-ime`：Android 11+ 基于 `WindowInsetsCompat.Type.ime()` 精准避让软键盘并同步三主题原生窗口底色（Android 7–10 保持 `ADJUST_RESIZE`）；
   - `paperkite-android-transfer`：基于系统 SAF（`ACTION_CREATE_DOCUMENT`）流式导出保存。

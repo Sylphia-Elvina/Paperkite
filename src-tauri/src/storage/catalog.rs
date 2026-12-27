@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::sync::MutexGuard;
 use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +9,7 @@ use crate::models::book::{BookMeta, ChapterFormat, ChapterMeta, OutlineScope, Vo
 use crate::models::stats::{DailyStatsEntry, DailyStatsLog};
 use crate::models::{Extensions, SCHEMA_VERSION};
 use crate::storage::snapshot::SnapshotTarget;
+use crate::storage::trash::cleanup_source_files;
 use crate::storage::{
     atomic_write_bytes, atomic_write_json, count_novel_words, new_prefixed_id, read_json_file,
     WorkspaceStore,
@@ -49,16 +51,59 @@ pub struct ChapterOrderItem {
 }
 
 impl WorkspaceStore {
+    fn apply_local_chapter_conflict_flags(&self, book_id: &str, book: &mut BookMeta) {
+        for ch in &mut book.chapters {
+            ch.has_conflict = false;
+        }
+        let Ok(dir) = self.chapters_dir(book_id) else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        let mut conflicted_ids = HashSet::new();
+        for entry in entries.flatten() {
+            if let Ok(ft) = entry.file_type() {
+                if !ft.is_file() {
+                    continue;
+                }
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.ends_with(".txt") {
+                if let Some((stem, _)) = name_str.split_once(".conflict.") {
+                    conflicted_ids.insert(stem.to_string());
+                }
+            }
+        }
+        if !conflicted_ids.is_empty() {
+            for ch in &mut book.chapters {
+                if conflicted_ids.contains(&ch.id) {
+                    ch.has_conflict = true;
+                }
+            }
+        }
+    }
+
     pub fn get_book_tree(&self, book_id: &str) -> PaperkiteResult<BookMeta> {
-        read_json_file(&self.book_meta_path(book_id)?)
+        let mut book: BookMeta = read_json_file(&self.book_meta_path(book_id)?)?;
+        self.apply_local_chapter_conflict_flags(book_id, &mut book);
+        Ok(book)
     }
 
     pub(crate) fn save_book_tree_unlocked(&self, book: &BookMeta) -> PaperkiteResult<()> {
+        if book.chapters.iter().any(|c| c.has_conflict) {
+            let mut clean = book.clone();
+            for ch in &mut clean.chapters {
+                ch.has_conflict = false;
+            }
+            return atomic_write_json(&self.book_meta_path(&clean.id)?, &clean);
+        }
         atomic_write_json(&self.book_meta_path(&book.id)?, book)
     }
 
     pub fn save_book_tree(&self, book: &BookMeta) -> PaperkiteResult<()> {
-        let book_lock = self.book_mutex(&book.id);
+        let book_lock = self.book_mutex(&book.id)?;
         let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.save_book_tree_unlocked(book)
     }
@@ -68,7 +113,7 @@ impl WorkspaceStore {
         if trimmed.is_empty() {
             return Err(PaperkiteError::InvalidInput("分卷名不能为空".into()));
         }
-        let book_lock = self.book_mutex(book_id);
+        let book_lock = self.book_mutex(book_id)?;
         let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut book = self.get_book_tree(book_id)?;
         let next_order = book.volumes.iter().map(|v| v.order).max().unwrap_or(-1) + 1;
@@ -91,7 +136,7 @@ impl WorkspaceStore {
         title: Option<String>,
         collapsed: Option<bool>,
     ) -> PaperkiteResult<VolumeMeta> {
-        let book_lock = self.book_mutex(book_id);
+        let book_lock = self.book_mutex(book_id)?;
         let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut book = self.get_book_tree(book_id)?;
         let vol = book
@@ -123,19 +168,28 @@ impl WorkspaceStore {
         delete_chapters: bool,
     ) -> PaperkiteResult<BookMeta> {
         let (book, total_words) = {
-            let book_lock = self.book_mutex(book_id);
+            let book_lock = self.book_mutex(book_id)?;
             let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut book = self.get_book_tree(book_id)?;
             if !book.volumes.iter().any(|v| v.id == volume_id) {
                 return Err(PaperkiteError::NotFound(format!("volume {volume_id}")));
             }
 
+            let mut staged_entries = Vec::new();
             if delete_chapters {
                 let book_title = book.title.clone();
                 let mut kept = Vec::with_capacity(book.chapters.len());
                 for ch in book.chapters.drain(..) {
                     if ch.volume_id.as_deref() == Some(volume_id) {
-                        self.write_chapter_trash_entry(book_id, &book_title, ch)?;
+                        match self.stage_chapter_trash_entry(book_id, &book_title, ch) {
+                            Ok(staged) => staged_entries.push(staged),
+                            Err(err) => {
+                                for s in &staged_entries {
+                                    let _ = fs::remove_dir_all(&s.trash_dir);
+                                }
+                                return Err(err);
+                            }
+                        }
                     } else {
                         kept.push(ch);
                     }
@@ -161,7 +215,16 @@ impl WorkspaceStore {
 
             book.volumes.retain(|v| v.id != volume_id);
             book.updated_at = Utc::now();
-            self.save_book_tree_unlocked(&book)?;
+            if let Err(err) = self.save_book_tree_unlocked(&book) {
+                for s in &staged_entries {
+                    let _ = fs::remove_dir_all(&s.trash_dir);
+                }
+                return Err(err);
+            }
+
+            for s in &staged_entries {
+                cleanup_source_files(&s.source_files);
+            }
             let vol_outline_scope = OutlineScope::Volume {
                 volume_id: volume_id.to_string(),
             };
@@ -197,7 +260,7 @@ impl WorkspaceStore {
             return Err(PaperkiteError::InvalidInput("章节名不能为空".into()));
         }
         let (ch, total_words) = {
-            let book_lock = self.book_mutex(book_id);
+            let book_lock = self.book_mutex(book_id)?;
             let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut book = self.get_book_tree(book_id)?;
             if let Some(ref vid) = volume_id {
@@ -245,15 +308,14 @@ impl WorkspaceStore {
         Ok(ch)
     }
 
-    pub fn update_chapter_meta(
+    pub(crate) fn update_chapter_meta_locked(
         &self,
+        _book_guard: &MutexGuard<'_, ()>,
         book_id: &str,
         chapter_id: &str,
         title: Option<String>,
         volume_id: Option<Option<String>>,
     ) -> PaperkiteResult<ChapterMeta> {
-        let book_lock = self.book_mutex(book_id);
-        let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut book = self.get_book_tree(book_id)?;
         if let Some(Some(ref vid)) = volume_id {
             if !book.volumes.iter().any(|v| &v.id == vid) {
@@ -284,13 +346,25 @@ impl WorkspaceStore {
         Ok(updated)
     }
 
+    pub fn update_chapter_meta(
+        &self,
+        book_id: &str,
+        chapter_id: &str,
+        title: Option<String>,
+        volume_id: Option<Option<String>>,
+    ) -> PaperkiteResult<ChapterMeta> {
+        let book_lock = self.book_mutex(book_id)?;
+        let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.update_chapter_meta_locked(&guard, book_id, chapter_id, title, volume_id)
+    }
+
     pub fn reorder_catalog(
         &self,
         book_id: &str,
         volumes: Vec<VolumeOrderItem>,
         chapters: Vec<ChapterOrderItem>,
     ) -> PaperkiteResult<BookMeta> {
-        let book_lock = self.book_mutex(book_id);
+        let book_lock = self.book_mutex(book_id)?;
         let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut book = self.get_book_tree(book_id)?;
 
@@ -327,11 +401,13 @@ impl WorkspaceStore {
             .find(|c| c.id == chapter_id)
             .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
         let path = self.chapter_path(book_id, chapter_id)?;
-        let content = if path.exists() {
-            fs::read_to_string(&path)?
-        } else {
-            String::new()
-        };
+        if !path.exists() {
+            return Err(PaperkiteError::NotFound(format!(
+                "章节正文文件缺失：{}",
+                ch.title
+            )));
+        }
+        let content = fs::read_to_string(&path)?;
         let word_count = count_novel_words(&content);
         Ok(ChapterContent {
             book_id: book_id.to_string(),
@@ -361,6 +437,50 @@ impl WorkspaceStore {
         self.save_chapter_internal(book_id, chapter_id, content, active_seconds_delta, true)
     }
 
+    pub(crate) fn save_chapter_locked(
+        &self,
+        _book_guard: &MutexGuard<'_, ()>,
+        book_id: &str,
+        chapter_id: &str,
+        content: String,
+        active_seconds_delta: u64,
+    ) -> PaperkiteResult<(ChapterMeta, usize, i64, String)> {
+        let normalized = normalize_line_endings(&content);
+        let new_words = count_novel_words(&normalized);
+        let mut book = self.get_book_tree(book_id)?;
+
+        let ch_index = book
+            .chapters
+            .iter()
+            .position(|c| c.id == chapter_id)
+            .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
+
+        let old_words = book.chapters[ch_index].word_count;
+        let path = self.chapter_path(book_id, chapter_id)?;
+        atomic_write_bytes(&path, normalized.as_bytes())?;
+
+        let now = Utc::now();
+        book.chapters[ch_index].word_count = new_words;
+        book.chapters[ch_index].updated_at = now;
+        book.updated_at = now;
+        self.save_book_tree_unlocked(&book)?;
+
+        let total_book_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+        let delta = new_words as i64 - old_words as i64;
+        let today_net_words = self.record_daily_delta_unlocked(
+            book_id,
+            delta,
+            total_book_words,
+            active_seconds_delta,
+        )?;
+        Ok((
+            book.chapters[ch_index].clone(),
+            total_book_words,
+            today_net_words,
+            normalized,
+        ))
+    }
+
     pub(crate) fn save_chapter_internal(
         &self,
         book_id: &str,
@@ -369,38 +489,10 @@ impl WorkspaceStore {
         active_seconds_delta: u64,
         create_snapshot: bool,
     ) -> PaperkiteResult<SaveChapterResult> {
-        let normalized = normalize_line_endings(&content);
-        let new_words = count_novel_words(&normalized);
-        let (chapter, total_book_words, today_net_words) = {
-            let book_lock = self.book_mutex(book_id);
-            let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut book = self.get_book_tree(book_id)?;
-
-            let ch_index = book
-                .chapters
-                .iter()
-                .position(|c| c.id == chapter_id)
-                .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
-
-            let old_words = book.chapters[ch_index].word_count;
-            let path = self.chapter_path(book_id, chapter_id)?;
-            atomic_write_bytes(&path, normalized.as_bytes())?;
-
-            let now = Utc::now();
-            book.chapters[ch_index].word_count = new_words;
-            book.chapters[ch_index].updated_at = now;
-            book.updated_at = now;
-            self.save_book_tree_unlocked(&book)?;
-
-            let total_book_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
-            let delta = new_words as i64 - old_words as i64;
-            let today_net_words = self.record_daily_delta_unlocked(
-                book_id,
-                delta,
-                total_book_words,
-                active_seconds_delta,
-            )?;
-            (book.chapters[ch_index].clone(), total_book_words, today_net_words)
+        let (chapter, total_book_words, today_net_words, normalized) = {
+            let book_lock = self.book_mutex(book_id)?;
+            let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.save_chapter_locked(&guard, book_id, chapter_id, content, active_seconds_delta)?
         };
 
         let _ = self.sync_book_summary_words(book_id, total_book_words);
@@ -469,7 +561,7 @@ impl WorkspaceStore {
         total_words: usize,
         active_seconds_delta: u64,
     ) -> PaperkiteResult<i64> {
-        let book_lock = self.book_mutex(book_id);
+        let book_lock = self.book_mutex(book_id)?;
         let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.record_daily_delta_unlocked(book_id, delta, total_words, active_seconds_delta)
     }

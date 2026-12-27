@@ -6,7 +6,7 @@ pub mod merge;
 pub mod path_filter;
 pub mod webdav;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +28,12 @@ pub trait SyncProvider: Send + Sync {
     fn provider_id(&self) -> &'static str;
     fn test_connection(&self) -> PaperkiteResult<String>;
     fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>>;
-    fn put_manifest(&self, manifest: &SyncManifest) -> PaperkiteResult<()>;
+    fn put_manifest(
+        &self,
+        manifest: &SyncManifest,
+        expected_etag: Option<&str>,
+        create_only: bool,
+    ) -> PaperkiteResult<Option<String>>;
     fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>>;
     fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()>;
     fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()>;
@@ -54,17 +59,48 @@ pub struct SyncStatusSnapshot {
     pub next_retry_after: Option<DateTime<Utc>>,
 }
 
+struct SyncActivityGuard {
+    activity: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Drop for SyncActivityGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.activity;
+        let mut busy = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *busy = false;
+        cvar.notify_all();
+    }
+}
+
 /// Process-wide coordinator that serializes sync runs and manages credential lookups.
 #[derive(Debug, Clone, Default)]
 pub struct SyncManager {
     run_lock: Arc<Mutex<()>>,
+    activity: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl SyncManager {
     pub fn new() -> Self {
         Self {
             run_lock: Arc::new(Mutex::new(())),
+            activity: Arc::new((Mutex::new(false), Condvar::new())),
         }
+    }
+
+    fn mark_active(&self) -> SyncActivityGuard {
+        let (lock, _) = &*self.activity;
+        let mut busy = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *busy = true;
+        SyncActivityGuard {
+            activity: self.activity.clone(),
+        }
+    }
+
+    /// Waits up to `timeout` for any in-flight sync or conflict resolution to finish.
+    pub fn wait_until_idle(&self, timeout: std::time::Duration) {
+        let (lock, cvar) = &*self.activity;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = cvar.wait_timeout_while(guard, timeout, |busy| *busy);
     }
 
     pub fn get_config(&self, store: &WorkspaceStore) -> PaperkiteResult<SyncConfigView> {
@@ -166,6 +202,7 @@ impl SyncManager {
             .run_lock
             .lock()
             .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        let _active = self.mark_active();
 
         let cfg = store.load_sync_config()?;
         if !cfg.enabled || !cfg.is_configured() {
@@ -207,10 +244,13 @@ impl SyncManager {
             Err(err) => {
                 local_state.consecutive_failures = local_state.consecutive_failures.saturating_add(1);
                 let backoff_secs = match &err {
-                    PaperkiteError::RateLimited { retry_after_secs, .. } => *retry_after_secs,
+                    PaperkiteError::RateLimited { retry_after_secs, .. } => {
+                        (*retry_after_secs).clamp(1, 3600)
+                    }
                     _ => (10u64 << local_state.consecutive_failures.min(5)).min(300),
                 };
-                local_state.next_retry_after = Some(Utc::now() + Duration::seconds(backoff_secs as i64));
+                local_state.next_retry_after =
+                    Utc::now().checked_add_signed(Duration::seconds(backoff_secs as i64));
                 let _ = store.save_sync_state(&local_state);
                 Err(err)
             }
@@ -235,6 +275,7 @@ impl SyncManager {
             .run_lock
             .lock()
             .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        let _active = self.mark_active();
         conflict::resolve_conflict(store, conflict_id, resolved_content)
     }
 }
@@ -251,7 +292,8 @@ mod tests {
 
     #[derive(Default, Clone)]
     struct MockCloud {
-        manifest: Arc<Mutex<Option<SyncManifest>>>,
+        manifest: Arc<Mutex<Option<(SyncManifest, String)>>>,
+        etag_seq: Arc<Mutex<u64>>,
         files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     }
 
@@ -266,13 +308,35 @@ mod tests {
 
         fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
             let guard = self.manifest.lock().unwrap();
-            Ok(guard.clone().map(|m| (m, Some("\"mock-etag\"".into()))))
+            Ok(guard.clone().map(|(m, etag)| (m, Some(etag))))
         }
 
-        fn put_manifest(&self, manifest: &SyncManifest) -> PaperkiteResult<()> {
+        fn put_manifest(
+            &self,
+            manifest: &SyncManifest,
+            expected_etag: Option<&str>,
+            create_only: bool,
+        ) -> PaperkiteResult<Option<String>> {
             let mut guard = self.manifest.lock().unwrap();
-            *guard = Some(manifest.clone());
-            Ok(())
+            if create_only {
+                if guard.is_some() {
+                    return Err(PaperkiteError::SyncPreconditionFailed(
+                        "manifest already exists".into(),
+                    ));
+                }
+            } else if let Some(expected) = expected_etag {
+                let current = guard.as_ref().map(|(_, et)| et.as_str());
+                if current != Some(expected) {
+                    return Err(PaperkiteError::SyncPreconditionFailed(
+                        "etag mismatch".into(),
+                    ));
+                }
+            }
+            let mut seq = self.etag_seq.lock().unwrap();
+            *seq += 1;
+            let new_etag = format!("\"mock-etag-{}\"", *seq);
+            *guard = Some((manifest.clone(), new_etag.clone()));
+            Ok(Some(new_etag))
         }
 
         fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
@@ -557,5 +621,529 @@ mod tests {
         assert!(note_snaps.iter().any(|s| s.reason == "pre-conflict-resolve"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cas_412_retry_merges_concurrent_pushes_without_losing_chapters() {
+        struct RaceHookProvider {
+            inner: MockCloud,
+            injected: Arc<Mutex<bool>>,
+            on_before_first_put: Arc<dyn Fn() + Send + Sync>,
+        }
+
+        impl SyncProvider for RaceHookProvider {
+            fn provider_id(&self) -> &'static str {
+                "race-mock"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                self.inner.test_connection()
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                self.inner.fetch_manifest()
+            }
+            fn put_manifest(
+                &self,
+                manifest: &SyncManifest,
+                expected_etag: Option<&str>,
+                create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                let mut done = self.injected.lock().unwrap();
+                if !*done {
+                    *done = true;
+                    drop(done);
+                    (self.on_before_first_put)();
+                }
+                self.inner.put_manifest(manifest, expected_etag, create_only)
+            }
+            fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                self.inner.download_file(remote_path)
+            }
+            fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+                self.inner.upload_file(remote_path, bytes)
+            }
+            fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
+                self.inner.delete_file(remote_path)
+            }
+        }
+
+        let root_a = std::env::temp_dir().join(format!("paperkite_cas_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_cas_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        let cloud = MockCloud::default();
+
+        store_a.ensure_initialized().unwrap();
+        let book = store_a.create_book("并发测试书".into(), "".into(), "".into()).unwrap();
+        let bid = book.id.clone();
+        store_a
+            .create_chapter(&bid, None, "第一章".into(), Some("共享初稿".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        fs::create_dir_all(store_b.root()).unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        let ch_a = store_a
+            .create_chapter(&bid, None, "A新增章".into(), Some("A正文".into()))
+            .unwrap();
+        let ch_b = store_b
+            .create_chapter(&bid, None, "B新增章".into(), Some("B正文".into()))
+            .unwrap();
+
+        let cloud_for_b = cloud.clone();
+        let store_b_clone = store_b.clone();
+        let race_provider = RaceHookProvider {
+            inner: cloud.clone(),
+            injected: Arc::new(Mutex::new(false)),
+            on_before_first_put: Arc::new(move || {
+                // Device B wins the manifest PUT just before Device A submits its manifest.
+                run_incremental_sync(&store_b_clone, &cloud_for_b, "dev_b").unwrap();
+            }),
+        };
+
+        // Device A hits 412 on first manifest PUT, retries automatically, and merges both chapters.
+        run_incremental_sync(&store_a, &race_provider, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        let tree_a = store_a.get_book_tree(&bid).unwrap();
+        let tree_b = store_b.get_book_tree(&bid).unwrap();
+        assert!(tree_a.chapters.iter().any(|c| c.id == ch_a.id));
+        assert!(tree_a.chapters.iter().any(|c| c.id == ch_b.id));
+        assert!(tree_b.chapters.iter().any(|c| c.id == ch_a.id));
+        assert!(tree_b.chapters.iter().any(|c| c.id == ch_b.id));
+        assert_eq!(store_b.read_chapter(&bid, &ch_a.id).unwrap().content, "A正文");
+        assert_eq!(store_a.read_chapter(&bid, &ch_b.id).unwrap().content, "B正文");
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn toctou_download_skips_overwriting_live_local_edit_and_upload_hash_matches_bytes() {
+        struct DownloadEditHookProvider {
+            inner: MockCloud,
+            store_to_edit: WorkspaceStore,
+            book_id: String,
+            chapter_id: String,
+            triggered: Arc<Mutex<bool>>,
+        }
+
+        impl SyncProvider for DownloadEditHookProvider {
+            fn provider_id(&self) -> &'static str {
+                "toctou-mock"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                self.inner.test_connection()
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                self.inner.fetch_manifest()
+            }
+            fn put_manifest(
+                &self,
+                manifest: &SyncManifest,
+                expected_etag: Option<&str>,
+                create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                self.inner.put_manifest(manifest, expected_etag, create_only)
+            }
+            fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                let bytes = self.inner.download_file(remote_path)?;
+                if remote_path.ends_with(&format!("{}.txt", self.chapter_id)) {
+                    let mut done = self.triggered.lock().unwrap();
+                    if !*done {
+                        *done = true;
+                        // Simulate user saving live edits during slow remote download.
+                        self.store_to_edit
+                            .save_chapter(&self.book_id, &self.chapter_id, "实时新输入正文".into())
+                            .unwrap();
+                    }
+                }
+                Ok(bytes)
+            }
+            fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+                self.inner.upload_file(remote_path, bytes)
+            }
+            fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
+                self.inner.delete_file(remote_path)
+            }
+        }
+
+        let root_a = std::env::temp_dir().join(format!("paperkite_toctou_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_toctou_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        let cloud = MockCloud::default();
+
+        store_a.ensure_initialized().unwrap();
+        let book = store_a.create_book("防覆盖测试".into(), "".into(), "".into()).unwrap();
+        let ch = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("初始版本".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        fs::create_dir_all(store_b.root()).unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Device A updates ch and pushes to cloud.
+        store_a
+            .save_chapter(&book.id, &ch.id, "远端更新版本".into())
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+
+        // Device B syncs, but user saves a new local edit while download_file is in flight.
+        let hook_provider = DownloadEditHookProvider {
+            inner: cloud.clone(),
+            store_to_edit: store_b.clone(),
+            book_id: book.id.clone(),
+            chapter_id: ch.id.clone(),
+            triggered: Arc::new(Mutex::new(false)),
+        };
+        run_incremental_sync(&store_b, &hook_provider, "dev_b").unwrap();
+
+        // Live local input MUST NOT be overwritten!
+        assert_eq!(
+            store_b.read_chapter(&book.id, &ch.id).unwrap().content,
+            "实时新输入正文"
+        );
+
+        // Next sync detects both local and remote changed since base and creates a conflict copy rather than clobbering.
+        let rep_next = run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+        assert_eq!(rep_next.conflicts_created, 1);
+
+        // Verify uploaded manifest hash always matches uploaded cloud bytes.
+        let (manifest, _) = cloud.fetch_manifest().unwrap().unwrap();
+        let ch_rel = format!("books/{}/chapters/{}.txt", book.id, ch.id);
+        let cloud_bytes = cloud.download_file(&ch_rel).unwrap();
+        assert_eq!(
+            manifest.files[&ch_rel].sha256,
+            crate::util::sha256_hex(&cloud_bytes)
+        );
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn has_conflict_is_derived_locally_and_never_pollutes_other_devices_book_json() {
+        let root_a = std::env::temp_dir().join(format!("paperkite_flag_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_flag_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        let cloud = MockCloud::default();
+
+        store_a.ensure_initialized().unwrap();
+        let book = store_a.create_book("角标隔离测试".into(), "".into(), "".into()).unwrap();
+        let ch = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("初版".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        fs::create_dir_all(store_b.root()).unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        store_a.save_chapter(&book.id, &ch.id, "A改版".into()).unwrap();
+        store_b.save_chapter(&book.id, &ch.id, "B改版".into()).unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        let rep_b = run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+        assert_eq!(rep_b.conflicts_created, 1);
+
+        // Device B has conflict copy locally -> get_book_tree derives has_conflict == true.
+        assert!(store_b.get_book_tree(&book.id).unwrap().chapters[0].has_conflict);
+
+        // Raw book.json on disk & cloud must NOT persist `hasConflict: true`.
+        let raw_b = fs::read_to_string(store_b.book_meta_path(&book.id).unwrap()).unwrap();
+        assert!(!raw_b.contains("\"hasConflict\": true"));
+
+        // Device A syncs after B -> A has no conflict copy, so A never sees phantom conflict flag.
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        assert!(!store_a.get_book_tree(&book.id).unwrap().chapters[0].has_conflict);
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn field_level_three_way_merge_preserves_disjoint_edits_and_deletions() {
+        let root_a = std::env::temp_dir().join(format!("paperkite_3way_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_3way_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        let cloud = MockCloud::default();
+
+        store_a.ensure_initialized().unwrap();
+        let book1 = store_a.create_book("原书名".into(), "".into(), "".into()).unwrap();
+        let book2 = store_a.create_book("待删书籍".into(), "".into(), "".into()).unwrap();
+        let bo1 = store_a.create_book_outline(&book1.id, "待删总纲".into()).unwrap();
+        let bo2 = store_a.create_book_outline(&book1.id, "保留总纲".into()).unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        fs::create_dir_all(store_b.root()).unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // A deletes book2 and bo1, and renames book1 title.
+        store_a.move_book_to_trash(&book2.id).unwrap();
+        store_a.delete_book_outline(&book1.id, &bo1.id).unwrap();
+        store_a
+            .update_book(
+                &book1.id,
+                Some("新书名".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+        // B adds a new chapter to book1 (raising book1.updated_at later than A) and creates book3.
+        let ch_b = store_b
+            .create_chapter(&book1.id, None, "B端新章".into(), Some("新章内容".into()))
+            .unwrap();
+        let book3 = store_b.create_book("B端新书".into(), "".into(), "".into()).unwrap();
+
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        let ws_b = store_b.get_workspace().unwrap();
+        assert!(ws_b.books.iter().any(|b| b.id == book1.id));
+        assert!(ws_b.books.iter().any(|b| b.id == book3.id));
+        assert!(!ws_b.books.iter().any(|b| b.id == book2.id));
+
+        let merged_book = store_b.get_book_tree(&book1.id).unwrap();
+        assert_eq!(merged_book.title, "新书名");
+        assert!(merged_book.chapters.iter().any(|c| c.id == ch_b.id));
+        assert!(!merged_book.book_outlines.iter().any(|o| o.id == bo1.id));
+        assert!(merged_book.book_outlines.iter().any(|o| o.id == bo2.id));
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn endpoint_retry_after_and_external_url_security_rules_hold() {
+        // Retry-After huge integer clamps to 3600s without chrono overflow panic.
+        assert_eq!(
+            crate::sync::webdav::parse_retry_after_str("99999999999999"),
+            Some(3600)
+        );
+        assert_eq!(crate::sync::webdav::parse_retry_after_str("0"), Some(1));
+        assert!(Utc::now()
+            .checked_add_signed(Duration::seconds(3600))
+            .is_some());
+
+        // Endpoint validation: allow https & LAN/loopback http; block public plaintext http & userinfo.
+        assert!(normalize_endpoint("https://dav.jianguoyun.com/dav/").is_ok());
+        assert!(normalize_endpoint("http://192.168.1.10:5005/dav").is_ok());
+        assert!(normalize_endpoint("http://10.0.0.2/dav").is_ok());
+        assert!(normalize_endpoint("http://localhost:8080/dav").is_ok());
+        assert!(normalize_endpoint("http://127.0.0.1:8080/dav").is_ok());
+        assert!(normalize_endpoint("http://[::1]:8080/dav").is_ok());
+        assert!(normalize_endpoint("http://nas.local/dav").is_ok());
+        assert!(normalize_endpoint("http://home.lan/dav").is_ok());
+
+        assert!(normalize_endpoint("http://dav.example.com/dav").is_err());
+        assert!(normalize_endpoint("https://user:pass@dav.jianguoyun.com/dav").is_err());
+        assert!(normalize_endpoint("https://dav.jianguoyun.com/dav?token=1").is_err());
+        assert!(normalize_endpoint("ftp://dav.jianguoyun.com/dav").is_err());
+
+        // External URL validation.
+        assert!(crate::commands::system::validate_external_https_url(
+            "https://github.com/Sylphia-Elvina/Paperkite/releases"
+        )
+        .is_ok());
+        assert!(crate::commands::system::validate_external_https_url("http://example.com").is_err());
+        assert!(crate::commands::system::validate_external_https_url(
+            "https://user:pass@github.com/"
+        )
+        .is_err());
+        assert!(crate::commands::system::validate_external_https_url(
+            "https://github.com/\nfoo"
+        )
+        .is_err());
+
+        // Conflict resolution rejects non-syncable paths, drive prefixes, and malformed entity JSON.
+        let root = std::env::temp_dir().join(format!("paperkite_conf_sec_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book = store.create_book("安全测试".into(), "".into(), "".into()).unwrap();
+        assert!(conflict::resolve_conflict(
+            &store,
+            "books/C:/chapters/ch_1.conflict.dev.20261228T000000Z.txt",
+            "x".into()
+        )
+        .is_err());
+        assert!(conflict::resolve_conflict(
+            &store,
+            ".paperkite/sync-config.conflict.dev.20261228T000000Z.json",
+            "{}".into()
+        )
+        .is_err());
+
+        let bad_ent_conflict = format!(
+            "books/{}/entities/ent_1.conflict.remote.20261228T000000Z.json",
+            book.id
+        );
+        crate::storage::atomic_write_bytes(&store.root().join(&bad_ent_conflict), b"{}").unwrap();
+        assert!(conflict::resolve_conflict(&store, &bad_ent_conflict, "not json".into()).is_err());
+
+        // Binary cover image conflict must reject plain-text overwrite and preserve original bytes.
+        let cover_rel = format!("books/{}/cover.png", book.id);
+        let cover_conflict = format!(
+            "books/{}/cover.conflict.remote.20261228T000000Z.png",
+            book.id
+        );
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake-image";
+        crate::storage::atomic_write_bytes(&store.root().join(&cover_rel), png_bytes).unwrap();
+        crate::storage::atomic_write_bytes(&store.root().join(&cover_conflict), b"other").unwrap();
+        assert!(
+            conflict::resolve_conflict(&store, &cover_conflict, "corrupt text".into()).is_err()
+        );
+        assert_eq!(fs::read(store.root().join(&cover_rel)).unwrap(), png_bytes);
+
+        // Malformed book.json conflict must reject invalid JSON.
+        let bad_book_conflict = format!(
+            "books/{}/book.conflict.remote.20261228T000000Z.json",
+            book.id
+        );
+        crate::storage::atomic_write_bytes(&store.root().join(&bad_book_conflict), b"{}").unwrap();
+        assert!(conflict::resolve_conflict(&store, &bad_book_conflict, "not json".into()).is_err());
+
+        // SyncManager::wait_until_idle returns promptly when idle.
+        let mgr = SyncManager::new();
+        mgr.wait_until_idle(std::time::Duration::from_millis(50));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_remote_book_json_errors_instead_of_falling_into_text_conflict() {
+        let root_a = std::env::temp_dir().join(format!("paperkite_corrupt_json_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_corrupt_json_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+
+        let cloud = MockCloud::default();
+        let book = store_a.create_book("正常书名".into(), "".into(), "".into()).unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Device A edits book title locally.
+        store_a
+            .update_book(&book.id, Some("A改书名".into()), None, None, None, None, None, None)
+            .unwrap();
+        // Remote book.json is corrupted and manifest points to it.
+        let book_rel = format!("books/{}/book.json", book.id);
+        let corrupt = b"{ truncated json";
+        cloud.upload_file(&book_rel, corrupt).unwrap();
+        {
+            let mut guard = cloud.manifest.lock().unwrap();
+            let (cur, etag) = guard.as_mut().unwrap();
+            cur.rev += 1;
+            cur.files.insert(
+                book_rel.clone(),
+                crate::models::sync::SyncFileEntry {
+                    sha256: crate::util::sha256_hex(corrupt),
+                    updated_at: Utc::now() + Duration::seconds(10),
+                    size: corrupt.len() as u64,
+                    deleted: false,
+                },
+            );
+            *etag = "\"mock-etag-corrupt\"".into();
+        }
+
+        let err = run_incremental_sync(&store_a, &cloud, "dev_a").unwrap_err();
+        assert_eq!(err.code(), "SYNC_ERROR");
+        // Local book.json remains intact and no plain-text conflict copy overwrote it.
+        assert_eq!(store_a.get_book_tree(&book.id).unwrap().title, "A改书名");
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn deferred_remote_delete_prevents_404_when_cas_412_retries_against_concurrent_edit() {
+        struct DeleteRaceProvider {
+            inner: MockCloud,
+            injected: Arc<Mutex<bool>>,
+            on_before_first_put: Arc<dyn Fn() + Send + Sync>,
+        }
+        impl SyncProvider for DeleteRaceProvider {
+            fn provider_id(&self) -> &'static str {
+                "del-race-mock"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                self.inner.test_connection()
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                self.inner.fetch_manifest()
+            }
+            fn put_manifest(
+                &self,
+                manifest: &SyncManifest,
+                expected_etag: Option<&str>,
+                create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                let mut done = self.injected.lock().unwrap();
+                if !*done {
+                    *done = true;
+                    drop(done);
+                    (self.on_before_first_put)();
+                }
+                self.inner.put_manifest(manifest, expected_etag, create_only)
+            }
+            fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                self.inner.download_file(remote_path)
+            }
+            fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+                self.inner.upload_file(remote_path, bytes)
+            }
+            fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
+                self.inner.delete_file(remote_path)
+            }
+        }
+
+        let root_a = std::env::temp_dir().join(format!("paperkite_del412_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_del412_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+
+        let cloud = MockCloud::default();
+        let book = store_a.create_book("删改并发书".into(), "".into(), "".into()).unwrap();
+        let ch = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("初稿".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Device A deletes chapter locally.
+        store_a.move_chapter_to_trash(&book.id, &ch.id).unwrap();
+
+        // While Device A is about to put_manifest, Device B edits the same chapter and wins CAS first.
+        let store_b_clone = store_b.clone();
+        let cloud_clone = cloud.clone();
+        let book_id_clone = book.id.clone();
+        let ch_id_clone = ch.id.clone();
+        let race = DeleteRaceProvider {
+            inner: cloud.clone(),
+            injected: Arc::new(Mutex::new(false)),
+            on_before_first_put: Arc::new(move || {
+                store_b_clone
+                    .save_chapter(&book_id_clone, &ch_id_clone, "B端重要新稿".into())
+                    .unwrap();
+                run_incremental_sync(&store_b_clone, &cloud_clone, "dev_b").unwrap();
+            }),
+        };
+
+        // Because A defers remote DELETE until CAS succeeds, A's 412 retry finds B's live chapter intact.
+        let report = run_incremental_sync(&store_a, &race, "dev_a").unwrap();
+        assert!(report.downloaded >= 1);
+        assert_eq!(
+            store_a.read_chapter(&book.id, &ch.id).unwrap().content,
+            "B端重要新稿"
+        );
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
     }
 }

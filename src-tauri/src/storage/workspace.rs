@@ -13,8 +13,9 @@ use crate::models::workspace::{
 use crate::models::{Extensions, SCHEMA_VERSION};
 use crate::storage::{
     atomic_write_bytes, atomic_write_json, new_prefixed_id, parse_image_data_url, read_json_file,
-    WorkspaceStore,
+    validate_id, WorkspaceStore,
 };
+use crate::util::safe_resolve_rel_path;
 
 impl WorkspaceStore {
     fn ensure_initialized_unlocked(&self) -> PaperkiteResult<WorkspaceIndex> {
@@ -41,6 +42,97 @@ impl WorkspaceStore {
         self.ensure_initialized_unlocked()
     }
 
+    /// Rebuilds `workspace.json` from `books/*/book.json` after backing up a corrupted index.
+    /// Refuses to overwrite newer schema versions so future data is never downgraded.
+    pub fn rebuild_workspace_index_from_books(&self) -> PaperkiteResult<WorkspaceIndex> {
+        let _ws_guard = self.lock_workspace();
+        fs::create_dir_all(self.books_dir())?;
+        fs::create_dir_all(self.trash_dir())?;
+
+        let index_path = self.workspace_index_path();
+        if index_path.exists() {
+            if let Err(PaperkiteError::UnsupportedSchemaVersion { found, supported }) =
+                read_json_file::<WorkspaceIndex>(&index_path)
+            {
+                return Err(PaperkiteError::UnsupportedSchemaVersion { found, supported });
+            }
+        }
+
+        // Phase 1: Scan and validate all books in memory before touching existing workspace.json,
+        // so encountering a newer schemaVersion in any book.json never removes the current index.
+        let mut books: Vec<BookSummary> = Vec::new();
+        let books_dir = self.books_dir();
+        if books_dir.exists() {
+            for entry in fs::read_dir(&books_dir)? {
+                let entry = entry?;
+                let dir_path = entry.path();
+                if !dir_path.is_dir() {
+                    continue;
+                }
+                let Some(dir_name) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                if validate_id(&dir_name).is_err() {
+                    continue;
+                }
+                let meta_path = dir_path.join("book.json");
+                if !meta_path.exists() {
+                    continue;
+                }
+                let book = match read_json_file::<BookMeta>(&meta_path) {
+                    Ok(b) => b,
+                    Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => return Err(err),
+                    Err(_) => continue,
+                };
+                if validate_id(&book.id).is_err() || book.id != dir_name {
+                    continue;
+                }
+                let cover_path = ["png", "jpg", "jpeg", "webp"].iter().find_map(|ext| {
+                    let candidate = dir_path.join(format!("cover.{ext}"));
+                    if candidate.is_file() {
+                        Some(format!("books/{dir_name}/cover.{ext}"))
+                    } else {
+                        None
+                    }
+                });
+                let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+                books.push(BookSummary {
+                    id: book.id,
+                    title: book.title,
+                    status: book.status,
+                    updated_at: book.updated_at,
+                    order: 0,
+                    total_words,
+                    cover_path,
+                });
+            }
+        }
+
+        books.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+        for (idx, item) in books.iter_mut().enumerate() {
+            item.order = idx as i32;
+        }
+
+        let rebuilt = WorkspaceIndex {
+            schema_version: SCHEMA_VERSION,
+            books,
+            extensions: Extensions::new(),
+        };
+
+        // Phase 2: Back up the corrupted index with a collision-free suffix, then commit rebuilt.
+        if index_path.exists() {
+            let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+            let suffix = new_prefixed_id("bak");
+            let backup_path = self
+                .root()
+                .join(format!("workspace.json.corrupt.{ts}-{suffix}.bak"));
+            fs::rename(&index_path, &backup_path)?;
+        }
+
+        self.save_workspace_unlocked(&rebuilt)?;
+        Ok(rebuilt)
+    }
+
     fn get_workspace_unlocked(&self) -> PaperkiteResult<WorkspaceIndex> {
         let mut ws = self.ensure_initialized_unlocked()?;
         let mut mutated = false;
@@ -58,8 +150,10 @@ impl WorkspaceStore {
                 }
             }
             if let Some(ref cover) = summary.cover_path {
-                let abs = self.root().join(cover);
-                if !abs.exists() {
+                let valid = safe_resolve_rel_path(self.root(), cover)
+                    .ok()
+                    .is_some_and(|abs| abs.exists());
+                if !valid {
                     summary.cover_path = None;
                     mutated = true;
                 }
@@ -170,7 +264,7 @@ impl WorkspaceStore {
         extensions: Option<Extensions>,
     ) -> PaperkiteResult<BookMeta> {
         let book = {
-            let book_lock = self.book_mutex(book_id);
+            let book_lock = self.book_mutex(book_id)?;
             let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut book = self.get_book_tree(book_id)?;
             if let Some(t) = title {
@@ -216,8 +310,11 @@ impl WorkspaceStore {
         Ok(book)
     }
 
-    pub fn sync_book_summary_words(&self, book_id: &str, total_words: usize) -> PaperkiteResult<()> {
-        let _ws_guard = self.lock_workspace();
+    pub(crate) fn sync_book_summary_words_unlocked(
+        &self,
+        book_id: &str,
+        total_words: usize,
+    ) -> PaperkiteResult<()> {
         if !self.workspace_index_path().exists() {
             return Ok(());
         }
@@ -228,6 +325,11 @@ impl WorkspaceStore {
             self.save_workspace_unlocked(&ws)?;
         }
         Ok(())
+    }
+
+    pub fn sync_book_summary_words(&self, book_id: &str, total_words: usize) -> PaperkiteResult<()> {
+        let _ws_guard = self.lock_workspace();
+        self.sync_book_summary_words_unlocked(book_id, total_words)
     }
 
     pub fn reorder_books(&self, book_ids: Vec<String>) -> PaperkiteResult<WorkspaceIndex> {
@@ -265,26 +367,22 @@ impl WorkspaceStore {
             return Err(PaperkiteError::NotFound(format!("book {book_id}")));
         }
 
-        // Clean up any existing cover files before writing a new one or clearing.
-        for ext in ["png", "jpg", "jpeg", "webp"] {
-            let p = book_dir.join(format!("cover.{ext}"));
-            if p.exists() {
-                let _ = fs::remove_file(p);
-            }
+        let mut ws = self.get_workspace_unlocked()?;
+        if !ws.books.iter().any(|b| b.id == book_id) {
+            return Err(PaperkiteError::NotFound(format!("book {book_id}")));
         }
 
-        let new_rel_path = if clear_cover {
-            None
+        let (new_rel_path, kept_ext) = if clear_cover {
+            (None, None)
         } else if let Some(ref data) = cover_data_url {
             let (ext, bytes) = parse_image_data_url(data)?;
             let target = book_dir.join(format!("cover.{ext}"));
             atomic_write_bytes(&target, &bytes)?;
-            Some(format!("books/{book_id}/cover.{ext}"))
+            (Some(format!("books/{book_id}/cover.{ext}")), Some(ext))
         } else {
             return Err(PaperkiteError::InvalidInput("未提供封面图片数据".into()));
         };
 
-        let mut ws = self.get_workspace_unlocked()?;
         let summary = ws
             .books
             .iter_mut()
@@ -294,6 +392,16 @@ impl WorkspaceStore {
         summary.updated_at = Utc::now();
         let updated = summary.clone();
         self.save_workspace_unlocked(&ws)?;
+
+        for old_ext in ["png", "jpg", "jpeg", "webp"] {
+            if kept_ext == Some(old_ext) {
+                continue;
+            }
+            let p = book_dir.join(format!("cover.{old_ext}"));
+            if p.exists() {
+                let _ = fs::remove_file(p);
+            }
+        }
         Ok(updated)
     }
 
@@ -357,34 +465,37 @@ impl WorkspaceStore {
             }
         };
 
+        let mut cleanup_other_avatars: Option<Option<&'static str>> = None;
         if clear_avatar {
-            let assets = self.assets_dir();
-            for ext in ["png", "jpg", "jpeg", "webp"] {
-                let p = assets.join(format!("avatar.{ext}"));
-                if p.exists() {
-                    let _ = fs::remove_file(p);
-                }
-            }
             profile.avatar_path = None;
+            cleanup_other_avatars = Some(None);
         } else if let Some(ref data) = avatar_data_url {
             let (ext, bytes) = parse_image_data_url(data)?;
             let assets = self.assets_dir();
             fs::create_dir_all(&assets)?;
-            for old_ext in ["png", "jpg", "jpeg", "webp"] {
-                let p = assets.join(format!("avatar.{old_ext}"));
-                if p.exists() {
-                    let _ = fs::remove_file(p);
-                }
-            }
             let target = assets.join(format!("avatar.{ext}"));
             atomic_write_bytes(&target, &bytes)?;
             profile.avatar_path = Some(format!("assets/avatar.{ext}"));
+            cleanup_other_avatars = Some(Some(ext));
         }
 
         profile.nickname = final_name;
         profile.bio = bio.trim().to_string();
         profile.updated_at = Utc::now();
         atomic_write_json(&path, &profile)?;
+
+        if let Some(kept_ext) = cleanup_other_avatars {
+            let assets = self.assets_dir();
+            for old_ext in ["png", "jpg", "jpeg", "webp"] {
+                if kept_ext == Some(old_ext) {
+                    continue;
+                }
+                let p = assets.join(format!("avatar.{old_ext}"));
+                if p.exists() {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
         self.get_author_profile()
     }
 

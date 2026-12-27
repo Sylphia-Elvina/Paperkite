@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { AlertTriangle, Check, GitMerge, X } from "@lucide/vue";
+import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
 import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
@@ -18,6 +20,8 @@ const emit = defineEmits<{
 
 const sync = useSyncStore();
 const ws = useWorkspaceStore();
+const dialog = useDialogStore();
+const launcher = useModalLauncherStore();
 
 const selectedId = ref<string | null>(null);
 const viewMode = ref<"split" | "editor">("split");
@@ -70,25 +74,38 @@ function rebuildMergedFromChoices() {
 }
 
 watch(
-  selectedConflict,
-  (item) => {
+  () => selectedConflict.value?.id ?? null,
+  (nextId) => {
     choices.value = {};
-    if (item) {
-      selectedId.value = item.id;
+    if (nextId && selectedConflict.value) {
+      selectedId.value = nextId;
       rebuildMergedFromChoices();
     } else {
       mergedDraft.value = "";
+      manualEdited.value = false;
     }
   },
   { immediate: true },
 );
 
-function pickBlock(blockId: number, pick: "left" | "right" | "both") {
+async function confirmOverwriteManualEdit(): Promise<boolean> {
+  if (!manualEdited.value) return true;
+  return dialog.confirm({
+    title: "覆盖手动编辑内容",
+    message: "你已在「最终合并结果编辑」中手动修改内容，继续按段采用或全选将覆盖手改内容，是否继续？",
+    confirmText: "继续覆盖",
+    danger: true,
+  });
+}
+
+async function pickBlock(blockId: number, pick: "left" | "right" | "both") {
+  if (!(await confirmOverwriteManualEdit())) return;
   choices.value = { ...choices.value, [blockId]: pick };
   rebuildMergedFromChoices();
 }
 
-function adoptAll(side: "left" | "right") {
+async function adoptAll(side: "left" | "right") {
+  if (!(await confirmOverwriteManualEdit())) return;
   const next: Record<number, "left" | "right" | "both"> = {};
   for (const b of blocks.value) {
     if (b.kind === "diff") {
@@ -100,10 +117,65 @@ function adoptAll(side: "left" | "right") {
 }
 
 async function handleResolve() {
-  if (!selectedConflict.value) return;
+  const conflict = selectedConflict.value;
+  if (!conflict || resolving.value) return;
   resolving.value = true;
   try {
-    await sync.resolveConflict(selectedConflict.value.id, mergedDraft.value);
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      ws.setError("当前存在未保存成功的修改，请先重试保存后再合并冲突");
+      return;
+    }
+    const resolvedText = mergedDraft.value;
+    await sync.resolveConflict(conflict.id, resolvedText);
+
+    if (
+      conflict.kind === "chapter" &&
+      conflict.bookId &&
+      conflict.chapterId &&
+      ws.currentBook?.id === conflict.bookId &&
+      ws.currentChapterId === conflict.chapterId
+    ) {
+      ws.applyRestoredChapterContent(resolvedText);
+      await ws.refreshCurrentBookTree();
+    } else if (conflict.kind === "outline") {
+      const outlineMatch = /^books\/[^/]+\/outlines\/([^/.]+)\.md$/.exec(conflict.targetPath);
+      const chapMatch = /^books\/[^/]+\/outlines\/chap_([^/.]+)\.md$/.exec(conflict.targetPath);
+      if (
+        chapMatch &&
+        conflict.bookId &&
+        ws.currentBook?.id === conflict.bookId &&
+        ws.currentChapterId === chapMatch[1]
+      ) {
+        ws.syncChapterOutlineFromTab(chapMatch[1], resolvedText);
+      }
+      if (outlineMatch) {
+        launcher.notifyOutlineRestored(outlineMatch[1]);
+      } else {
+        launcher.notifyAllOutlinesUpdated();
+      }
+    } else if (conflict.kind === "note") {
+      if (conflict.bookId && ws.currentBook?.id === conflict.bookId) {
+        await ws.refreshBookNotes();
+      }
+      const noteMatch = /^books\/[^/]+\/notes\/([^/.]+)\.json$/.exec(conflict.targetPath);
+      if (noteMatch) {
+        launcher.notifyNoteRestored(noteMatch[1]);
+      } else {
+        launcher.notifyAllNotesUpdated();
+      }
+    } else if (conflict.kind === "entity") {
+      if (conflict.bookId && ws.currentBook?.id === conflict.bookId) {
+        await ws.refreshEntities();
+      }
+      const entityMatch = /^books\/[^/]+\/entities\/([^/.]+)\.json$/.exec(conflict.targetPath);
+      if (entityMatch) {
+        launcher.notifyEntityRestored(entityMatch[1]);
+      } else {
+        launcher.notifyEntityRestored("*");
+      }
+    }
+
     ws.showToast("冲突已合并并清理副本（原主文件已自动快照备份）");
     if (sync.conflicts.length === 0) {
       emit("close");

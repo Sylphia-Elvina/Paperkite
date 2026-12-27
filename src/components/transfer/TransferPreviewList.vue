@@ -167,7 +167,7 @@ defineProps<{
 
 .td-badge.warn {
   background: rgba(217, 119, 6, 0.14);
-  color: var(--warning, #b45309);
+  color: var(--status-warn);
 }
 
 .td-pv-note {

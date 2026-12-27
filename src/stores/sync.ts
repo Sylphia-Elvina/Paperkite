@@ -30,12 +30,16 @@ export const useSyncStore = defineStore("sync", () => {
   const lastReport = ref<SyncReport | null>(null);
   const lastError = ref<string | null>(null);
   const lastSyncedAt = ref<string | null>(null);
-  const dirtySinceLastSync = ref(false);
+  const localChangeVersion = ref(0);
+  const syncedVersion = ref(0);
+  const dirtySinceLastSync = computed(() => localChangeVersion.value > syncedVersion.value);
   const manualCooldownActive = ref(false);
 
   let debounceTimer: number | null = null;
   let manualCooldownTimer: number | null = null;
   let lastAttemptMs = 0;
+  let lastRunFailed = false;
+  let inFlightSyncPromise: Promise<SyncReport | null> | null = null;
   let afterRemoteChangeCb: (() => Promise<void>) | null = null;
 
   const isConfigured = computed(
@@ -120,7 +124,7 @@ export const useSyncStore = defineStore("sync", () => {
   }
 
   function notifyLocalChange(kind: "typing" | "leave" | "other") {
-    dirtySinceLastSync.value = true;
+    localChangeVersion.value += 1;
     if (!isTauriRuntime()) return;
     const cfg = config.value;
     if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
@@ -173,7 +177,7 @@ export const useSyncStore = defineStore("sync", () => {
 
   async function triggerSync(force = false): Promise<SyncReport | null> {
     if (!isTauriRuntime()) return null;
-    if (syncing.value) return null;
+    if (syncing.value || inFlightSyncPromise) return null;
     if (!isConfigured.value && !force) return null;
 
     if (debounceTimer !== null) {
@@ -185,60 +189,112 @@ export const useSyncStore = defineStore("sync", () => {
       startManualCooldown();
     }
 
+    const capturedVersion = localChangeVersion.value;
     syncing.value = true;
     lastAttemptMs = Date.now();
-    try {
-      const report = await api.triggerSync(force);
-      lastReport.value = report;
-      lastSyncedAt.value = report.syncedAt;
-      lastError.value = null;
-      dirtySinceLastSync.value = false;
-      await refreshStatusAndConflicts();
+    const run = async (): Promise<SyncReport | null> => {
+      lastRunFailed = false;
+      try {
+        const report = await api.triggerSync(force);
+        lastReport.value = report;
+        lastSyncedAt.value = report.syncedAt;
+        lastError.value = null;
+        syncedVersion.value = Math.max(syncedVersion.value, capturedVersion);
+        await refreshStatusAndConflicts();
 
-      if (
-        (report.downloaded > 0 ||
-          report.deletedLocal > 0 ||
-          report.merged > 0 ||
-          report.conflictsCreated > 0) &&
-        afterRemoteChangeCb
-      ) {
-        await afterRemoteChangeCb();
+        if (
+          (report.downloaded > 0 ||
+            report.deletedLocal > 0 ||
+            report.merged > 0 ||
+            report.conflictsCreated > 0) &&
+          afterRemoteChangeCb
+        ) {
+          await afterRemoteChangeCb();
+        }
+        return report;
+      } catch (err) {
+        lastRunFailed = true;
+        lastError.value = formatErr(err);
+        await refreshStatusAndConflicts();
+        if (force) {
+          throw err;
+        }
+        return null;
+      } finally {
+        syncing.value = false;
+        inFlightSyncPromise = null;
+        if (
+          localChangeVersion.value > syncedVersion.value &&
+          config.value?.enabled &&
+          config.value?.autoSync &&
+          config.value?.hasPassword
+        ) {
+          scheduleAutoSync(false);
+        }
       }
-      return report;
-    } catch (err) {
-      lastError.value = formatErr(err);
-      await refreshStatusAndConflicts();
-      if (force) {
-        throw err;
-      }
-      return null;
+    };
+
+    const promise = run();
+    inFlightSyncPromise = promise;
+    return promise;
+  }
+
+  async function raceWithTimeout<T>(promise: Promise<T>, ms: number): Promise<void> {
+    if (ms <= 0) return;
+    let timerId: number | null = null;
+    try {
+      await Promise.race([
+        promise.then(
+          () => undefined,
+          () => undefined,
+        ),
+        new Promise<void>((resolve) => {
+          timerId = window.setTimeout(resolve, ms);
+        }),
+      ]);
     } finally {
-      syncing.value = false;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
     }
   }
 
   /**
    * Best-effort bounded sync when leaving the app (Windows close or Android background).
-   * Only runs in Auto mode when local changes exist; caps wait time so exiting never hangs.
+   * Waits for any in-flight sync first and pushes remaining incremental edits within the timeout budget.
    */
   async function syncBeforeLeave(timeoutMs = 5000): Promise<void> {
     if (!isTauriRuntime()) return;
     const cfg = config.value;
     if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
-    if (!dirtySinceLastSync.value || syncing.value) return;
+    if (!dirtySinceLastSync.value && !inFlightSyncPromise) return;
 
+    const deadline = Date.now() + timeoutMs;
     clearScheduledSync();
-    await Promise.race([
-      triggerSync(false).catch(() => null),
-      new Promise<void>((resolve) => {
-        window.setTimeout(resolve, timeoutMs);
-      }),
-    ]);
+
+    try {
+      const hadInFlight = inFlightSyncPromise !== null;
+      if (inFlightSyncPromise) {
+        await raceWithTimeout(inFlightSyncPromise, deadline - Date.now());
+      }
+
+      const remaining = deadline - Date.now();
+      if (
+        (!hadInFlight || !lastRunFailed) &&
+        dirtySinceLastSync.value &&
+        !inFlightSyncPromise &&
+        remaining > 100
+      ) {
+        await raceWithTimeout(triggerSync(false), remaining);
+      }
+    } finally {
+      clearScheduledSync();
+    }
   }
 
   async function resolveConflict(conflictId: string, resolvedContent: string) {
     await api.resolveConflict(conflictId, resolvedContent);
-    dirtySinceLastSync.value = true;
+    localChangeVersion.value += 1;
     await refreshStatusAndConflicts();
     if (afterRemoteChangeCb) {
       await afterRemoteChangeCb();

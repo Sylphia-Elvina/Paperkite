@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use chrono::{DateTime, Utc};
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
@@ -177,17 +178,74 @@ impl Default for LocalSyncState {
     }
 }
 
+fn is_local_or_private_host(host: &str) -> bool {
+    let stripped = host.trim_matches(|c| c == '[' || c == ']');
+    if let Ok(ip) = stripped.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local()
+            }
+            std::net::IpAddr::V6(v6) => {
+                if v6.is_loopback() {
+                    return true;
+                }
+                let seg0 = v6.segments()[0];
+                let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+                let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+                let is_private_mapped = v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local());
+                is_unique_local || is_link_local || is_private_mapped
+            }
+        };
+    }
+    let lower = stripped.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".lan")
+}
+
 pub fn normalize_endpoint(raw: &str) -> PaperkiteResult<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(PaperkiteError::InvalidInput("WebDAV 地址包含非法控制字符".into()));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| PaperkiteError::InvalidInput("WebDAV 地址格式无效，请输入完整 URL".into()))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(PaperkiteError::InvalidInput(
-            "WebDAV 地址必须以 https:// 或 http:// 开头".into(),
+            "WebDAV 地址不允许内嵌账号或密码，请在下方表单中填写".into(),
         ));
     }
-    Ok(trimmed.to_string())
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(PaperkiteError::InvalidInput(
+            "WebDAV 地址不允许包含查询参数或锚点".into(),
+        ));
+    }
+    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+        return Err(PaperkiteError::InvalidInput("WebDAV 地址缺少有效主机名".into()));
+    };
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {
+            if !is_local_or_private_host(host) {
+                return Err(PaperkiteError::InvalidInput(
+                    "公网 WebDAV 地址必须使用 HTTPS 加密传输（纯 HTTP 仅允许本机或局域网 NAS）"
+                        .into(),
+                ));
+            }
+        }
+        _ => {
+            return Err(PaperkiteError::InvalidInput(
+                "WebDAV 地址必须以 https:// 或 http:// 开头".into(),
+            ));
+        }
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 pub fn normalize_remote_base_path(raw: &str) -> PaperkiteResult<String> {

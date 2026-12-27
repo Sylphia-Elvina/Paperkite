@@ -27,22 +27,35 @@ const ws = useWorkspaceStore();
 const loading = ref(false);
 const appearances = ref<EntityAppearance[]>([]);
 const errorText = ref<string | null>(null);
+let querySeq = 0;
 
 async function runQuery() {
   if (!ws.currentBook || !props.entityId || props.entityId === "new") {
+    querySeq += 1;
     appearances.value = [];
+    loading.value = false;
     return;
   }
+  const seq = ++querySeq;
+  const bookId = ws.currentBook.id;
+  const entityId = props.entityId;
   loading.value = true;
   errorText.value = null;
   try {
     await ws.flushPendingSaves();
-    appearances.value = await api.findEntityAppearances(ws.currentBook.id, props.entityId);
+    if (seq !== querySeq || ws.currentBook?.id !== bookId) return;
+    const res = await api.findEntityAppearances(bookId, entityId);
+    if (seq !== querySeq || ws.currentBook?.id !== bookId) return;
+    appearances.value = res;
   } catch (err) {
-    errorText.value = formatErrorMessage(err);
-    appearances.value = [];
+    if (seq === querySeq) {
+      errorText.value = formatErrorMessage(err);
+      appearances.value = [];
+    }
   } finally {
-    loading.value = false;
+    if (seq === querySeq) {
+      loading.value = false;
+    }
   }
 }
 

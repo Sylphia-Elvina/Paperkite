@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
 import { formatErrorMessage } from "@/utils/error";
 import { logError } from "@/utils/logger";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore, type LobbyTab } from "@/stores/ui";
 import { useBookContentActions } from "@/stores/workspace/useBookContentActions";
 import { useCatalogActions } from "@/stores/workspace/useCatalogActions";
@@ -60,7 +61,25 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const trashConfig = ref<TrashConfig>({ schemaVersion: 1, autoPurgeDays: 30 });
 
   let toastTimer: number | null = null;
+  let bookLoadSeq = 0;
+  let reloadSeq = 0;
   const mutationListeners = new Set<(kind: "typing" | "leave" | "other") => void>();
+  const pendingSaveFlushers = new Set<() => Promise<boolean>>();
+  const inFlightBackgroundSaves = new Set<Promise<boolean>>();
+
+  function registerPendingSaveFlusher(flusher: () => Promise<boolean>): () => void {
+    pendingSaveFlushers.add(flusher);
+    return () => pendingSaveFlushers.delete(flusher);
+  }
+
+  function trackPendingBackgroundSave(promise: Promise<boolean>): Promise<boolean> {
+    const tracked = Promise.resolve(promise).catch(() => false);
+    inFlightBackgroundSaves.add(tracked);
+    void tracked.finally(() => {
+      inFlightBackgroundSaves.delete(tracked);
+    });
+    return tracked;
+  }
 
   function registerMutationListener(cb: (kind: "typing" | "leave" | "other") => void): () => void {
     mutationListeners.add(cb);
@@ -174,6 +193,34 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     notifyMutation,
   });
 
+  async function flushPendingSaves(): Promise<boolean> {
+    const tasks: Array<Promise<boolean>> = [
+      draft.flushPendingSaves().catch(() => false),
+      ...Array.from(pendingSaveFlushers).map((fn) =>
+        Promise.resolve()
+          .then(() => fn())
+          .catch(() => false),
+      ),
+      ...Array.from(inFlightBackgroundSaves),
+    ];
+    const results = await Promise.all(tasks);
+    return results.every(Boolean);
+  }
+
+  async function flushAllAndNotifyLeaveIfDirty(): Promise<boolean> {
+    const tasks: Array<Promise<boolean>> = [
+      draft.flushAndNotifyLeaveIfDirty().catch(() => false),
+      ...Array.from(pendingSaveFlushers).map((fn) =>
+        Promise.resolve()
+          .then(() => fn())
+          .catch(() => false),
+      ),
+      ...Array.from(inFlightBackgroundSaves),
+    ];
+    const results = await Promise.all(tasks);
+    return results.every(Boolean);
+  }
+
   // Domain 2: Book entities, notes, snapshots, and trash
   // Note: tab callbacks are wired via forward closures so tabs and content actions stay cleanly decoupled.
   const contentActions = useBookContentActions({
@@ -186,7 +233,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     snapshots,
     trashItems,
     trashConfig,
-    flushPendingSaves: draft.flushPendingSaves,
+    flushPendingSaves,
+    applyRestoredChapterContent: draft.applyRestoredChapterContent,
     refreshCurrentBookTree,
     refreshBookCovers,
     replaceTabKey: (oldKey, nextTab) => tabs.replaceTabKey(oldKey, nextTab),
@@ -201,7 +249,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     currentBook,
     entityById: contentActions.entityById,
     bookNotes,
-    flushAndNotifyLeaveIfDirty: draft.flushAndNotifyLeaveIfDirty,
+    flushAndNotifyLeaveIfDirty: flushAllAndNotifyLeaveIfDirty,
     selectChapter: draft.selectChapter,
     clearActiveChapterState: draft.clearActiveChapterState,
   });
@@ -212,7 +260,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     currentBook,
     trashItems,
     getGlobalNumbering: () => ui.numbering,
-    flushPendingSaves: draft.flushPendingSaves,
+    flushPendingSaves,
     refreshCurrentBookTree,
     openChapterTab: tabs.openChapterTab,
     closeTab: tabs.closeTab,
@@ -227,7 +275,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     entities,
     bookNotes,
     currentChapterId: draft.currentChapterId,
-    setChapterOutlineContent: draft.setChapterOutlineContent,
+    flushPendingSaves,
+    syncChapterOutlineFromTab: draft.syncChapterOutlineFromTab,
+    onOutlinesCleared: () => useModalLauncherStore().notifyAllOutlinesUpdated(),
     refreshCurrentBookTree,
     updateTabTitle: tabs.updateTabTitle,
     closeTab: tabs.closeTab,
@@ -298,6 +348,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   async function reloadAfterSync() {
     if (!isTauriRuntime()) return;
+    const seq = ++reloadSeq;
+    const initialBookId = currentBook.value?.id ?? null;
+    const initialChapterId = draft.currentChapterId.value;
+    const initialChapterEditVer = draft.chapterEditVersion.value;
+    const initialOutlineEditVer = draft.outlineEditVersion.value;
     try {
       const [ws, profile, trash, tCfg, stats] = await Promise.all([
         api.getWorkspace(),
@@ -306,12 +361,14 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         api.getTrashConfig(),
         api.getWorkspaceStats(),
       ]);
+      if (seq !== reloadSeq) return;
       workspace.value = ws;
       authorProfile.value = profile;
       trashItems.value = trash;
       trashConfig.value = tCfg;
       workspaceStats.value = stats;
       await refreshBookCovers();
+      if (seq !== reloadSeq) return;
 
       const existingIds = new Set(ws.books.map((b) => b.id));
       openBookIds.value = openBookIds.value.filter((id) => existingIds.has(id));
@@ -324,32 +381,50 @@ export const useWorkspaceStore = defineStore("workspace", () => {
           api.listNotes("book", bid),
           api.getDailyStats(bid),
         ]);
+        if (seq !== reloadSeq || currentBook.value?.id !== bid) return;
         currentBook.value = book;
         entities.value = ents;
         bookNotes.value = notes;
         draft.applyDailyStats(bStats);
 
-        if (
-          draft.currentChapterId.value &&
-          book.chapters.some((c) => c.id === draft.currentChapterId.value)
-        ) {
+        if (draft.currentChapterId.value) {
           const cid = draft.currentChapterId.value;
-          const [chDoc, outlineDoc, snapList] = await Promise.all([
-            api.readChapter(bid, cid),
-            api.readOutline(bid, { chapter: { chapterId: cid } }),
-            api.listSnapshots(bid, cid),
-          ]);
-          if (draft.saveState.value === "saved") {
-            draft.chapterContent.value = chDoc.content;
+          if (book.chapters.some((c) => c.id === cid)) {
+            const [chDoc, outlineDoc, snapList] = await Promise.all([
+              api.readChapter(bid, cid),
+              api.readOutline(bid, { chapter: { chapterId: cid } }),
+              api.listSnapshots(bid, cid),
+            ]);
+            if (seq !== reloadSeq || currentBook.value?.id !== bid || draft.currentChapterId.value !== cid) {
+              return;
+            }
+            const sameTarget = initialBookId === bid && initialChapterId === cid;
+            if (
+              draft.saveState.value === "saved" &&
+              (!sameTarget || draft.chapterEditVersion.value === initialChapterEditVer)
+            ) {
+              draft.chapterContent.value = chDoc.content;
+            }
+            if (
+              draft.outlineSaveState.value === "saved" &&
+              (!sameTarget || draft.outlineEditVersion.value === initialOutlineEditVer)
+            ) {
+              draft.chapterOutline.value = outlineDoc.content;
+            }
+            snapshots.value = snapList;
+          } else {
+            draft.clearActiveChapterState();
           }
-          if (draft.outlineSaveState.value === "saved") {
-            draft.chapterOutline.value = outlineDoc.content;
-          }
-          snapshots.value = snapList;
         }
+        const launcher = useModalLauncherStore();
+        launcher.notifyAllOutlinesUpdated();
+        launcher.notifyAllNotesUpdated();
       } else if (ui.surface === "book") {
         currentBook.value = null;
-        draft.currentChapterId.value = null;
+        draft.clearActiveChapterState();
+        entities.value = [];
+        bookNotes.value = [];
+        snapshots.value = [];
         ui.surface = "lobby";
       }
     } catch (err) {
@@ -359,7 +434,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   async function goToLobby(tab?: LobbyTab) {
     if (ui.surface === "book") {
-      await draft.flushAndNotifyLeaveIfDirty();
+      const ok = await flushAllAndNotifyLeaveIfDirty();
+      if (!ok) return;
     }
     if (tab) {
       ui.lobbyTab = tab;
@@ -411,7 +487,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (!currentBook.value) return;
     const ch = currentBook.value.chapters.find((c) => c.id === chapterId);
     if (!ch) return;
-    await draft.flushAndNotifyLeaveIfDirty();
+    const ok = await flushAllAndNotifyLeaveIfDirty();
+    if (!ok) return;
     await draft.selectChapter(ch.id);
     if (push) {
       ui.pushMobilePage({ page: "chapter", chapterId: ch.id });
@@ -421,7 +498,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function exitMobileChapterToHub() {
-    await draft.flushAndNotifyLeaveIfDirty();
+    const ok = await flushAllAndNotifyLeaveIfDirty();
+    if (!ok) return;
     const prev = ui.backFromMobileChapter();
     if (prev?.page === "chapter" && prev.chapterId) {
       await draft.selectChapter(prev.chapterId);
@@ -435,6 +513,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       await exitMobileChapterToHub();
       return;
     }
+    const ok = await flushAllAndNotifyLeaveIfDirty();
+    if (!ok) return;
     const prev = ui.popMobilePage();
     if (prev?.page === "chapter" && prev.chapterId) {
       if (draft.currentChapterId.value !== prev.chapterId) {
@@ -446,7 +526,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   async function closeBookTab(bookId: string) {
     const isActive = ui.surface === "book" && currentBook.value?.id === bookId;
     if (isActive) {
-      await draft.flushAndNotifyLeaveIfDirty();
+      const ok = await flushAllAndNotifyLeaveIfDirty();
+      if (!ok) return;
     }
     const idx = openBookIds.value.indexOf(bookId);
     if (idx === -1) return;
@@ -471,7 +552,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (!openBookIds.value.includes(keepBookId)) return;
     const staying = ui.surface === "book" && currentBook.value?.id === keepBookId;
     if (!staying && ui.surface === "book") {
-      await draft.flushAndNotifyLeaveIfDirty();
+      const ok = await flushAllAndNotifyLeaveIfDirty();
+      if (!ok) return;
     }
     openBookIds.value = [keepBookId];
     if (!staying && ui.surface === "book") {
@@ -481,7 +563,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   async function closeAllBookTabs() {
     if (ui.surface === "book") {
-      await draft.flushAndNotifyLeaveIfDirty();
+      const ok = await flushAllAndNotifyLeaveIfDirty();
+      if (!ok) return;
     }
     openBookIds.value = [];
     currentBook.value = null;
@@ -493,18 +576,21 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   async function selectBook(bookId: string, restoreDesktopTabs = !ui.isMobileViewport) {
     const leavingBook = currentBook.value !== null && currentBook.value.id !== bookId;
-    if (leavingBook) {
-      await draft.flushAndNotifyLeaveIfDirty();
-    } else {
-      await draft.flushPendingSaves();
+    const ok = leavingBook
+      ? await flushAllAndNotifyLeaveIfDirty()
+      : await flushPendingSaves();
+    if (!ok) {
+      throw new Error("当前文档保存失败，已中止切换作品以防丢稿");
     }
 
+    const seq = ++bookLoadSeq;
     const [book, ents, notes, stats] = await Promise.all([
       api.getBookTree(bookId),
       api.listEntities(bookId),
       api.listNotes("book", bookId),
       api.getDailyStats(bookId),
     ]);
+    if (seq !== bookLoadSeq) return;
     currentBook.value = book;
     entities.value = ents;
     bookNotes.value = notes;
@@ -516,10 +602,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
 
     await tabs.restoreBookTabs(book, ents, notes);
+    if (seq !== bookLoadSeq) return;
   }
 
   async function createBook(title: string, summary = "", openImmediately = false) {
-    await draft.flushPendingSaves();
+    await flushPendingSaves();
     const book = await api.createBook(title, "", summary);
     workspace.value = await api.getWorkspace();
     if (openImmediately) {
@@ -558,7 +645,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function deleteBook(bookId: string) {
-    await draft.flushPendingSaves();
+    await flushPendingSaves();
     await api.deleteBook(bookId);
     workspace.value = await api.getWorkspace();
     trashItems.value = await api.listTrash();
@@ -623,12 +710,15 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     refreshWorkspace,
     showToast,
     triggerToastAction,
+    registerPendingSaveFlusher,
+    trackPendingBackgroundSave,
     registerMutationListener,
     notifyMutation,
     stopActivityTimer: draft.stopActivityTimer,
     init,
     reloadAfterSync,
-    flushPendingSaves: draft.flushPendingSaves,
+    flushPendingSaves,
+    flushAllAndNotifyLeaveIfDirty,
     refreshBookCovers,
     refreshWorkspaceStats,
     refreshAuthorProfile,

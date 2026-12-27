@@ -75,6 +75,8 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
   const lastRestoredOutlineKey = ref<string | null>(null);
   const noteRestoredVersion = ref(0);
   const lastRestoredNoteId = ref<string | null>(null);
+  const entityRestoredVersion = ref(0);
+  const lastRestoredEntityId = ref<string | null>(null);
 
   function openTransfer(request: TransferDialogRequest) {
     transferRequest.value = request;
@@ -84,38 +86,65 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     transferRequest.value = null;
   }
 
+  function buildChapterRestoredHandler(bookId: string, chapterId: string) {
+    return async (restored: string) => {
+      const ws = useWorkspaceStore();
+      if (ws.currentBook?.id === bookId && ws.currentChapterId === chapterId) {
+        ws.applyRestoredChapterContent(restored);
+      }
+      if (ws.currentBook?.id === bookId) {
+        await ws.refreshCurrentBookTree();
+      } else {
+        await ws.refreshWorkspace();
+      }
+      ws.notifyMutation();
+    };
+  }
+
+  async function ensurePendingSavesFlushed(): Promise<boolean> {
+    const ws = useWorkspaceStore();
+    const ok = await ws.flushPendingSaves();
+    if (!ok) {
+      ws.setError("当前存在未保存成功的修改，请先重试保存后再打开历史快照");
+    }
+    return ok;
+  }
+
   async function openSnapshotModal(request?: SnapshotModalRequest) {
     const ws = useWorkspaceStore();
     if (request) {
-      if (
-        request.targetKind === "chapter" &&
-        ws.currentBook?.id === request.bookId &&
-        ws.currentChapterId === request.targetId
-      ) {
-        await ws.flushPendingSaves();
-      }
-      snapshotRequest.value = request;
+      if (!(await ensurePendingSavesFlushed())) return;
+      snapshotRequest.value =
+        request.targetKind === "chapter" && !request.onRestored
+          ? {
+              ...request,
+              onRestored: buildChapterRestoredHandler(request.bookId, request.targetId),
+            }
+          : request;
       return;
     }
     if (!ws.currentBook || !ws.currentChapterId) return;
-    await ws.flushPendingSaves();
+    if (!(await ensurePendingSavesFlushed())) return;
+    const bookId = ws.currentBook.id;
+    const chapterId = ws.currentChapterId;
     snapshotRequest.value = {
       targetKind: "chapter",
-      bookId: ws.currentBook.id,
-      targetId: ws.currentChapterId,
+      bookId,
+      targetId: chapterId,
       title: ws.currentChapter?.title ?? "未命名章节",
       currentContent: ws.chapterContent,
+      onRestored: buildChapterRestoredHandler(bookId, chapterId),
     };
   }
 
   async function openChapterSnapshots(bookId: string, chapterId: string, title?: string) {
     const ws = useWorkspaceStore();
     try {
+      if (!(await ensurePendingSavesFlushed())) return;
       const isCurrent = ws.currentBook?.id === bookId && ws.currentChapterId === chapterId;
       let currentContent = "";
       let resolvedTitle = title ?? "";
       if (isCurrent) {
-        await ws.flushPendingSaves();
         currentContent = ws.chapterContent;
         resolvedTitle = resolvedTitle || ws.currentChapter?.title || "未命名章节";
       } else {
@@ -130,6 +159,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
         targetId: chapterId,
         title: resolvedTitle,
         currentContent,
+        onRestored: buildChapterRestoredHandler(bookId, chapterId),
       };
     } catch (err) {
       ws.setError(err);
@@ -147,11 +177,11 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
   ) {
     const ws = useWorkspaceStore();
     try {
+      if (!(await ensurePendingSavesFlushed())) return;
       const targetId = outlineScopeToSnapshotTargetId(scope);
       let currentContent = options?.currentContent;
       if (currentContent === undefined) {
         if ("chapter" in scope && ws.currentBook?.id === bookId && ws.currentChapterId === scope.chapter.chapterId) {
-          await ws.flushPendingSaves();
           currentContent = ws.chapterOutline;
         } else {
           const doc = await api.readOutline(bookId, scope);
@@ -166,11 +196,12 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
         currentContent,
         onRestored: async (restored) => {
           if ("chapter" in scope && ws.currentBook?.id === bookId && ws.currentChapterId === scope.chapter.chapterId) {
-            ws.setChapterOutlineContent(scope.chapter.chapterId, restored);
+            ws.syncChapterOutlineFromTab(scope.chapter.chapterId, restored);
           }
           lastRestoredOutlineKey.value = targetId;
           outlineRestoredVersion.value += 1;
           await options?.onRestored?.(restored);
+          ws.notifyMutation();
         },
       };
     } catch (err) {
@@ -189,6 +220,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
   ) {
     const ws = useWorkspaceStore();
     try {
+      if (!(await ensurePendingSavesFlushed())) return;
       const cached = ws.bookNotes.find((n) => n.id === noteId);
       const resolvedTitle = title || cached?.title || "无标题笔记";
       const currentContent = options?.currentContent ?? cached?.content ?? "";
@@ -203,6 +235,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
           lastRestoredNoteId.value = noteId;
           noteRestoredVersion.value += 1;
           await options?.onRestored?.(restored);
+          ws.notifyMutation();
         },
       };
     } catch (err) {
@@ -214,14 +247,27 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     snapshotRequest.value = null;
   }
 
-  function notifyAllOutlinesUpdated() {
-    lastRestoredOutlineKey.value = "*";
+  function notifyOutlineRestored(targetId: string) {
+    lastRestoredOutlineKey.value = targetId;
     outlineRestoredVersion.value += 1;
   }
 
-  function notifyAllNotesUpdated() {
-    lastRestoredNoteId.value = "*";
+  function notifyNoteRestored(noteId: string) {
+    lastRestoredNoteId.value = noteId;
     noteRestoredVersion.value += 1;
+  }
+
+  function notifyEntityRestored(entityId: string) {
+    lastRestoredEntityId.value = entityId;
+    entityRestoredVersion.value += 1;
+  }
+
+  function notifyAllOutlinesUpdated() {
+    notifyOutlineRestored("*");
+  }
+
+  function notifyAllNotesUpdated() {
+    notifyNoteRestored("*");
   }
 
   return {
@@ -231,6 +277,8 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     lastRestoredOutlineKey,
     noteRestoredVersion,
     lastRestoredNoteId,
+    entityRestoredVersion,
+    lastRestoredEntityId,
     openTransfer,
     closeTransfer,
     openSnapshotModal,
@@ -238,6 +286,9 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     openOutlineSnapshots,
     openNoteSnapshots,
     closeSnapshotModal,
+    notifyOutlineRestored,
+    notifyNoteRestored,
+    notifyEntityRestored,
     notifyAllOutlinesUpdated,
     notifyAllNotesUpdated,
   };

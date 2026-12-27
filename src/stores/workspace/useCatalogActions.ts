@@ -17,7 +17,7 @@ export interface UseCatalogActionsDeps {
   currentBook: Ref<BookMeta | null>;
   trashItems: Ref<TrashItem[]>;
   getGlobalNumbering: () => CatalogNumberingConfig;
-  flushPendingSaves: () => Promise<void>;
+  flushPendingSaves: () => Promise<boolean>;
   refreshCurrentBookTree: () => Promise<void>;
   openChapterTab: (chapterId: string) => Promise<void>;
   closeTab: (tabKey: string) => Promise<void>;
@@ -229,7 +229,10 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
 
   async function deleteVolume(volumeId: string, deleteChapters: boolean) {
     if (!deps.currentBook.value) return;
-    await deps.flushPendingSaves();
+    const flushed = await deps.flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再删除");
+    }
     const removedChapterIds = deleteChapters
       ? deps.currentBook.value.chapters.filter((c) => c.volumeId === volumeId).map((c) => c.id)
       : [];
@@ -240,8 +243,10 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     );
     deps.workspace.value = await api.getWorkspace();
     deps.trashItems.value = await api.listTrash();
+    await deps.closeTab(`outline:vol:${volumeId}`);
     for (const cid of removedChapterIds) {
       await deps.closeTab(`chapter:${cid}`);
+      await deps.closeTab(`outline:chap:${cid}`);
     }
     deps.showToast(deleteChapters ? "分卷及章节已移入回收站" : "分卷已移除，章节保留为无卷章节");
     deps.notifyMutation();
@@ -343,11 +348,15 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
 
   async function deleteChapter(chapterId: string) {
     if (!deps.currentBook.value) return;
-    await deps.flushPendingSaves();
+    const flushed = await deps.flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再删除");
+    }
     await api.deleteChapter(deps.currentBook.value.id, chapterId);
     await deps.refreshCurrentBookTree();
     deps.trashItems.value = await api.listTrash();
     await deps.closeTab(`chapter:${chapterId}`);
+    await deps.closeTab(`outline:chap:${chapterId}`);
     deps.showToast("章节已移入回收站");
     deps.notifyMutation();
   }
@@ -405,15 +414,39 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
   async function batchDeleteChapters(chapterIds: string[]) {
     if (!deps.currentBook.value || chapterIds.length === 0) return;
     const bookId = deps.currentBook.value.id;
-    await deps.flushPendingSaves();
-    for (const cid of chapterIds) {
-      await api.deleteChapter(bookId, cid);
-      await deps.closeTab(`chapter:${cid}`);
+    const flushed = await deps.flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再删除");
     }
-    await deps.refreshCurrentBookTree();
-    deps.trashItems.value = await api.listTrash();
-    deps.showToast(`已将 ${chapterIds.length} 个章节移入回收站`);
-    deps.notifyMutation();
+    let deletedCount = 0;
+    let firstError: unknown = null;
+    try {
+      for (const cid of chapterIds) {
+        await api.deleteChapter(bookId, cid);
+        deletedCount += 1;
+        await deps.closeTab(`chapter:${cid}`);
+        await deps.closeTab(`outline:chap:${cid}`);
+      }
+    } catch (err) {
+      firstError = err;
+    } finally {
+      if (deletedCount > 0) {
+        await deps.refreshCurrentBookTree().catch((err) => {
+          if (!firstError) firstError = err;
+        });
+        deps.trashItems.value = await api.listTrash().catch((err) => {
+          if (!firstError) firstError = err;
+          return deps.trashItems.value;
+        });
+      }
+    }
+    if (deletedCount > 0) {
+      deps.notifyMutation();
+    }
+    if (firstError) {
+      throw firstError;
+    }
+    deps.showToast(`已将 ${deletedCount} 个章节移入回收站`);
   }
 
   return {

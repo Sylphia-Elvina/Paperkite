@@ -3,7 +3,6 @@ import { computed, ref, watch } from "vue";
 import { ImagePlus, X } from "@lucide/vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { compressImageFileToDataUrl } from "@/utils/imageCompress";
-import { formatErrorMessage } from "@/utils/error";
 
 const emit = defineEmits<{
   (e: "close"): void;
@@ -34,7 +33,8 @@ async function handleAvatarPicked(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (!file) return;
+  if (!file || saving.value) return;
+  saving.value = true;
   try {
     const dataUrl = await compressImageFileToDataUrl(file, 256, 256, 0.88);
     await ws.saveAuthorProfile({
@@ -44,16 +44,26 @@ async function handleAvatarPicked(event: Event) {
       clearAvatar: false,
     });
   } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
+    ws.setError(err);
+  } finally {
+    saving.value = false;
   }
 }
 
 async function handleClearAvatar() {
-  await ws.saveAuthorProfile({
-    nickname: nicknameDraft.value.trim() || ws.authorProfile?.nickname || "作者",
-    bio: bioDraft.value.trim(),
-    clearAvatar: true,
-  });
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    await ws.saveAuthorProfile({
+      nickname: nicknameDraft.value.trim() || ws.authorProfile?.nickname || "作者",
+      bio: bioDraft.value.trim(),
+      clearAvatar: true,
+    });
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    saving.value = false;
+  }
 }
 
 async function handleSave() {
@@ -65,6 +75,8 @@ async function handleSave() {
       bio: bioDraft.value.trim(),
     });
     emit("close");
+  } catch (err) {
+    ws.setError(err);
   } finally {
     saving.value = false;
   }
@@ -80,6 +92,7 @@ async function handleSave() {
           type="file"
           accept="image/png,image/jpeg,image/webp"
           class="hidden-input"
+          :disabled="saving"
           @change="handleAvatarPicked"
         />
 
@@ -101,13 +114,14 @@ async function handleSave() {
               <span v-else>{{ avatarInitial }}</span>
             </div>
             <div class="avatar-btns">
-              <button class="btn-outline small" @click="avatarInputRef?.click()">
+              <button class="btn-outline small" :disabled="saving" @click="avatarInputRef?.click()">
                 <ImagePlus :size="13" />
                 <span>更换头像</span>
               </button>
               <button
                 v-if="ws.authorProfile?.avatarDataUrl"
                 class="btn-ghost small"
+                :disabled="saving"
                 @click="handleClearAvatar"
               >
                 清除头像

@@ -40,6 +40,7 @@ import type {
   SnapshotMeta,
   SnapshotRecord,
   SnapshotTargetKind,
+  StartupStatus,
   SyncConfigView,
   SyncConnectionTestResult,
   SyncReport,
@@ -82,6 +83,8 @@ export async function getAppInfo(): Promise<AppInfo> {
 }
 
 export const api = {
+  getStartupStatus: () => invoke<StartupStatus>("get_startup_status"),
+  rebuildWorkspaceIndex: () => invoke<WorkspaceIndex>("rebuild_workspace_index"),
   getWorkspace: () => invoke<WorkspaceIndex>("get_workspace"),
   createBook: (title: string, author?: string, summary?: string) =>
     invoke<BookMeta>("create_book", { title, author, summary }),

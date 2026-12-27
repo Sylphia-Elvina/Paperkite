@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 
 use crate::error::PaperkiteResult;
 use crate::storage::snapshot::parse_outline_scope_key;
+use crate::storage::validate_id;
 use crate::sync::conflict::is_conflict_filename;
 use crate::util::sha256_hex;
 
@@ -18,6 +19,10 @@ pub(crate) struct LocalFileSnapshot {
 
 pub(crate) fn is_syncable_rel_path(rel_path: &str) -> bool {
     if rel_path.is_empty()
+        || rel_path.starts_with('/')
+        || rel_path.contains('\\')
+        || rel_path.contains(':')
+        || rel_path.contains('\0')
         || rel_path.starts_with(".paperkite/")
         || rel_path == ".paperkite"
         || rel_path.starts_with("trash/")
@@ -36,17 +41,27 @@ pub(crate) fn is_syncable_rel_path(rel_path: &str) -> bool {
     if parts.len() == 2 && parts[0] == "assets" && is_allowed_image_filename(parts[1], "avatar.") {
         return true;
     }
-    if parts.len() == 3 && parts[0] == "books" {
-        if parts[2] == "book.json" || is_allowed_image_filename(parts[2], "cover.") {
-            return true;
-        }
+    if parts.len() == 3
+        && parts[0] == "books"
+        && validate_id(parts[1]).is_ok()
+        && (parts[2] == "book.json" || is_allowed_image_filename(parts[2], "cover."))
+    {
+        return true;
     }
-    if parts.len() == 4 && parts[0] == "books" {
+    if parts.len() == 4 && parts[0] == "books" && validate_id(parts[1]).is_ok() {
         return match parts[2] {
-            "chapters" => parts[3].ends_with(".txt"),
-            "outlines" => parts[3].ends_with(".md"),
-            "entities" => parts[3].ends_with(".json"),
-            "notes" => parts[3].ends_with(".json"),
+            "chapters" => parts[3]
+                .strip_suffix(".txt")
+                .is_some_and(|id| validate_id(id).is_ok()),
+            "outlines" => parts[3]
+                .strip_suffix(".md")
+                .is_some_and(|key| parse_outline_scope_key(key).is_ok()),
+            "entities" => parts[3]
+                .strip_suffix(".json")
+                .is_some_and(|id| validate_id(id).is_ok()),
+            "notes" => parts[3]
+                .strip_suffix(".json")
+                .is_some_and(|id| validate_id(id).is_ok()),
             "stats" => parts[3] == "daily-stats.json",
             _ => false,
         };
@@ -56,11 +71,13 @@ pub(crate) fn is_syncable_rel_path(rel_path: &str) -> bool {
 }
 
 fn is_allowed_image_filename(name: &str, prefix: &str) -> bool {
-    if !name.starts_with(prefix) {
+    let Some(ext) = name.strip_prefix(prefix) else {
         return false;
-    }
-    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp")
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp"
+    )
 }
 
 pub(crate) fn walk_sync_files(
@@ -113,16 +130,26 @@ pub(crate) fn walk_sync_files(
 
 pub(crate) fn parse_chapter_rel_path(rel_path: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 4 && parts[0] == "books" && parts[2] == "chapters" {
+    if parts.len() == 4
+        && parts[0] == "books"
+        && parts[2] == "chapters"
+        && validate_id(parts[1]).is_ok()
+    {
         let ch_id = parts[3].strip_suffix(".txt")?;
-        return Some((parts[1].to_string(), ch_id.to_string()));
+        if validate_id(ch_id).is_ok() {
+            return Some((parts[1].to_string(), ch_id.to_string()));
+        }
     }
     None
 }
 
 pub(crate) fn parse_outline_rel_path(rel_path: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 4 && parts[0] == "books" && parts[2] == "outlines" {
+    if parts.len() == 4
+        && parts[0] == "books"
+        && parts[2] == "outlines"
+        && validate_id(parts[1]).is_ok()
+    {
         let scope_key = parts[3].strip_suffix(".md")?;
         if parse_outline_scope_key(scope_key).is_ok() {
             return Some((parts[1].to_string(), scope_key.to_string()));
@@ -133,9 +160,13 @@ pub(crate) fn parse_outline_rel_path(rel_path: &str) -> Option<(String, String)>
 
 pub(crate) fn parse_book_note_rel_path(rel_path: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 4 && parts[0] == "books" && parts[2] == "notes" {
+    if parts.len() == 4
+        && parts[0] == "books"
+        && parts[2] == "notes"
+        && validate_id(parts[1]).is_ok()
+    {
         let note_id = parts[3].strip_suffix(".json")?;
-        if crate::storage::validate_id(note_id).is_ok() {
+        if validate_id(note_id).is_ok() {
             return Some((parts[1].to_string(), note_id.to_string()));
         }
     }
@@ -144,7 +175,11 @@ pub(crate) fn parse_book_note_rel_path(rel_path: &str) -> Option<(String, String
 
 pub(crate) fn is_book_meta_path(rel_path: &str) -> Option<String> {
     let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 3 && parts[0] == "books" && parts[2] == "book.json" {
+    if parts.len() == 3
+        && parts[0] == "books"
+        && parts[2] == "book.json"
+        && validate_id(parts[1]).is_ok()
+    {
         return Some(parts[1].to_string());
     }
     None
@@ -152,7 +187,19 @@ pub(crate) fn is_book_meta_path(rel_path: &str) -> Option<String> {
 
 pub(crate) fn is_daily_stats_path(rel_path: &str) -> bool {
     let parts: Vec<&str> = rel_path.split('/').collect();
-    parts.len() == 4 && parts[0] == "books" && parts[2] == "stats" && parts[3] == "daily-stats.json"
+    parts.len() == 4
+        && parts[0] == "books"
+        && validate_id(parts[1]).is_ok()
+        && parts[2] == "stats"
+        && parts[3] == "daily-stats.json"
+}
+
+pub(crate) fn extract_book_id_from_rel_path(rel_path: &str) -> Option<String> {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    if parts.len() >= 3 && parts[0] == "books" && validate_id(parts[1]).is_ok() {
+        return Some(parts[1].to_string());
+    }
+    None
 }
 
 #[cfg(test)]
@@ -180,11 +227,19 @@ mod tests {
             "books/bk_1/chapters/ch_1.conflict.dev1.20261221.txt"
         ));
         assert!(!is_syncable_rel_path("assets/avatar.exe"));
+        assert!(!is_syncable_rel_path("books/C:/chapters/evil.txt"));
+        assert!(!is_syncable_rel_path("books/D:foo/book.json"));
+        assert!(!is_syncable_rel_path("books/bk_1/chapters/ch_1.txt:ads"));
+        assert!(!is_syncable_rel_path("books/bk_1/chapters/ch_1.extra.txt"));
+        assert!(!is_syncable_rel_path("books/bk_1/cover.foo.png"));
+        assert!(!is_syncable_rel_path("books/bk_1/outlines/invalid_scope.md"));
 
         let root = Path::new("tmp_root");
         assert!(rel_to_abs(root, "books/bk_1/book.json").is_ok());
         assert!(rel_to_abs(root, "../escape.txt").is_err());
         assert!(rel_to_abs(root, "/abs.txt").is_err());
         assert!(rel_to_abs(root, "books\\bk_1\\book.json").is_err());
+        assert!(rel_to_abs(root, "books/C:/chapters/evil.txt").is_err());
+        assert!(rel_to_abs(root, "books/bk_1/chapters/ch_1.txt:ads").is_err());
     }
 }

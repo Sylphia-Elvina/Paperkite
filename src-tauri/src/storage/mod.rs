@@ -17,6 +17,7 @@ use ulid::Ulid;
 
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::{BookMeta, OutlineScope};
+use crate::models::workspace::WorkspaceIndex;
 use crate::models::SCHEMA_VERSION;
 use crate::storage::snapshot::{SnapshotTarget, SnapshotTargetKind};
 use crate::util::safe_resolve_rel_path;
@@ -54,11 +55,13 @@ impl WorkspaceStore {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn book_mutex(&self, book_id: &str) -> Arc<Mutex<()>> {
+    pub(crate) fn book_mutex(&self, book_id: &str) -> PaperkiteResult<Arc<Mutex<()>>> {
+        validate_id(book_id)?;
         let mut map = self.book_locks.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(book_id.to_string())
+        Ok(map
+            .entry(book_id.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
+            .clone())
     }
 
     pub fn root(&self) -> &Path {
@@ -194,6 +197,22 @@ impl WorkspaceStore {
         self.root.join(".paperkite").join("sync-bases")
     }
 
+    pub fn sync_workspace_base_path(&self) -> PathBuf {
+        self.sync_bases_dir().join("workspace.json")
+    }
+
+    pub fn read_sync_workspace_base(&self) -> Option<WorkspaceIndex> {
+        let path = self.sync_workspace_base_path();
+        if !path.exists() {
+            return None;
+        }
+        read_json_file::<WorkspaceIndex>(&path).ok()
+    }
+
+    pub fn write_sync_workspace_base(&self, ws: &WorkspaceIndex) -> PaperkiteResult<()> {
+        atomic_write_json(&self.sync_workspace_base_path(), ws)
+    }
+
     pub fn sync_book_base_path(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
         validate_id(book_id)?;
         Ok(self.sync_bases_dir().join(format!("{book_id}.json")))
@@ -294,9 +313,9 @@ pub fn atomic_write_json<T: Serialize>(target: &Path, value: &T) -> PaperkiteRes
 pub fn read_json_bytes<T: DeserializeOwned>(bytes: &[u8]) -> PaperkiteResult<T> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
     if let Some(ver) = value.get("schemaVersion").and_then(|v| v.as_u64()) {
-        if ver as u32 > SCHEMA_VERSION {
+        if ver > u64::from(SCHEMA_VERSION) {
             return Err(PaperkiteError::UnsupportedSchemaVersion {
-                found: ver as u32,
+                found: u32::try_from(ver).unwrap_or(u32::MAX),
                 supported: SCHEMA_VERSION,
             });
         }
@@ -496,6 +515,290 @@ mod tests {
         let stats = store.get_daily_stats(&book.id).unwrap();
         assert_eq!(stats.entries.len(), 1);
         assert_eq!(stats.entries[0].active_seconds, 60);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_entity_outline_note_snapshot_trash_and_replace_are_deadlock_free() {
+        let dir = std::env::temp_dir().join(format!("paperkite_stress_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("综合并发测试".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("关键词一初始正文".into()))
+            .unwrap();
+        let bo = store.create_book_outline(&book.id, "总纲一".into()).unwrap();
+        let bo_scope = OutlineScope::Book {
+            outline_id: bo.id.clone(),
+        };
+        store
+            .save_outline(&book.id, bo_scope.clone(), "关键词一总纲".into())
+            .unwrap();
+        let note = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: crate::models::note::NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "关键词一笔记".into(),
+                extensions: Default::default(),
+            })
+            .unwrap();
+        let snap_id = {
+            store
+                .maybe_create_snapshot(&book.id, &ch.id, "快照内容", true, "manual")
+                .unwrap();
+            store.list_snapshots(&book.id, &ch.id).unwrap()[0].id.clone()
+        };
+
+        let s1 = store.clone();
+        let b1 = book.id.clone();
+        let t1 = std::thread::spawn(move || {
+            for i in 0..8 {
+                let ent = s1
+                    .save_entity(
+                        &b1,
+                        crate::storage::entity::SaveEntityInput {
+                            id: None,
+                            name: format!("角色{i}"),
+                            icon: "user".into(),
+                            aliases: vec![],
+                            highlight_enabled: true,
+                            color_token: "character".into(),
+                            summary_fields: vec![],
+                            detail_markdown: "关键词一设定".into(),
+                            tags: vec![],
+                            extensions: Default::default(),
+                        },
+                    )
+                    .unwrap();
+                let ids: Vec<String> = s1.list_entities(&b1).unwrap().into_iter().map(|e| e.id).collect();
+                s1.reorder_entities(&b1, &ids).unwrap();
+                if i % 2 == 0 {
+                    let tr = s1.move_entity_to_trash(&b1, &ent.id).unwrap();
+                    s1.restore_trash_item(&tr.id).unwrap();
+                }
+            }
+        });
+
+        let s2 = store.clone();
+        let b2 = book.id.clone();
+        let scope2 = bo_scope.clone();
+        let t2 = std::thread::spawn(move || {
+            for i in 0..8 {
+                s2.save_outline(&b2, scope2.clone(), format!("关键词一总纲第{i}次"))
+                    .unwrap();
+            }
+        });
+
+        let s3 = store.clone();
+        let b3 = book.id.clone();
+        let note_id3 = note.id.clone();
+        let t3 = std::thread::spawn(move || {
+            for i in 0..8 {
+                s3.save_note(crate::storage::note::SaveNoteInput {
+                    id: Some(note_id3.clone()),
+                    scope: crate::models::note::NoteScope::Book,
+                    book_id: Some(b3.clone()),
+                    title: "笔记甲".into(),
+                    tags: vec![],
+                    content: format!("关键词一笔记第{i}次"),
+                    extensions: Default::default(),
+                })
+                .unwrap();
+            }
+        });
+
+        let s4 = store.clone();
+        let b4 = book.id.clone();
+        let ch_id4 = ch.id.clone();
+        let t4 = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let _ = crate::search::replace_in_book(
+                    &s4,
+                    &b4,
+                    "关键词一",
+                    "关键词二",
+                    crate::search::SearchScope::All,
+                    true,
+                    None,
+                )
+                .unwrap();
+                let _ = s4
+                    .restore_snapshot_for_target(
+                        &b4,
+                        &SnapshotTarget::chapter(&ch_id4),
+                        &snap_id,
+                    )
+                    .unwrap();
+            }
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+        t3.join().unwrap();
+        t4.join().unwrap();
+
+        assert_eq!(store.list_entities(&book.id).unwrap().len(), 8);
+        assert!(store.read_chapter(&book.id, &ch.id).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_cover_or_avatar_preserves_existing_images() {
+        let dir = std::env::temp_dir().join(format!("paperkite_img_tx_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        store.ensure_initialized().unwrap();
+        let book = store.create_book("封面测试".into(), "".into(), "".into()).unwrap();
+
+        let valid_png = format!("data:image/png;base64,{}", base64_encode(b"fake-png-bytes"));
+        let summary = store
+            .set_book_cover(&book.id, Some(valid_png.clone()), false)
+            .unwrap();
+        assert_eq!(
+            summary.cover_path.as_deref(),
+            Some(format!("books/{}/cover.png", book.id).as_str())
+        );
+
+        // Invalid MIME must error and NOT delete the existing cover.png!
+        assert!(store
+            .set_book_cover(&book.id, Some("data:image/svg+xml;base64,PHN2Zz4=".into()), false)
+            .is_err());
+        assert!(store.book_dir(&book.id).unwrap().join("cover.png").exists());
+
+        // Same for author avatar.
+        let prof = store
+            .save_author_profile("作者".into(), "".into(), Some(valid_png), false)
+            .unwrap();
+        assert_eq!(prof.avatar_path.as_deref(), Some("assets/avatar.png"));
+        assert!(store
+            .save_author_profile("作者".into(), "".into(), Some("data:text/plain;base64,abc".into()), false)
+            .is_err());
+        assert!(store.assets_dir().join("avatar.png").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_chapter_file_errors_instead_of_empty_and_can_restore_from_snapshot() {
+        let dir = std::env::temp_dir().join(format!("paperkite_missing_ch_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        store.ensure_initialized().unwrap();
+        let book = store.create_book("缺文件测试".into(), "".into(), "".into()).unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("原始重要稿件".into()))
+            .unwrap();
+        store
+            .maybe_create_snapshot(&book.id, &ch.id, "原始重要稿件", true, "manual")
+            .unwrap();
+        let snap_id = store.list_snapshots(&book.id, &ch.id).unwrap()[0].id.clone();
+
+        // Simulate missing .txt file on disk.
+        fs::remove_file(store.chapter_path(&book.id, &ch.id).unwrap()).unwrap();
+        let err = store.read_chapter(&book.id, &ch.id).unwrap_err();
+        assert_eq!(err.code(), "NOT_FOUND");
+        assert!(err.to_string().contains("章节正文文件缺失"));
+
+        // Restoring from snapshot still works and recreates the .txt file!
+        let restored = store
+            .restore_snapshot_for_target(&book.id, &SnapshotTarget::chapter(&ch.id), &snap_id)
+            .unwrap();
+        assert_eq!(restored, "原始重要稿件");
+        assert_eq!(
+            store.read_chapter(&book.id, &ch.id).unwrap().content,
+            "原始重要稿件"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_workspace_index_rebuilds_from_books_and_protects_future_schema() {
+        let dir = std::env::temp_dir().join(format!("paperkite_rebuild_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        store.ensure_initialized().unwrap();
+        let book = store.create_book("待恢复作品".into(), "".into(), "".into()).unwrap();
+        store
+            .create_chapter(&book.id, None, "第一章".into(), Some("正文内容十个字啊".into()))
+            .unwrap();
+
+        // 1. Corrupt workspace.json -> ensure_initialized returns Err; rebuild backs up & recovers.
+        fs::write(store.workspace_index_path(), "{ corrupted json").unwrap();
+        assert!(store.ensure_initialized().is_err());
+
+        let rebuilt = store.rebuild_workspace_index_from_books().unwrap();
+        assert_eq!(rebuilt.books.len(), 1);
+        assert_eq!(rebuilt.books[0].id, book.id);
+        assert_eq!(rebuilt.books[0].title, "待恢复作品");
+        let has_backup = fs::read_dir(store.root())
+            .unwrap()
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("workspace.json.corrupt.")
+            });
+        assert!(has_backup);
+
+        // 2. Future schemaVersion must refuse rebuild so newer data is never downgraded.
+        fs::write(
+            store.workspace_index_path(),
+            r#"{"schemaVersion": 999, "books": []}"#,
+        )
+        .unwrap();
+        let err = store.rebuild_workspace_index_from_books().unwrap_err();
+        assert_eq!(err.code(), "UNSUPPORTED_SCHEMA");
+
+        // 3. Future schemaVersion in a child book.json must fail BEFORE moving workspace.json.
+        fs::write(store.workspace_index_path(), "{ corrupted json").unwrap();
+        let future_book_dir = store.books_dir().join("bk_future");
+        fs::create_dir_all(&future_book_dir).unwrap();
+        fs::write(
+            future_book_dir.join("book.json"),
+            r#"{"schemaVersion": 99, "id": "bk_future", "title": "高版本书"}"#,
+        )
+        .unwrap();
+        let err = store.rebuild_workspace_index_from_books().unwrap_err();
+        assert_eq!(err.code(), "UNSUPPORTED_SCHEMA");
+        assert!(
+            store.workspace_index_path().exists(),
+            "workspace.json must stay untouched when a child book has newer schemaVersion"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_json_bytes_blocks_u32_truncation_schema_version_and_trash_restore_requires_content() {
+        // 2^32 would truncate to 0 under `as u32`; must still be rejected as unsupported schema.
+        let huge_schema = br#"{"schemaVersion": 4294967296, "books": []}"#;
+        let err = read_json_bytes::<crate::models::workspace::WorkspaceIndex>(huge_schema)
+            .unwrap_err();
+        assert_eq!(err.code(), "UNSUPPORTED_SCHEMA");
+
+        // Restoring a chapter whose trash content.txt is missing must error and keep the trash dir.
+        let dir = std::env::temp_dir().join(format!("paperkite_trash_missing_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        store.ensure_initialized().unwrap();
+        let book = store.create_book("测试作品".into(), "".into(), "".into()).unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("正文内容".into()))
+            .unwrap();
+        let trashed = store.move_chapter_to_trash(&book.id, &ch.id).unwrap();
+        let trash_dir = store.trash_dir().join(&trashed.id);
+        fs::remove_file(trash_dir.join("content.txt")).unwrap();
+
+        let err = store.restore_trash_item(&trashed.id).unwrap_err();
+        assert_eq!(err.code(), "NOT_FOUND");
+        assert!(
+            trash_dir.exists(),
+            "trash entry must be preserved when content.txt is missing"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

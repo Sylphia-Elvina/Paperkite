@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { formatErrorMessage } from "@/utils/error";
 import {
   ArrowLeftRight,
   BookOpen,
@@ -17,6 +16,7 @@ import {
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import { useDialogStore } from "@/stores/dialog";
+import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { OutlineScope, SearchMatch, SearchScope } from "@/types/models";
@@ -25,6 +25,8 @@ import { resolveOutlineTarget as resolveOutlineTargetUtil } from "@/utils/outlin
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
+const launcher = useModalLauncherStore();
+let searchSeq = 0;
 
 const query = ref("");
 const replacement = ref("");
@@ -155,39 +157,51 @@ function toggleReplaceMode() {
 
 async function runSearch() {
   if (!ws.currentBook || !query.value.trim()) {
+    searchSeq += 1;
     allMatches.value = [];
     searched.value = false;
     lastSearchedQuery.value = "";
     selectedTargetIds.value = new Set();
     return;
   }
+  const seq = ++searchSeq;
+  const bookId = ws.currentBook.id;
+  const q = query.value;
   await ws.flushPendingSaves();
+  if (seq !== searchSeq || ws.currentBook?.id !== bookId) return;
   searching.value = true;
   try {
     const res = await api.searchBook({
-      bookId: ws.currentBook.id,
-      query: query.value,
+      bookId,
+      query: q,
       scope: "all",
       caseSensitive: caseSensitive.value,
     });
+    if (seq !== searchSeq || ws.currentBook?.id !== bookId) return;
     allMatches.value = res;
-    lastSearchedQuery.value = query.value;
+    lastSearchedQuery.value = q;
     searched.value = true;
     collapsedKeys.value = new Set();
     selectedTargetIds.value = new Set(res.map((m) => m.targetId));
   } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
+    if (seq === searchSeq) {
+      ws.setError(err);
+    }
   } finally {
-    searching.value = false;
+    if (seq === searchSeq) {
+      searching.value = false;
+    }
   }
 }
 
 async function runReplaceSelected() {
   if (!ws.currentBook || !query.value.trim() || replacing.value) return;
+  const bookId = ws.currentBook.id;
 
   // Ensure search results reflect current query before selective replacement
   if (!searched.value || lastSearchedQuery.value !== query.value) {
     await runSearch();
+    if (!ws.currentBook || ws.currentBook.id !== bookId) return;
     if (allMatches.value.length === 0) return;
   }
 
@@ -210,13 +224,14 @@ async function runReplaceSelected() {
     confirmText: "确认替换",
     danger: false,
   });
-  if (!ok) return;
+  if (!ok || !ws.currentBook || ws.currentBook.id !== bookId) return;
 
-  await ws.flushPendingSaves();
+  const flushed = await ws.flushPendingSaves();
+  if (!flushed || !ws.currentBook || ws.currentBook.id !== bookId) return;
   replacing.value = true;
   try {
     const rep = await api.replaceInBook({
-      bookId: ws.currentBook.id,
+      bookId,
       query: query.value,
       replacement: replacement.value,
       scope: "all",
@@ -227,17 +242,19 @@ async function runReplaceSelected() {
     if (ws.currentChapterId) {
       await ws.selectChapter(ws.currentChapterId);
     }
-      await ws.refreshEntities();
-      await ws.refreshBookNotes();
-      ws.notifyMutation();
-      ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
-      await runSearch();
-    } catch (err) {
-      ws.setError(err);
-    } finally {
-      replacing.value = false;
-    }
+    await ws.refreshEntities();
+    await ws.refreshBookNotes();
+    launcher.notifyAllOutlinesUpdated();
+    launcher.notifyAllNotesUpdated();
+    ws.notifyMutation();
+    ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
+    await runSearch();
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    replacing.value = false;
   }
+}
 
 function resolveOutlineTarget(targetId: string) {
   return resolveOutlineTargetUtil(targetId, ws.currentBook);
@@ -245,51 +262,55 @@ function resolveOutlineTarget(targetId: string) {
 
 async function openMatch(m: SearchMatch) {
   if (!ws.currentBook) return;
-  if (ui.isMobileViewport) {
-    const inDrawer = ui.mobileLeftDrawerOpen;
-    const openDetail = (
-      detail:
-        | { kind: "entity"; id: string }
-        | { kind: "note"; id: string }
-        | { kind: "outline"; scope: OutlineScope; scopeKey: string; title: string },
-    ) => {
-      if (inDrawer) {
-        ui.openMobileLeftDetail(detail);
-      } else {
-        ui.openMobileDetailPage(detail);
+  try {
+    if (ui.isMobileViewport) {
+      const inDrawer = ui.mobileLeftDrawerOpen;
+      const openDetail = (
+        detail:
+          | { kind: "entity"; id: string }
+          | { kind: "note"; id: string }
+          | { kind: "outline"; scope: OutlineScope; scopeKey: string; title: string },
+      ) => {
+        if (inDrawer) {
+          ui.openMobileLeftDetail(detail);
+        } else {
+          ui.openMobileDetailPage(detail);
+        }
+      };
+
+      if (m.scope === "chapters") {
+        if (inDrawer) {
+          ui.openMobileLeftDetail({ kind: "chapter", chapterId: m.targetId });
+        } else {
+          await ws.openMobileChapter(m.targetId);
+        }
+      } else if (m.scope === "entities") {
+        openDetail({ kind: "entity", id: m.targetId });
+      } else if (m.scope === "notes") {
+        openDetail({ kind: "note", id: m.targetId });
+      } else if (m.scope === "outlines") {
+        const resolved = resolveOutlineTarget(m.targetId);
+        if (resolved) {
+          openDetail({ kind: "outline", ...resolved });
+        }
       }
-    };
+      return;
+    }
 
     if (m.scope === "chapters") {
-      if (inDrawer) {
-        ui.openMobileLeftDetail({ kind: "chapter", chapterId: m.targetId });
-      } else {
-        await ws.openMobileChapter(m.targetId);
-      }
+      await ws.openChapterTab(m.targetId);
     } else if (m.scope === "entities") {
-      openDetail({ kind: "entity", id: m.targetId });
+      await ws.openEntityTab(m.targetId);
     } else if (m.scope === "notes") {
-      openDetail({ kind: "note", id: m.targetId });
+      await ws.openNoteTab(m.targetId);
     } else if (m.scope === "outlines") {
       const resolved = resolveOutlineTarget(m.targetId);
       if (resolved) {
-        openDetail({ kind: "outline", ...resolved });
+        await ws.openOutlineTab(resolved.scope, resolved.title);
       }
     }
-    return;
-  }
-
-  if (m.scope === "chapters") {
-    await ws.openChapterTab(m.targetId);
-  } else if (m.scope === "entities") {
-    await ws.openEntityTab(m.targetId);
-  } else if (m.scope === "notes") {
-    await ws.openNoteTab(m.targetId);
-  } else if (m.scope === "outlines") {
-    const resolved = resolveOutlineTarget(m.targetId);
-    if (resolved) {
-      await ws.openOutlineTab(resolved.scope, resolved.title);
-    }
+  } catch (err) {
+    ws.setError(err);
   }
 }
 

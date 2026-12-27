@@ -1,7 +1,7 @@
 import { computed, type Ref } from "vue";
 import { api } from "@/api/tauri";
 import { countMentionedEntities, EntityMatcher } from "@/editor/entityMatcher";
-import type { EditorTab } from "@/stores/workspace/useWorkspaceTabs";
+import type { EditorTabInput } from "@/stores/workspace/useWorkspaceTabs";
 import type {
   BookMeta,
   EntityCard,
@@ -24,10 +24,11 @@ export interface UseBookContentActionsDeps {
   snapshots: Ref<SnapshotMeta[]>;
   trashItems: Ref<TrashItem[]>;
   trashConfig: Ref<TrashConfig>;
-  flushPendingSaves: () => Promise<void>;
+  flushPendingSaves: () => Promise<boolean>;
+  applyRestoredChapterContent?: (content: string) => void;
   refreshCurrentBookTree: () => Promise<void>;
   refreshBookCovers: () => Promise<void>;
-  replaceTabKey: (oldKey: string, nextTab: EditorTab) => void;
+  replaceTabKey: (oldKey: string, nextTab: EditorTabInput) => void;
   updateTabTitle: (tabKey: string, title: string) => void;
   closeTab: (tabKey: string) => Promise<void>;
   showToast: (msg: string) => void;
@@ -287,7 +288,10 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
 
   async function createManualSnapshot() {
     if (!deps.currentBook.value || !deps.currentChapterId.value) return;
-    await deps.flushPendingSaves();
+    const ok = await deps.flushPendingSaves();
+    if (!ok) {
+      throw new Error("当前修改尚未保存成功，已中止创建快照以防漏存最新内容");
+    }
     await api.createManualSnapshot(deps.currentBook.value.id, deps.currentChapterId.value);
     deps.snapshots.value = await api.listSnapshots(
       deps.currentBook.value.id,
@@ -298,13 +302,20 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
 
   async function restoreSnapshot(snapshotId: string) {
     if (!deps.currentBook.value || !deps.currentChapterId.value) return;
-    await deps.flushPendingSaves();
+    const ok = await deps.flushPendingSaves();
+    if (!ok) {
+      throw new Error("当前修改尚未保存成功，已中止恢复快照以防覆盖未落盘内容");
+    }
     const content = await api.restoreSnapshot(
       deps.currentBook.value.id,
       deps.currentChapterId.value,
       snapshotId,
     );
-    deps.chapterContent.value = content;
+    if (deps.applyRestoredChapterContent) {
+      deps.applyRestoredChapterContent(content);
+    } else {
+      deps.chapterContent.value = content;
+    }
     await deps.refreshCurrentBookTree();
     deps.snapshots.value = await api.listSnapshots(
       deps.currentBook.value.id,

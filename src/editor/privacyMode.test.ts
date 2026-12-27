@@ -1,7 +1,13 @@
-import { EditorSelection, EditorState } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
-import { describe, expect, it } from "vitest";
-import { computePrivacyFocusRange, findSentenceBounds } from "./privacyMode";
+import { ChangeSet, EditorSelection, EditorState } from "@codemirror/state";
+import type { EditorView, ViewUpdate } from "@codemirror/view";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEntityHighlightExtension } from "./entityHighlight";
+import { EntityMatcher } from "./entityMatcher";
+import {
+  computePrivacyFocusRange,
+  createPrivacyModeExtension,
+  findSentenceBounds,
+} from "./privacyMode";
 
 function createMockView(
   docText: string,
@@ -105,5 +111,182 @@ describe("computePrivacyFocusRange", () => {
     const range = computePrivacyFocusRange(view, "sentence");
     expect(range.from).toBeLessThanOrEqual(1);
     expect(range.to).toBeGreaterThanOrEqual(10);
+  });
+});
+
+function createFakeDomTarget() {
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    addEventListener(type: string, cb: () => void) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(cb);
+    },
+    removeEventListener(type: string, cb: () => void) {
+      listeners.get(type)?.delete(cb);
+    },
+    emit(type: string) {
+      for (const cb of listeners.get(type) ?? []) {
+        cb();
+      }
+    },
+  };
+}
+
+describe("IME composition & RAF lifecycle guards", () => {
+  const originalWindow = globalThis.window;
+  let rafQueue: Map<number, () => void>;
+  let nextRafId: number;
+
+  beforeEach(() => {
+    rafQueue = new Map();
+    nextRafId = 1;
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        requestAnimationFrame: (cb: () => void) => {
+          const id = nextRafId++;
+          rafQueue.set(id, cb);
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          rafQueue.delete(id);
+        },
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      },
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, "window", {
+      value: originalWindow,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it("does not rebuild privacy decorations during IME selectionSet and cancels RAF on destroy", () => {
+    const ext = createPrivacyModeExtension({
+      active: true,
+      fadeEnabled: true,
+      blurEnabled: false,
+      focusScope: "sentence",
+    }) as unknown[];
+    const configField = ext[0];
+    const pluginSpec = ext[3] as unknown as {
+      create: (
+        view: EditorView,
+      ) => { decorations: unknown; update: (u: ViewUpdate) => void; destroy: () => void };
+    };
+
+    const dom = createFakeDomTarget();
+    const state = EditorState.create({
+      doc: "第一句。第二句。",
+      selection: EditorSelection.cursor(2),
+      extensions: [configField as never],
+    });
+    const updateSpy = vi.fn();
+    const fakeView = {
+      state,
+      contentDOM: dom,
+      visibleRanges: [{ from: 0, to: state.doc.length }],
+      composing: false,
+      hasFocus: true,
+      update: updateSpy,
+    } as unknown as EditorView;
+
+    const instance = pluginSpec.create(fakeView);
+    const initialDeco = instance.decorations;
+
+    // Enter IME composition and trigger selectionSet WITHOUT docChanged.
+    dom.emit("compositionstart");
+    const nextState = state.update({ selection: EditorSelection.cursor(6) }).state;
+    (fakeView as unknown as { state: EditorState }).state = nextState;
+    instance.update({
+      state: nextState,
+      startState: state,
+      view: fakeView,
+      docChanged: false,
+      selectionSet: true,
+      viewportChanged: false,
+      geometryChanged: false,
+      focusChanged: false,
+      changes: ChangeSet.empty(state.doc.length),
+    } as unknown as ViewUpdate);
+
+    // Decorations must stay untouched (mapped over empty changes) instead of rebuilding DOM mid-IME.
+    expect(instance.decorations).toBe(initialDeco);
+
+    // End IME composition, then destroy view BEFORE RAF runs -> RAF must be canceled and never call view.update([]).
+    dom.emit("compositionend");
+    expect(rafQueue.size).toBe(1);
+    const queuedCallbacks = Array.from(rafQueue.values());
+    instance.destroy();
+    expect(rafQueue.size).toBe(0);
+
+    // Even if a stale callback were somehow invoked manually, destroyed flag must guard it.
+    for (const cb of queuedCallbacks) cb();
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it("cancels entityHighlight compositionend RAF on destroy and skips update if recomposing", () => {
+    const matcher = new EntityMatcher([
+      {
+        schemaVersion: 1,
+        id: "ent_1",
+        name: "角色甲",
+        icon: "user",
+        aliases: [],
+        highlightEnabled: true,
+        colorToken: "character",
+        summaryFields: [],
+        detailMarkdown: "",
+        tags: [],
+        createdAt: "2026-12-28T00:00:00Z",
+        updatedAt: "2026-12-28T00:00:00Z",
+        extensions: {},
+      },
+    ]);
+    const ext = createEntityHighlightExtension(matcher, false, {}) as unknown[];
+    const configField = ext[0];
+    const pluginSpec = ext[2] as unknown as {
+      create: (view: EditorView) => { destroy: () => void };
+    };
+
+    const dom = createFakeDomTarget();
+    const state = EditorState.create({
+      doc: "角色甲登场。",
+      extensions: [configField as never],
+    });
+    const updateSpy = vi.fn();
+    const fakeView = {
+      state,
+      contentDOM: dom,
+      visibleRanges: [{ from: 0, to: state.doc.length }],
+      composing: false,
+      update: updateSpy,
+    } as unknown as EditorView;
+
+    const instance = pluginSpec.create(fakeView);
+    dom.emit("compositionstart");
+    dom.emit("compositionend");
+    expect(rafQueue.size).toBe(1);
+
+    // Re-entering composition cancels the pending RAF.
+    dom.emit("compositionstart");
+    expect(rafQueue.size).toBe(0);
+
+    // Ending again then destroying must also cancel and guard against view.update.
+    dom.emit("compositionend");
+    const cbs = Array.from(rafQueue.values());
+    instance.destroy();
+    expect(rafQueue.size).toBe(0);
+    for (const cb of cbs) cb();
+    expect(updateSpy).not.toHaveBeenCalled();
   });
 });

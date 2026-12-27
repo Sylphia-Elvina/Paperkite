@@ -89,7 +89,7 @@ describe("useWorkspaceTabs", () => {
     ]);
     const entityById = computed(() => new Map(entities.value.map((e) => [e.id, e])));
     const bookNotes = ref<NoteItem[]>([]);
-    const flushAndNotifyLeaveIfDirty = vi.fn(async () => {});
+    const flushAndNotifyLeaveIfDirty = vi.fn(async () => true);
     const selectChapter = vi.fn(async () => {});
     const clearActiveChapterState = vi.fn();
 
@@ -104,6 +104,7 @@ describe("useWorkspaceTabs", () => {
 
     await tabs.openChapterTab("ch_1");
     await tabs.openEntityTab("new");
+    const newEntityInstanceKey = tabs.currentBookTabs.value[1].instanceKey;
     expect(tabs.currentBookTabs.value.map((t) => t.key)).toEqual(["chapter:ch_1", "entity:new"]);
     expect(tabs.activeTabKey.value).toBe("entity:new");
 
@@ -114,6 +115,7 @@ describe("useWorkspaceTabs", () => {
       title: "角色甲",
     });
     expect(tabs.activeTabKey.value).toBe("entity:ent_1");
+    expect(tabs.currentBookTabs.value[1].instanceKey).toBe(newEntityInstanceKey);
 
     tabs.updateTabTitle("chapter:ch_1", "第一章 改");
     expect(tabs.currentBookTabs.value[0].title).toBe("第一章 改");
@@ -144,5 +146,44 @@ describe("useWorkspaceTabs", () => {
     await tabs.closeAllTabs();
     expect(tabs.currentBookTabs.value).toEqual([]);
     expect(tabs.activeTabKey.value).toBeNull();
+  });
+
+  it("keeps openTabs and activeTabKey intact when switching or closing fails during selectChapter", async () => {
+    const book = makeBook();
+    const currentBook = ref<BookMeta | null>(book);
+    const entityById = computed(() => new Map<string, EntityCard>());
+    const bookNotes = ref<NoteItem[]>([]);
+    const flushAndNotifyLeaveIfDirty = vi.fn(async () => true);
+    let failChapterId: string | null = null;
+    const selectChapter = vi.fn(async (id: string) => {
+      if (id === failChapterId) {
+        throw new Error("chapter file missing");
+      }
+    });
+    const clearActiveChapterState = vi.fn();
+
+    const tabs = useWorkspaceTabs({
+      currentBook,
+      entityById,
+      bookNotes,
+      flushAndNotifyLeaveIfDirty,
+      selectChapter,
+      clearActiveChapterState,
+    });
+
+    await tabs.openChapterTab("ch_1");
+    await tabs.openChapterTab("ch_2");
+    expect(tabs.activeTabKey.value).toBe("chapter:ch_2");
+
+    // Closing ch_2 when falling back to ch_1 fails must NOT remove ch_2 or leave a dangling active key.
+    failChapterId = "ch_1";
+    await expect(tabs.closeTab("chapter:ch_2")).rejects.toThrow("chapter file missing");
+    expect(tabs.currentBookTabs.value.map((t) => t.key)).toEqual(["chapter:ch_1", "chapter:ch_2"]);
+    expect(tabs.activeTabKey.value).toBe("chapter:ch_2");
+
+    // closeOtherTabs keeping ch_1 when selectChapter fails must also preserve tabs cleanly.
+    await expect(tabs.closeOtherTabs("chapter:ch_1")).rejects.toThrow("chapter file missing");
+    expect(tabs.currentBookTabs.value.map((t) => t.key)).toEqual(["chapter:ch_1", "chapter:ch_2"]);
+    expect(tabs.activeTabKey.value).toBe("chapter:ch_2");
   });
 });

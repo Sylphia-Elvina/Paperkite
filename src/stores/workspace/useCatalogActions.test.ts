@@ -4,13 +4,27 @@ import { useCatalogActions } from "./useCatalogActions";
 import type { BookMeta, TrashItem, WorkspaceIndex } from "@/types/models";
 import { DEFAULT_NUMBERING_CONFIG } from "@/utils/numbering";
 
-const { reorderCatalogMock } = vi.hoisted(() => ({
+const {
+  reorderCatalogMock,
+  deleteVolumeMock,
+  deleteChapterMock,
+  getWorkspaceMock,
+  listTrashMock,
+} = vi.hoisted(() => ({
   reorderCatalogMock: vi.fn(),
+  deleteVolumeMock: vi.fn(),
+  deleteChapterMock: vi.fn(),
+  getWorkspaceMock: vi.fn(),
+  listTrashMock: vi.fn(),
 }));
 
 vi.mock("@/api/tauri", () => ({
   api: {
     reorderCatalog: reorderCatalogMock,
+    deleteVolume: deleteVolumeMock,
+    deleteChapter: deleteChapterMock,
+    getWorkspace: getWorkspaceMock,
+    listTrash: listTrashMock,
   },
 }));
 
@@ -127,21 +141,33 @@ function createHarness(initialBook: BookMeta = makeBook()) {
     },
   );
 
+  const flushPendingSaves = vi.fn(async () => true);
+  const refreshCurrentBookTree = vi.fn(async () => {});
+  const closeTab = vi.fn(async () => {});
+
   const actions = useCatalogActions({
     workspace,
     currentBook,
     trashItems,
     getGlobalNumbering: () => DEFAULT_NUMBERING_CONFIG,
-    flushPendingSaves: vi.fn(async () => {}),
-    refreshCurrentBookTree: vi.fn(async () => {}),
+    flushPendingSaves,
+    refreshCurrentBookTree,
     openChapterTab: vi.fn(async () => {}),
-    closeTab: vi.fn(async () => {}),
+    closeTab,
     updateTabTitle: vi.fn(),
     showToast,
     notifyMutation,
   });
 
-  return { currentBook, showToast, notifyMutation, actions };
+  return {
+    currentBook,
+    showToast,
+    notifyMutation,
+    flushPendingSaves,
+    refreshCurrentBookTree,
+    closeTab,
+    actions,
+  };
 }
 
 describe("useCatalogActions reorder helpers", () => {
@@ -310,5 +336,75 @@ describe("useCatalogActions reorder helpers", () => {
     expect(notifyMutation).toHaveBeenCalledTimes(1);
     expect(showToast).toHaveBeenCalledTimes(1);
     expect(showToast.mock.calls[0][1]?.label).toBe("撤销");
+  });
+});
+
+describe("useCatalogActions delete guards & tab cleanup", () => {
+  beforeEach(() => {
+    deleteVolumeMock.mockReset();
+    deleteChapterMock.mockReset();
+    getWorkspaceMock.mockReset();
+    listTrashMock.mockReset();
+    getWorkspaceMock.mockResolvedValue({ schemaVersion: 1, books: [], extensions: {} });
+    listTrashMock.mockResolvedValue([]);
+  });
+
+  it("deleteVolume closes volume outline and all removed chapter/outline tabs", async () => {
+    const { actions, currentBook, closeTab } = createHarness();
+    deleteVolumeMock.mockResolvedValue({
+      ...currentBook.value!,
+      volumes: currentBook.value!.volumes.filter((v) => v.id !== "vol_1"),
+      chapters: currentBook.value!.chapters.filter((c) => c.volumeId !== "vol_1"),
+    });
+
+    await actions.deleteVolume("vol_1", true);
+
+    expect(deleteVolumeMock).toHaveBeenCalledWith("bk_1", "vol_1", true);
+    expect(closeTab).toHaveBeenCalledWith("outline:vol:vol_1");
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1");
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1");
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_2");
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_2");
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_3");
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_3");
+  });
+
+  it("deleteChapter closes chapter and chapter outline tabs", async () => {
+    const { actions, closeTab } = createHarness();
+    deleteChapterMock.mockResolvedValue(undefined);
+
+    await actions.deleteChapter("ch_1");
+
+    expect(deleteChapterMock).toHaveBeenCalledWith("bk_1", "ch_1");
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1");
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1");
+  });
+
+  it("batchDeleteChapters closes tabs and refreshes tree/trash even when a middle deletion fails", async () => {
+    const { actions, closeTab, refreshCurrentBookTree, notifyMutation } = createHarness();
+    deleteChapterMock
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("磁盘写入失败"));
+
+    await expect(actions.batchDeleteChapters(["ch_1", "ch_2"])).rejects.toThrow("磁盘写入失败");
+
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1");
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1");
+    expect(closeTab).not.toHaveBeenCalledWith("chapter:ch_2");
+    expect(refreshCurrentBookTree).toHaveBeenCalledTimes(1);
+    expect(listTrashMock).toHaveBeenCalledTimes(1);
+    expect(notifyMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts deletions without calling delete APIs when flushPendingSaves returns false", async () => {
+    const { actions, flushPendingSaves } = createHarness();
+    flushPendingSaves.mockResolvedValue(false);
+
+    await expect(actions.deleteVolume("vol_1", true)).rejects.toThrow("未保存成功");
+    await expect(actions.deleteChapter("ch_1")).rejects.toThrow("未保存成功");
+    await expect(actions.batchDeleteChapters(["ch_1", "ch_2"])).rejects.toThrow("未保存成功");
+
+    expect(deleteVolumeMock).not.toHaveBeenCalled();
+    expect(deleteChapterMock).not.toHaveBeenCalled();
   });
 });

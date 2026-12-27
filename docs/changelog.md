@@ -5,6 +5,19 @@
 
 ---
 
+## 2026-12-28 — v1.3.4：防丢稿闭环、并发与事务容灾、WebDAV 同步一致性及安全边界加固
+
+### 写作防丢稿与前端保存链路
+- **统一自动保存控制器与全局 Flush 注册表**（`src/composables/useAutoSaveController.ts`, `useChapterDraft.ts`, `workspace.ts`, `useWorkspaceTabs.ts`, `NoteTabEditor.vue`, `OutlineTabEditor.vue`, `EntityTabEditor.vue`）：收口 single-flight 合并写盘、编辑代次与 `resetVersion` 纪元隔离；三大辅助编辑器接入全局 `flushPendingSaves(): Promise<boolean>` 与卸载期在途保存跟踪，修复复用切换串写/失步及新建保存 `"new" -> id` 失焦竞态；标签关闭/切换改为成功后提交防悬空 key；Android 切后台无条件优先本地落盘，Windows 关窗确认防重入、自动更新/快照/冲突合并/导入导出与删除前统一校验刷盘结果并阻断静默丢稿。
+- **跨文档 Undo 隔离、IME 保护与快照/冲突/批操作闭环**（`createEditor.ts`, `NovelEditor.vue`, `privacyMode.ts`, `entityHighlight.ts`, `modalLauncher.ts`, `SnapshotModal.vue`, `sync.ts`, `ConflictMergeModal.vue`, `useBatchFormatting.ts` 等）：`NovelEditor` 绑定 `docKey` 切换原地 `resetDocument` 隔离跨文档 Undo 历史，外部 `setContent` 默认不入撤销栈并 `try/finally` 保护；隐私模式与词库高亮移除组合期 DOM 破坏分支并妥善取消卸载 RAF；补齐目录入口与无参快照恢复 `onRestored` 闭环；同步 Store 升级单调版本计数与 `syncBeforeLeave` 等待在途同步且失败不二次触发退避惩罚；冲突合并按 ID 监听、增加手改防误覆写确认并定向刷新已打开的大纲/笔记/设定编辑器；补全跨入口刷盘、`seq` 竞态守卫、统一异常提示并清零全站未定义 CSS 变量。
+
+### 后端并发事务、WebDAV 同步一致性与安全边界
+- **路径安全、启动降级自救与全链路写锁/两阶段事务**（`util.rs`, `path_filter.rs`, `storage/{mod,catalog,trash,entity,outline,note,snapshot,workspace}.rs`, `search/mod.rs`, `lib.rs`, `commands/system.rs`）：`safe_resolve_rel_path` 与同步白名单封堵 Windows 盘符前缀、NTFS ADS 与非法 ID；启动初始化失败转入 `StartupHealth` 安全保护模式，新增 `get_startup_status` 与 `rebuild_workspace_index`（IPC 总数增至 81，先全量校验子书再备份旧索引，高版本 Schema 含 `u64` 截断防护一律拒覆写）；全写路径与 `replace_in_book`/`restore_snapshot` 补齐 `book_lock -> workspace_lock -> snapshot_lock` 无环锁及 `*_locked` 原语；回收站/删卷/换图改两阶段先写后删（回滚失败不删正本，恢复缺 `content.txt` 显式报错）；`read_chapter` 对缺 `.txt` 文件显式报错不再静默返回空串；`open_external_url` 改用 `Url::parse` 严检 HTTPS。
+- **WebDAV 乐观并发锁、防 TOCTOU 与真三路合并**（`error.rs`, `sync/{mod,config,webdav,merge,engine,conflict}.rs`）：`SyncProvider::put_manifest` 升级为带 `If-Match`/`If-None-Match` 的乐观并发协议，遇 `412` 自动重试且将本地基线落盘与远端对象删除延后至 CAS 提交成功后执行；结构化索引 JSON 损坏显式报错中止不坠入文本冲突；落盘前锁内复核 SHA-256 防 TOCTOU 覆盖实时输入，上传与收敛哈希均取自实测字节；补齐 `workspace.json`、`book.json`（含 `bookOutlines` 及各字段）与 `daily-stats.json` 三方合并；`hasConflict` 改为本地目录 `.txt` 扫描实时派生（不再污染云端 `book.json`）；冲突解决按路径白名单校验 JSON/锁归属并拒绝纯文本覆盖图片二进制；`Retry-After` 与退避钳制 `<= 3600s` 并使用 `checked_add_signed`；公网 WebDAV 强制 HTTPS（局域网/回环放行 HTTP）并禁止跨协议/跨主机/跨端口重定向；更新退出前通过 `SyncManager::wait_until_idle` 等待在途同步收尾。
+- **Android Keystore 凭证容灾加固**（`PaperkiteKeystorePlugin.kt`）：引入统一 `vaultLock` 串行化密钥创建与 RMW 事务，`writeVault` 补齐 `fd.sync()` 并移除非原子回退；`readVault` 损坏先备份 `.corrupt.*.bak` 并如实反馈备份状态；`getPassword` 仅对永久密钥/密文失效异常删除单条凭证，旧库清理改为同步 `commit()`。
+
+---
+
 ## 2026-12-28 — v1.3.3：紧急修复安卓端唤起输入法闪白退回及 scoped CSS 误编译隐患
 
 ### 缺陷修复与回归护栏

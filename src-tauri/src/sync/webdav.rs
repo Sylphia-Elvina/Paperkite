@@ -4,11 +4,12 @@ use std::thread;
 use std::time::Duration;
 
 use reqwest::blocking::{Client, RequestBuilder, Response};
-use reqwest::header::{ETAG, RETRY_AFTER};
-use reqwest::{Method, StatusCode};
+use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH, RETRY_AFTER};
+use reqwest::{redirect, Method, StatusCode, Url};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::sync::SyncManifest;
+use crate::sync::config::normalize_endpoint;
 use crate::sync::SyncProvider;
 
 const MANIFEST_FILENAME: &str = "sync-manifest.json";
@@ -33,16 +34,28 @@ impl WebDavProvider {
         username: String,
         password: String,
     ) -> PaperkiteResult<Self> {
-        let cleaned_endpoint = endpoint.trim().trim_end_matches('/').to_string();
+        let cleaned_endpoint = normalize_endpoint(&endpoint)?;
         if cleaned_endpoint.is_empty() {
             return Err(PaperkiteError::InvalidInput("WebDAV 地址不能为空".into()));
         }
         if username.trim().is_empty() {
             return Err(PaperkiteError::InvalidInput("WebDAV 用户名不能为空".into()));
         }
+        let redirect_policy = redirect::Policy::custom(|attempt| {
+            if let Some(prev) = attempt.previous().last() {
+                if let Err(msg) = validate_redirect_url(prev, attempt.url(), attempt.previous().len())
+                {
+                    return attempt.error(msg);
+                }
+            } else if attempt.previous().len() >= 5 {
+                return attempt.error("WebDAV 重定向次数过多");
+            }
+            attempt.follow()
+        });
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(12))
+            .redirect(redirect_policy)
             .user_agent(format!("Paperkite/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| PaperkiteError::Sync(format!("初始化 HTTP 客户端失败: {e}")))?;
@@ -100,7 +113,7 @@ impl WebDavProvider {
                             continue;
                         }
                         return Err(PaperkiteError::RateLimited {
-                            retry_after_secs: retry_secs.max(15),
+                            retry_after_secs: retry_secs.clamp(15, 3600),
                             message: format!(
                                 "WebDAV 服务端限流 ({})，已自动退避，稍后将重试",
                                 status.as_u16()
@@ -176,7 +189,13 @@ impl WebDavProvider {
         )))
     }
 
-    fn put_bytes(&self, rel_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+    fn put_bytes_conditional(
+        &self,
+        rel_path: &str,
+        bytes: &[u8],
+        expected_etag: Option<&str>,
+        create_only: bool,
+    ) -> PaperkiteResult<Option<String>> {
         let url = self.build_url(rel_path, false);
         let parent_dir = rel_path
             .rsplit_once('/')
@@ -193,11 +212,33 @@ impl WebDavProvider {
             self.ensure_dir_chain(parent_dir)?;
         }
 
-        let resp = self.send_with_retry(|c| c.put(&url).body(bytes.to_vec()))?;
+        let build_put = |c: &Client| {
+            let mut req = c.put(&url).body(bytes.to_vec());
+            if create_only {
+                req = req.header(IF_NONE_MATCH, "*");
+            } else if let Some(etag) = expected_etag {
+                req = req.header(IF_MATCH, etag);
+            }
+            req
+        };
+
+        let resp = self.send_with_retry(build_put)?;
         let status = resp.status();
 
+        if status == StatusCode::PRECONDITION_FAILED {
+            return Err(PaperkiteError::SyncPreconditionFailed(format!(
+                "远端文件版本已变化 ({}): {rel_path}",
+                status.as_u16()
+            )));
+        }
+
         if status.is_success() {
-            return Ok(());
+            let etag = resp
+                .headers()
+                .get(ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            return Ok(etag);
         }
 
         // Some WebDAV servers return 409 Conflict or 404 when parent directory disappeared.
@@ -206,13 +247,25 @@ impl WebDavProvider {
                 guard.remove(parent_dir);
             }
             self.ensure_dir_chain(parent_dir)?;
-            let retry_resp = self.send_with_retry(|c| c.put(&url).body(bytes.to_vec()))?;
-            if retry_resp.status().is_success() {
-                return Ok(());
+            let retry_resp = self.send_with_retry(build_put)?;
+            let retry_status = retry_resp.status();
+            if retry_status == StatusCode::PRECONDITION_FAILED {
+                return Err(PaperkiteError::SyncPreconditionFailed(format!(
+                    "远端文件版本已变化 ({}): {rel_path}",
+                    retry_status.as_u16()
+                )));
+            }
+            if retry_status.is_success() {
+                let etag = retry_resp
+                    .headers()
+                    .get(ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
+                return Ok(etag);
             }
             return Err(PaperkiteError::Sync(format!(
                 "上传文件失败 ({}): {rel_path}",
-                retry_resp.status().as_u16()
+                retry_status.as_u16()
             )));
         }
 
@@ -227,6 +280,11 @@ impl WebDavProvider {
             "上传文件失败 ({}): {rel_path}",
             status.as_u16()
         )))
+    }
+
+    fn put_bytes(&self, rel_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+        self.put_bytes_conditional(rel_path, bytes, None, false)
+            .map(|_| ())
     }
 }
 
@@ -302,9 +360,14 @@ impl SyncProvider for WebDavProvider {
         Ok(Some((manifest, etag)))
     }
 
-    fn put_manifest(&self, manifest: &SyncManifest) -> PaperkiteResult<()> {
+    fn put_manifest(
+        &self,
+        manifest: &SyncManifest,
+        expected_etag: Option<&str>,
+        create_only: bool,
+    ) -> PaperkiteResult<Option<String>> {
         let bytes = serde_json::to_vec_pretty(manifest)?;
-        self.put_bytes(MANIFEST_FILENAME, &bytes)
+        self.put_bytes_conditional(MANIFEST_FILENAME, &bytes, expected_etag, create_only)
     }
 
     fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
@@ -344,11 +407,43 @@ impl SyncProvider for WebDavProvider {
     }
 }
 
+pub(crate) fn parse_retry_after_str(raw: &str) -> Option<u64> {
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .map(|secs| secs.clamp(1, 3600))
+}
+
+pub(crate) fn validate_redirect_url(
+    prev: &Url,
+    next: &Url,
+    hops: usize,
+) -> Result<(), &'static str> {
+    if hops >= 5 {
+        return Err("WebDAV 重定向次数过多");
+    }
+    if prev.scheme() == "https" && next.scheme() != "https" {
+        return Err("禁止从 HTTPS 降级重定向至明文 HTTP");
+    }
+    if prev.scheme() != next.scheme() {
+        return Err("禁止 WebDAV 跨协议重定向");
+    }
+    let prev_host = prev.host_str().map(|h| h.to_ascii_lowercase());
+    let next_host = next.host_str().map(|h| h.to_ascii_lowercase());
+    if prev_host != next_host {
+        return Err("禁止 WebDAV 跨主机重定向以防止凭证泄露");
+    }
+    if prev.port_or_known_default() != next.port_or_known_default() {
+        return Err("禁止 WebDAV 跨端口重定向以防止凭证泄露");
+    }
+    Ok(())
+}
+
 fn parse_retry_after(resp: &Response) -> Option<u64> {
     resp.headers()
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
+        .and_then(parse_retry_after_str)
 }
 
 fn encode_path_segment(seg: &str) -> String {
@@ -388,5 +483,20 @@ mod tests {
             provider.build_url("", true),
             "https://dav.jianguoyun.com/dav/Paperkite/%E6%88%91%E7%9A%84%E4%B9%A6%E5%BA%93/"
         );
+    }
+
+    #[test]
+    fn redirect_policy_enforces_same_origin_and_hop_limit() {
+        let base = Url::parse("https://dav.example.com/dav/").unwrap();
+        let same_origin = Url::parse("https://dav.example.com:443/dav/sub/").unwrap();
+        let downgrade = Url::parse("http://dav.example.com/dav/").unwrap();
+        let cross_host = Url::parse("https://evil.example.com/dav/").unwrap();
+        let cross_port = Url::parse("https://dav.example.com:8443/dav/").unwrap();
+
+        assert!(validate_redirect_url(&base, &same_origin, 1).is_ok());
+        assert!(validate_redirect_url(&base, &same_origin, 5).is_err());
+        assert!(validate_redirect_url(&base, &downgrade, 1).is_err());
+        assert!(validate_redirect_url(&base, &cross_host, 1).is_err());
+        assert!(validate_redirect_url(&base, &cross_port, 1).is_err());
     }
 }

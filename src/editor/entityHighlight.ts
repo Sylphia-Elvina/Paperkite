@@ -120,6 +120,8 @@ export function createEntityHighlightExtension(
     class {
       decorations: DecorationSet;
       private isComposing = false;
+      private destroyed = false;
+      private compEndRafId: number | null = null;
       private hoverTimer: number | null = null;
       private activeHoverKey: string | null = null;
       private readonly dom: HTMLElement;
@@ -158,6 +160,11 @@ export function createEntityHighlightExtension(
       }
 
       destroy() {
+        this.destroyed = true;
+        if (this.compEndRafId !== null) {
+          window.cancelAnimationFrame(this.compEndRafId);
+          this.compEndRafId = null;
+        }
         if (this.hoverTimer !== null) {
           window.clearTimeout(this.hoverTimer);
         }
@@ -170,11 +177,20 @@ export function createEntityHighlightExtension(
 
       private handleCompStart = () => {
         this.isComposing = true;
+        if (this.compEndRafId !== null) {
+          window.cancelAnimationFrame(this.compEndRafId);
+          this.compEndRafId = null;
+        }
       };
 
       private handleCompEnd = () => {
         this.isComposing = false;
-        window.requestAnimationFrame(() => {
+        if (this.compEndRafId !== null) {
+          window.cancelAnimationFrame(this.compEndRafId);
+        }
+        this.compEndRafId = window.requestAnimationFrame(() => {
+          this.compEndRafId = null;
+          if (this.destroyed || this.isComposing || this.view.composing) return;
           this.decorations = buildViewportDecorations(
             this.view,
             this.view.state.field(configField),

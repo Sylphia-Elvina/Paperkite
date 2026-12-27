@@ -95,6 +95,8 @@ async function handleSaveBookEdit() {
       summary: editSummary.value,
     });
     showEditDialog.value = false;
+  } catch (err) {
+    ws.setError(err);
   } finally {
     savingEdit.value = false;
   }

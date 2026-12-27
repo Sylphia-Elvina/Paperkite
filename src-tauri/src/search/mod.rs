@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::MutexGuard;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
@@ -364,178 +365,218 @@ pub fn replace_in_book(
     let filter: Option<HashSet<String>> = target_ids.map(|ids| ids.into_iter().collect());
     let should_process = |id: &str| filter.as_ref().map_or(true, |set| set.contains(id));
 
-    let book = store.get_book_tree(book_id)?;
     let mut files_updated = 0usize;
     let mut total_replacements = 0usize;
+    let mut latest_total_words: Option<usize> = None;
 
-    if scope == SearchScope::All || scope == SearchScope::Chapters {
-        for ch in &book.chapters {
-            if !should_process(&ch.id) {
-                continue;
-            }
-            let mut ch_count = 0usize;
-            let (next_title, ct) = replace_text_with_regex(&ch.title, &re, replacement);
-            if ct > 0 && !next_title.trim().is_empty() {
-                store.update_chapter_meta(book_id, &ch.id, Some(next_title), None)?;
-                ch_count += ct;
-            }
-            if let Ok(doc) = store.read_chapter(book_id, &ch.id) {
-                let (next, count) = replace_text_with_regex(&doc.content, &re, replacement);
-                if count > 0 {
-                    // Protect original chapter text before batch replacement; skip duplicate auto snapshot.
-                    let _ = store.maybe_create_snapshot(
+    {
+        let book_lock = store.book_mutex(book_id)?;
+        let book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let book = store.get_book_tree(book_id)?;
+
+        if scope == SearchScope::All || scope == SearchScope::Chapters {
+            for ch in &book.chapters {
+                if !should_process(&ch.id) {
+                    continue;
+                }
+                let mut ch_count = 0usize;
+                let (next_title, ct) = replace_text_with_regex(&ch.title, &re, replacement);
+                if ct > 0 && !next_title.trim().is_empty() {
+                    store.update_chapter_meta_locked(
+                        &book_guard,
                         book_id,
                         &ch.id,
-                        &doc.content,
-                        true,
-                        "before_replace",
-                    );
-                    store.save_chapter_internal(book_id, &ch.id, next, 0, false)?;
-                    ch_count += count;
+                        Some(next_title),
+                        None,
+                    )?;
+                    ch_count += ct;
                 }
-            }
-            if ch_count > 0 {
-                files_updated += 1;
-                total_replacements += ch_count;
-            }
-        }
-    }
-
-    if scope == SearchScope::All || scope == SearchScope::Outlines {
-        for bo in &book.book_outlines {
-            let tid = format!("book:{}", bo.id);
-            if !should_process(&tid) {
-                continue;
-            }
-            let mut bo_count = 0usize;
-            let (next_title, ct) = replace_text_with_regex(&bo.title, &re, replacement);
-            if ct > 0 && !next_title.trim().is_empty() {
-                store.update_book_outline(book_id, &bo.id, next_title)?;
-                bo_count += ct;
-            }
-            let sc = OutlineScope::Book {
-                outline_id: bo.id.clone(),
-            };
-            bo_count += replace_outline_doc(store, book_id, sc, &re, replacement)?;
-            if bo_count > 0 {
-                files_updated += 1;
-                total_replacements += bo_count;
-            }
-        }
-        for vol in &book.volumes {
-            let tid = format!("vol:{}", vol.id);
-            if !should_process(&tid) {
-                continue;
-            }
-            let sc = OutlineScope::Volume {
-                volume_id: vol.id.clone(),
-            };
-            let count = replace_outline_doc(store, book_id, sc, &re, replacement)?;
-            if count > 0 {
-                files_updated += 1;
-                total_replacements += count;
-            }
-        }
-        for ch in &book.chapters {
-            let tid = format!("chap:{}", ch.id);
-            if !should_process(&tid) {
-                continue;
-            }
-            let sc = OutlineScope::Chapter {
-                chapter_id: ch.id.clone(),
-            };
-            let count = replace_outline_doc(store, book_id, sc, &re, replacement)?;
-            if count > 0 {
-                files_updated += 1;
-                total_replacements += count;
-            }
-        }
-    }
-
-    if scope == SearchScope::All || scope == SearchScope::Entities {
-        for mut card in store.list_entities(book_id)? {
-            if !should_process(&card.id) {
-                continue;
-            }
-            let mut count = 0usize;
-            let (next_name, c1) = replace_text_with_regex(&card.name, &re, replacement);
-            count += c1;
-            if !next_name.trim().is_empty() {
-                card.name = next_name;
-            }
-            for alias in &mut card.aliases {
-                let (next_a, ca) = replace_text_with_regex(alias, &re, replacement);
-                count += ca;
-                *alias = next_a;
-            }
-            for field in &mut card.summary_fields {
-                let (next_v, cv) = replace_text_with_regex(&field.value, &re, replacement);
-                count += cv;
-                field.value = next_v;
-            }
-            let (next_detail, cd) =
-                replace_text_with_regex(&card.detail_markdown, &re, replacement);
-            count += cd;
-            card.detail_markdown = next_detail;
-
-            if count > 0 {
-                store.save_entity(
-                    book_id,
-                    crate::storage::entity::SaveEntityInput {
-                        id: Some(card.id),
-                        name: card.name,
-                        icon: card.icon,
-                        aliases: card.aliases,
-                        highlight_enabled: card.highlight_enabled,
-                        color_token: card.color_token,
-                        summary_fields: card.summary_fields,
-                        detail_markdown: card.detail_markdown,
-                        tags: card.tags,
-                        extensions: card.extensions,
-                    },
-                )?;
-                files_updated += 1;
-                total_replacements += count;
-            }
-        }
-    }
-
-    if scope == SearchScope::All || scope == SearchScope::Notes {
-        for note in store.list_notes(NoteScope::Book, Some(book_id))? {
-            if !should_process(&note.id) {
-                continue;
-            }
-            let (next_title, c1) = replace_text_with_regex(&note.title, &re, replacement);
-            let (next_content, c2) = replace_text_with_regex(&note.content, &re, replacement);
-            let count = c1 + c2;
-            if count > 0 {
-                if c2 > 0 {
-                    if let Some(ref bid) = note.book_id {
-                        let _ = store.maybe_create_snapshot_for_target(
-                            bid,
-                            &SnapshotTarget::note(&note.id),
-                            &note.content,
+                if let Ok(doc) = store.read_chapter(book_id, &ch.id) {
+                    let (next, count) = replace_text_with_regex(&doc.content, &re, replacement);
+                    if count > 0 {
+                        // Protect original chapter text before batch replacement; skip duplicate auto snapshot.
+                        let _ = store.maybe_create_snapshot(
+                            book_id,
+                            &ch.id,
+                            &doc.content,
                             true,
                             "before_replace",
                         );
+                        let (_, total_words, _, _) =
+                            store.save_chapter_locked(&book_guard, book_id, &ch.id, next, 0)?;
+                        latest_total_words = Some(total_words);
+                        ch_count += count;
                     }
                 }
-                store.save_note_internal(
-                    crate::storage::note::SaveNoteInput {
-                        id: Some(note.id),
-                        scope: note.scope,
-                        book_id: note.book_id,
-                        title: next_title,
-                        tags: note.tags,
-                        content: next_content,
-                        extensions: note.extensions,
-                    },
-                    false,
-                )?;
-                files_updated += 1;
-                total_replacements += count;
+                if ch_count > 0 {
+                    files_updated += 1;
+                    total_replacements += ch_count;
+                }
             }
         }
+
+        if scope == SearchScope::All || scope == SearchScope::Outlines {
+            for bo in &book.book_outlines {
+                let tid = format!("book:{}", bo.id);
+                if !should_process(&tid) {
+                    continue;
+                }
+                let mut bo_count = 0usize;
+                let (next_title, ct) = replace_text_with_regex(&bo.title, &re, replacement);
+                if ct > 0 && !next_title.trim().is_empty() {
+                    store.update_book_outline_locked(&book_guard, book_id, &bo.id, next_title)?;
+                    bo_count += ct;
+                }
+                let sc = OutlineScope::Book {
+                    outline_id: bo.id.clone(),
+                };
+                bo_count += replace_outline_doc_locked(
+                    store,
+                    &book_guard,
+                    book_id,
+                    sc,
+                    &re,
+                    replacement,
+                )?;
+                if bo_count > 0 {
+                    files_updated += 1;
+                    total_replacements += bo_count;
+                }
+            }
+            for vol in &book.volumes {
+                let tid = format!("vol:{}", vol.id);
+                if !should_process(&tid) {
+                    continue;
+                }
+                let sc = OutlineScope::Volume {
+                    volume_id: vol.id.clone(),
+                };
+                let count = replace_outline_doc_locked(
+                    store,
+                    &book_guard,
+                    book_id,
+                    sc,
+                    &re,
+                    replacement,
+                )?;
+                if count > 0 {
+                    files_updated += 1;
+                    total_replacements += count;
+                }
+            }
+            for ch in &book.chapters {
+                let tid = format!("chap:{}", ch.id);
+                if !should_process(&tid) {
+                    continue;
+                }
+                let sc = OutlineScope::Chapter {
+                    chapter_id: ch.id.clone(),
+                };
+                let count = replace_outline_doc_locked(
+                    store,
+                    &book_guard,
+                    book_id,
+                    sc,
+                    &re,
+                    replacement,
+                )?;
+                if count > 0 {
+                    files_updated += 1;
+                    total_replacements += count;
+                }
+            }
+        }
+
+        if scope == SearchScope::All || scope == SearchScope::Entities {
+            for mut card in store.list_entities(book_id)? {
+                if !should_process(&card.id) {
+                    continue;
+                }
+                let mut count = 0usize;
+                let (next_name, c1) = replace_text_with_regex(&card.name, &re, replacement);
+                count += c1;
+                if !next_name.trim().is_empty() {
+                    card.name = next_name;
+                }
+                for alias in &mut card.aliases {
+                    let (next_a, ca) = replace_text_with_regex(alias, &re, replacement);
+                    count += ca;
+                    *alias = next_a;
+                }
+                for field in &mut card.summary_fields {
+                    let (next_v, cv) = replace_text_with_regex(&field.value, &re, replacement);
+                    count += cv;
+                    field.value = next_v;
+                }
+                let (next_detail, cd) =
+                    replace_text_with_regex(&card.detail_markdown, &re, replacement);
+                count += cd;
+                card.detail_markdown = next_detail;
+
+                if count > 0 {
+                    store.save_entity_locked(
+                        &book_guard,
+                        book_id,
+                        crate::storage::entity::SaveEntityInput {
+                            id: Some(card.id),
+                            name: card.name,
+                            icon: card.icon,
+                            aliases: card.aliases,
+                            highlight_enabled: card.highlight_enabled,
+                            color_token: card.color_token,
+                            summary_fields: card.summary_fields,
+                            detail_markdown: card.detail_markdown,
+                            tags: card.tags,
+                            extensions: card.extensions,
+                        },
+                    )?;
+                    files_updated += 1;
+                    total_replacements += count;
+                }
+            }
+        }
+
+        if scope == SearchScope::All || scope == SearchScope::Notes {
+            for note in store.list_notes(NoteScope::Book, Some(book_id))? {
+                if !should_process(&note.id) {
+                    continue;
+                }
+                let (next_title, c1) = replace_text_with_regex(&note.title, &re, replacement);
+                let (next_content, c2) = replace_text_with_regex(&note.content, &re, replacement);
+                let count = c1 + c2;
+                if count > 0 {
+                    if c2 > 0 {
+                        if let Some(ref bid) = note.book_id {
+                            let _ = store.maybe_create_snapshot_for_target(
+                                bid,
+                                &SnapshotTarget::note(&note.id),
+                                &note.content,
+                                true,
+                                "before_replace",
+                            );
+                        }
+                    }
+                    store.save_note_locked(
+                        &book_guard,
+                        crate::storage::note::SaveNoteInput {
+                            id: Some(note.id),
+                            scope: note.scope,
+                            book_id: note.book_id,
+                            title: next_title,
+                            tags: note.tags,
+                            content: next_content,
+                            extensions: note.extensions,
+                        },
+                    )?;
+                    files_updated += 1;
+                    total_replacements += count;
+                }
+            }
+        }
+    }
+
+    if let Some(total_words) = latest_total_words {
+        let _ = store.sync_book_summary_words(book_id, total_words);
     }
 
     Ok(ReplaceReport {
@@ -544,8 +585,9 @@ pub fn replace_in_book(
     })
 }
 
-fn replace_outline_doc(
+fn replace_outline_doc_locked(
     store: &WorkspaceStore,
+    book_guard: &MutexGuard<'_, ()>,
     book_id: &str,
     scope: OutlineScope,
     re: &regex::Regex,
@@ -561,7 +603,7 @@ fn replace_outline_doc(
                 true,
                 "before_replace",
             );
-            store.save_outline_internal(book_id, scope, next, false)?;
+            store.save_outline_locked(book_guard, book_id, scope, next)?;
             return Ok(count);
         }
     }

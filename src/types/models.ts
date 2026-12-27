@@ -494,3 +494,11 @@ export interface LogInfo {
   maxTotalBytes: number;
   fileCount: number;
 }
+
+export interface StartupStatus {
+  ok: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  canRebuildIndex: boolean;
+  workspacePath: string;
+}

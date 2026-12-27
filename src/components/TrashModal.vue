@@ -15,6 +15,7 @@ const emit = defineEmits<{
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const updatingRetention = ref(false);
+const acting = ref(false);
 
 const RETENTION_OPTIONS: AppSelectOption[] = [
   { value: "7", label: "7 天" },
@@ -75,11 +76,6 @@ async function handleRetentionChange(nextRaw: string) {
     }
   }
 
-  if (!isTauriRuntime()) {
-    await ws.updateTrashConfig(nextDays);
-    return;
-  }
-
   updatingRetention.value = true;
   try {
     await ws.updateTrashConfig(nextDays);
@@ -90,8 +86,20 @@ async function handleRetentionChange(nextRaw: string) {
   }
 }
 
+async function handleRestore(id: string) {
+  if (acting.value) return;
+  acting.value = true;
+  try {
+    await ws.restoreTrashItem(id);
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    acting.value = false;
+  }
+}
+
 async function handleEmpty() {
-  if (ws.trashItems.length === 0) return;
+  if (ws.trashItems.length === 0 || acting.value) return;
   const ok = await dialog.confirm({
     title: "清空回收站",
     message: "确定彻底清空回收站吗？此操作无法撤销。",
@@ -99,10 +107,18 @@ async function handleEmpty() {
     danger: true,
   });
   if (!ok) return;
-  await ws.emptyTrash();
+  acting.value = true;
+  try {
+    await ws.emptyTrash();
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    acting.value = false;
+  }
 }
 
 async function handlePurge(id: string, title: string) {
+  if (acting.value) return;
   const ok = await dialog.confirm({
     title: "彻底删除",
     message: `确定彻底删除「${title}」吗？此操作无法撤销。`,
@@ -110,12 +126,19 @@ async function handlePurge(id: string, title: string) {
     danger: true,
   });
   if (!ok) return;
-  await ws.purgeTrashItem(id);
+  acting.value = true;
+  try {
+    await ws.purgeTrashItem(id);
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    acting.value = false;
+  }
 }
 
 onMounted(() => {
   if (isTauriRuntime()) {
-    void ws.refreshTrash();
+    void ws.refreshTrash().catch((err) => ws.setError(err));
   }
 });
 </script>
@@ -132,6 +155,7 @@ onMounted(() => {
           <button
             v-if="ws.trashItems.length > 0"
             class="danger-btn"
+            :disabled="acting"
             @click="handleEmpty"
           >
             清空回收站
@@ -185,11 +209,11 @@ onMounted(() => {
           </div>
 
           <div class="trash-actions">
-            <button class="restore-btn" @click="ws.restoreTrashItem(item.id)">
+            <button class="restore-btn" :disabled="acting" @click="handleRestore(item.id)">
               <RotateCcw :size="13" />
               <span>还原</span>
             </button>
-            <button class="purge-btn" @click="handlePurge(item.id, item.title)">
+            <button class="purge-btn" :disabled="acting" @click="handlePurge(item.id, item.title)">
               彻底删除
             </button>
           </div>

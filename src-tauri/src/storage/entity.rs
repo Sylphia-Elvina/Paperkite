@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::MutexGuard;
 use aho_corasick::{AhoCorasickBuilder, MatchKind};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -66,8 +67,9 @@ impl WorkspaceStore {
         Ok(cards)
     }
 
-    pub fn save_entity(
+    pub(crate) fn save_entity_locked(
         &self,
+        _book_guard: &MutexGuard<'_, ()>,
         book_id: &str,
         input: SaveEntityInput,
     ) -> PaperkiteResult<EntityCard> {
@@ -156,11 +158,23 @@ impl WorkspaceStore {
         Ok(card)
     }
 
+    pub fn save_entity(
+        &self,
+        book_id: &str,
+        input: SaveEntityInput,
+    ) -> PaperkiteResult<EntityCard> {
+        let book_lock = self.book_mutex(book_id)?;
+        let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_entity_locked(&guard, book_id, input)
+    }
+
     pub fn reorder_entities(
         &self,
         book_id: &str,
         ordered_ids: &[String],
     ) -> PaperkiteResult<Vec<EntityCard>> {
+        let book_lock = self.book_mutex(book_id)?;
+        let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let current = self.list_entities(book_id)?;
         if current.is_empty() {
             return Ok(current);

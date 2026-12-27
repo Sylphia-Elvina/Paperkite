@@ -149,7 +149,10 @@ async function handleWindowsAutoUpdate() {
       },
     );
 
-    await ws.flushPendingSaves();
+    const savedOk = await ws.flushPendingSaves();
+    if (!savedOk) {
+      throw new Error("存在未保存成功的内容，已中止更新以防丢稿，请先检查并保存后再试。");
+    }
     if (sync.isConfigured) {
       await sync.syncBeforeLeave().catch(() => {});
     }

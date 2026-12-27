@@ -52,29 +52,52 @@ export function useBatchFormatting() {
     if (!ok) return;
 
     formatting.value = true;
+    const bookId = book.id;
     try {
-      await ws.flushPendingSaves();
+      const flushed = await ws.flushPendingSaves();
+      if (!flushed) {
+        throw new Error("当前文档保存失败，已中止批量排版以防覆盖最新修改");
+      }
       const rule = ui.typography.docFormatting.chapter;
       let changedCount = 0;
-      let currentChapterNext: string | null = null;
+      let currentChapterNext: { chapterId: string; content: string } | null = null;
 
       for (const ch of chapters) {
-        const doc = await api.readChapter(book.id, ch.id);
+        if (ws.currentBook?.id !== bookId) break;
+        if (ws.currentChapterId === ch.id && ws.saveState !== "saved") {
+          continue;
+        }
+        const doc = await api.readChapter(bookId, ch.id);
+        if (ws.currentBook?.id !== bookId) break;
+        if (ws.currentChapterId === ch.id && ws.saveState !== "saved") {
+          continue;
+        }
         const next = formatDocumentContent(doc.content, rule);
         if (next === doc.content) continue;
-        await api.createSystemSnapshot(book.id, ch.id, SYSTEM_SNAPSHOT_REASON, "chapter");
-        await api.saveChapter(book.id, ch.id, next, 0);
+        await api.createSystemSnapshot(bookId, ch.id, SYSTEM_SNAPSHOT_REASON, "chapter");
+        if (ws.currentBook?.id !== bookId) break;
+        if (ws.currentChapterId === ch.id && ws.saveState !== "saved") {
+          continue;
+        }
+        await api.saveChapter(bookId, ch.id, next, 0);
         changedCount += 1;
         if (ws.currentChapterId === ch.id) {
-          currentChapterNext = next;
+          currentChapterNext = { chapterId: ch.id, content: next };
         }
       }
 
-      if (currentChapterNext !== null) {
-        ws.applyRestoredChapterContent(currentChapterNext);
+      if (
+        currentChapterNext !== null &&
+        ws.currentBook?.id === bookId &&
+        ws.currentChapterId === currentChapterNext.chapterId &&
+        ws.saveState === "saved"
+      ) {
+        ws.applyRestoredChapterContent(currentChapterNext.content);
       }
       if (changedCount > 0) {
-        await ws.refreshCurrentBookTree();
+        if (ws.currentBook?.id === bookId) {
+          await ws.refreshCurrentBookTree();
+        }
         ws.notifyMutation();
         ws.showToast(`已完成排版，共整理 ${changedCount} 个章节`);
       } else {
@@ -109,28 +132,67 @@ export function useBatchFormatting() {
     if (!ok) return;
 
     formatting.value = true;
+    const bookId = book.id;
     try {
-      await ws.flushPendingSaves();
+      const flushed = await ws.flushPendingSaves();
+      if (!flushed) {
+        throw new Error("当前文档保存失败，已中止批量排版以防覆盖最新修改");
+      }
       const rule = ui.typography.docFormatting.outline;
       let changedCount = 0;
-      let currentChapterOutlineNext: string | null = null;
+      let currentChapterOutlineNext: { chapterId: string; content: string } | null = null;
 
       for (const scope of scopes) {
-        const doc = await api.readOutline(book.id, scope);
+        if (ws.currentBook?.id !== bookId) break;
+        if (
+          "chapter" in scope &&
+          ws.currentChapterId === scope.chapter.chapterId &&
+          ws.outlineSaveState !== "saved"
+        ) {
+          continue;
+        }
+        const doc = await api.readOutline(bookId, scope);
+        if (ws.currentBook?.id !== bookId) break;
+        if (
+          "chapter" in scope &&
+          ws.currentChapterId === scope.chapter.chapterId &&
+          ws.outlineSaveState !== "saved"
+        ) {
+          continue;
+        }
         if (!doc.content) continue;
         const next = formatDocumentContent(doc.content, rule);
         if (next === doc.content) continue;
         const targetId = outlineScopeToSnapshotTargetId(scope);
-        await api.createSystemSnapshot(book.id, targetId, SYSTEM_SNAPSHOT_REASON, "outline");
-        await api.saveOutline(book.id, scope, next);
+        await api.createSystemSnapshot(bookId, targetId, SYSTEM_SNAPSHOT_REASON, "outline");
+        if (ws.currentBook?.id !== bookId) break;
+        if (
+          "chapter" in scope &&
+          ws.currentChapterId === scope.chapter.chapterId &&
+          ws.outlineSaveState !== "saved"
+        ) {
+          continue;
+        }
+        await api.saveOutline(bookId, scope, next);
         changedCount += 1;
         if ("chapter" in scope && ws.currentChapterId === scope.chapter.chapterId) {
-          currentChapterOutlineNext = next;
+          currentChapterOutlineNext = {
+            chapterId: scope.chapter.chapterId,
+            content: next,
+          };
         }
       }
 
-      if (currentChapterOutlineNext !== null) {
-        ws.chapterOutline = currentChapterOutlineNext;
+      if (
+        currentChapterOutlineNext !== null &&
+        ws.currentBook?.id === bookId &&
+        ws.currentChapterId === currentChapterOutlineNext.chapterId &&
+        ws.outlineSaveState === "saved"
+      ) {
+        ws.syncChapterOutlineFromTab(
+          currentChapterOutlineNext.chapterId,
+          currentChapterOutlineNext.content,
+        );
       }
       if (changedCount > 0) {
         launcher.notifyAllOutlinesUpdated();
@@ -149,34 +211,39 @@ export function useBatchFormatting() {
   async function formatBookNotes() {
     const book = ws.currentBook;
     if (!book || formatting.value) return;
-    const notes = [...ws.bookNotes];
-    if (notes.length === 0) {
+    if (ws.bookNotes.length === 0) {
       ws.showToast("当前作品暂无笔记可排版");
       return;
     }
 
     const ok = await dialog.confirm({
       title: "一键排版全部笔记",
-      message: `将按当前「笔记」排版设置（${describeRule("note")}）整理当前作品共 ${notes.length} 条笔记。仅改写有变化的笔记，改写前会自动生成系统快照以便随时恢复。`,
+      message: `将按当前「笔记」排版设置（${describeRule("note")}）整理当前作品共 ${ws.bookNotes.length} 条笔记。仅改写有变化的笔记，改写前会自动生成系统快照以便随时恢复。`,
       confirmText: "开始排版",
     });
     if (!ok) return;
 
     formatting.value = true;
+    const bookId = book.id;
     try {
-      await ws.flushPendingSaves();
+      const flushed = await ws.flushPendingSaves();
+      if (!flushed) {
+        throw new Error("当前文档保存失败，已中止批量排版以防覆盖最新修改");
+      }
+      const freshNotes = await api.listNotes("book", bookId);
       const rule = ui.typography.docFormatting.note;
       let changedCount = 0;
 
-      for (const note of notes) {
+      for (const note of freshNotes) {
+        if (ws.currentBook?.id !== bookId) break;
         if (!note.content) continue;
         const next = formatDocumentContent(note.content, rule);
         if (next === note.content) continue;
-        await api.createSystemSnapshot(book.id, note.id, SYSTEM_SNAPSHOT_REASON, "note");
+        await api.createSystemSnapshot(bookId, note.id, SYSTEM_SNAPSHOT_REASON, "note");
         await api.saveNote({
           id: note.id,
           scope: "book",
-          bookId: book.id,
+          bookId,
           title: note.title,
           tags: note.tags,
           content: next,
@@ -186,7 +253,9 @@ export function useBatchFormatting() {
       }
 
       if (changedCount > 0) {
-        await ws.refreshBookNotes();
+        if (ws.currentBook?.id === bookId) {
+          await ws.refreshBookNotes();
+        }
         launcher.notifyAllNotesUpdated();
         ws.notifyMutation();
         ws.showToast(`已完成排版，共整理 ${changedCount} 条笔记`);

@@ -412,6 +412,8 @@ export function createPrivacyModeExtension(
     class {
       decorations: DecorationSet;
       private isComposing = false;
+      private destroyed = false;
+      private compEndRafId: number | null = null;
       private readonly dom: HTMLElement;
 
       constructor(private readonly view: EditorView) {
@@ -440,7 +442,7 @@ export function createPrivacyModeExtension(
           update.focusChanged ||
           update.docChanged
         ) {
-          if ((this.isComposing || update.view.composing) && update.docChanged && !cfgChanged) {
+          if ((this.isComposing || update.view.composing) && !cfgChanged) {
             this.decorations = this.decorations.map(update.changes);
           } else {
             this.decorations = buildPrivacyDecorations(update.view, cfg);
@@ -449,17 +451,31 @@ export function createPrivacyModeExtension(
       }
 
       destroy() {
+        this.destroyed = true;
+        if (this.compEndRafId !== null) {
+          window.cancelAnimationFrame(this.compEndRafId);
+          this.compEndRafId = null;
+        }
         this.dom.removeEventListener("compositionstart", this.handleCompStart);
         this.dom.removeEventListener("compositionend", this.handleCompEnd);
       }
 
       private handleCompStart = () => {
         this.isComposing = true;
+        if (this.compEndRafId !== null) {
+          window.cancelAnimationFrame(this.compEndRafId);
+          this.compEndRafId = null;
+        }
       };
 
       private handleCompEnd = () => {
         this.isComposing = false;
-        window.requestAnimationFrame(() => {
+        if (this.compEndRafId !== null) {
+          window.cancelAnimationFrame(this.compEndRafId);
+        }
+        this.compEndRafId = window.requestAnimationFrame(() => {
+          this.compEndRafId = null;
+          if (this.destroyed || this.isComposing || this.view.composing) return;
           this.decorations = buildPrivacyDecorations(
             this.view,
             this.view.state.field(configField),

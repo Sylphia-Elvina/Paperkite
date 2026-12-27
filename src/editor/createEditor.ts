@@ -7,7 +7,7 @@ import {
   undo,
   undoDepth,
 } from "@codemirror/commands";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, keymap } from "@codemirror/view";
 import {
   createCleanPlaceholderExtension,
@@ -63,7 +63,8 @@ export interface CreateNovelEditorOptions {
 export interface NovelEditorHandle {
   view: EditorView;
   getContent: () => string;
-  setContent: (next: string) => void;
+  setContent: (next: string, opts?: { addToHistory?: boolean }) => void;
+  resetDocument: (next: string) => void;
   setPlaceholderText: (text: string) => void;
   setPureMode: (pure: boolean) => void;
   setPrivacyConfig: (config: PrivacyEditorConfig) => void;
@@ -89,12 +90,16 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
   const registry = options.registry ?? defaultEditorExtensions;
   const pluginCompartment = new Compartment();
   const visualIndentCompartment = new Compartment();
+  let currentPlaceholder = options.placeholderText ?? "在这里开始书写你的故事……";
   let currentPureMode = options.pureMode ?? false;
+  let currentPrivacyConfig: PrivacyEditorConfig = {
+    ...(options.privacyConfig ?? DEFAULT_PRIVACY_EDITOR_CONFIG),
+  };
   let currentRule: DocumentFormatRule = {
     firstLineIndent: Boolean(options.firstLineIndent),
     paragraphBlankLine: normalizeBlankLineMode(options.paragraphBlankLine ?? "none"),
   };
-  const initialMatcher = options.entityMatcher ?? new EntityMatcher([]);
+  let currentMatcher = options.entityMatcher ?? new EntityMatcher([]);
   let isExternalUpdate = false;
 
   let lastCanUndo = false;
@@ -123,35 +128,37 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
         : novelLayoutTheme;
   const disableEntityHighlight = options.variant === "note";
 
-  const extensions: Extension[] = [
-    history(),
-    drawSelection(),
-    EditorView.lineWrapping,
-    keymap.of([...defaultKeymap, ...historyKeymap]),
-    createParagraphFormattingExtension(() => currentRule),
-    visualIndentCompartment.of(buildVisualIndentExtension(currentRule.firstLineIndent)),
-    layoutTheme,
-    createCleanPlaceholderExtension(options.placeholderText ?? "在这里开始书写你的故事……"),
-    createEntityHighlightExtension(
-      initialMatcher,
-      disableEntityHighlight ? true : currentPureMode,
-      disableEntityHighlight
-        ? {}
-        : {
-            onHover: options.onEntityHover,
-            onCursorHit: options.onEntityCursorHit,
-          },
-    ),
-    createPrivacyModeExtension(options.privacyConfig ?? DEFAULT_PRIVACY_EDITOR_CONFIG),
-    updateListener,
-    pluginCompartment.of(
-      registry.resolve({ pureMode: disableEntityHighlight ? true : currentPureMode }),
-    ),
-  ];
+  function buildExtensions(): Extension[] {
+    return [
+      history(),
+      drawSelection(),
+      EditorView.lineWrapping,
+      keymap.of([...defaultKeymap, ...historyKeymap]),
+      createParagraphFormattingExtension(() => currentRule),
+      visualIndentCompartment.of(buildVisualIndentExtension(currentRule.firstLineIndent)),
+      layoutTheme,
+      createCleanPlaceholderExtension(currentPlaceholder),
+      createEntityHighlightExtension(
+        currentMatcher,
+        disableEntityHighlight ? true : currentPureMode,
+        disableEntityHighlight
+          ? {}
+          : {
+              onHover: options.onEntityHover,
+              onCursorHit: options.onEntityCursorHit,
+            },
+      ),
+      createPrivacyModeExtension(currentPrivacyConfig),
+      updateListener,
+      pluginCompartment.of(
+        registry.resolve({ pureMode: disableEntityHighlight ? true : currentPureMode }),
+      ),
+    ];
+  }
 
   const state = EditorState.create({
     doc: options.initialDoc,
-    extensions,
+    extensions: buildExtensions(),
   });
 
   const view = new EditorView({
@@ -168,16 +175,36 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
   return {
     view,
     getContent: () => view.state.doc.toString(),
-    setContent: (next: string) => {
+    setContent: (next: string, setOpts?: { addToHistory?: boolean }) => {
       const current = view.state.doc.toString();
       if (current === next) return;
       isExternalUpdate = true;
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: next },
-      });
-      isExternalUpdate = false;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: current.length, insert: next },
+          annotations: setOpts?.addToHistory ? [] : [Transaction.addToHistory.of(false)],
+        });
+      } finally {
+        isExternalUpdate = false;
+      }
+    },
+    resetDocument: (next: string) => {
+      isExternalUpdate = true;
+      try {
+        const nextState = EditorState.create({
+          doc: next,
+          extensions: buildExtensions(),
+        });
+        view.setState(nextState);
+      } finally {
+        isExternalUpdate = false;
+      }
+      lastCanUndo = false;
+      lastCanRedo = false;
+      options.onHistoryChange?.({ canUndo: false, canRedo: false });
     },
     setPlaceholderText: (text: string) => {
+      currentPlaceholder = text;
       view.dispatch({
         effects: setPlaceholderTextEffect.of(text),
       });
@@ -193,6 +220,7 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       });
     },
     setPrivacyConfig: (config: PrivacyEditorConfig) => {
+      currentPrivacyConfig = { ...config };
       view.dispatch({
         effects: setPrivacyConfigEffect.of(config),
       });
@@ -228,6 +256,7 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       return true;
     },
     setEntityMatcher: (matcher: EntityMatcher) => {
+      currentMatcher = matcher;
       view.dispatch({
         effects: setEntityMatcherEffect.of(matcher),
       });

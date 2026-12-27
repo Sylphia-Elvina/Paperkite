@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::MutexGuard;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +45,57 @@ impl WorkspaceStore {
         self.save_outline_internal(book_id, scope, content, true)
     }
 
+    pub(crate) fn verify_outline_target_exists(
+        book: &BookMeta,
+        scope: &OutlineScope,
+    ) -> PaperkiteResult<()> {
+        match scope {
+            OutlineScope::Book { outline_id } => {
+                if !book.book_outlines.iter().any(|o| &o.id == outline_id) {
+                    return Err(PaperkiteError::NotFound(format!("book outline {outline_id}")));
+                }
+            }
+            OutlineScope::Volume { volume_id } => {
+                if !book.volumes.iter().any(|v| &v.id == volume_id) {
+                    return Err(PaperkiteError::NotFound(format!("volume {volume_id}")));
+                }
+            }
+            OutlineScope::Chapter { chapter_id } => {
+                if !book.chapters.iter().any(|c| &c.id == chapter_id) {
+                    return Err(PaperkiteError::NotFound(format!("chapter {chapter_id}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save_outline_locked(
+        &self,
+        _book_guard: &MutexGuard<'_, ()>,
+        book_id: &str,
+        scope: OutlineScope,
+        content: String,
+    ) -> PaperkiteResult<OutlineDocument> {
+        let mut book = self.get_book_tree(book_id)?;
+        Self::verify_outline_target_exists(&book, &scope)?;
+
+        let normalized = normalize_line_endings(&content);
+        let path = self.outline_path(book_id, &scope)?;
+        atomic_write_bytes(&path, normalized.as_bytes())?;
+        if let OutlineScope::Book { ref outline_id } = scope {
+            if let Some(meta) = book.book_outlines.iter_mut().find(|o| &o.id == outline_id) {
+                meta.updated_at = Utc::now();
+                book.updated_at = meta.updated_at;
+                self.save_book_tree_unlocked(&book)?;
+            }
+        }
+        Ok(OutlineDocument {
+            book_id: book_id.to_string(),
+            scope,
+            content: normalized,
+        })
+    }
+
     pub(crate) fn save_outline_internal(
         &self,
         book_id: &str,
@@ -51,34 +103,21 @@ impl WorkspaceStore {
         content: String,
         create_snapshot: bool,
     ) -> PaperkiteResult<OutlineDocument> {
-        let normalized = normalize_line_endings(&content);
-        let path = self.outline_path(book_id, &scope)?;
-        atomic_write_bytes(&path, normalized.as_bytes())?;
-        if let OutlineScope::Book { ref outline_id } = scope {
-            let book_lock = self.book_mutex(book_id);
-            let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(mut book) = self.get_book_tree(book_id) {
-                if let Some(meta) = book.book_outlines.iter_mut().find(|o| &o.id == outline_id) {
-                    meta.updated_at = Utc::now();
-                    book.updated_at = meta.updated_at;
-                    let _ = self.save_book_tree_unlocked(&book);
-                }
-            }
-        }
+        let doc = {
+            let book_lock = self.book_mutex(book_id)?;
+            let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.save_outline_locked(&guard, book_id, scope.clone(), content)?
+        };
         if create_snapshot {
             let _ = self.maybe_create_snapshot_for_target(
                 book_id,
                 &SnapshotTarget::outline_from_scope(&scope),
-                &normalized,
+                &doc.content,
                 false,
                 "auto",
             );
         }
-        Ok(OutlineDocument {
-            book_id: book_id.to_string(),
-            scope,
-            content: normalized,
-        })
+        Ok(doc)
     }
 
     pub fn create_book_outline(
@@ -90,7 +129,7 @@ impl WorkspaceStore {
         if trimmed.is_empty() {
             return Err(PaperkiteError::InvalidInput("总纲名称不能为空".into()));
         }
-        let book_lock = self.book_mutex(book_id);
+        let book_lock = self.book_mutex(book_id)?;
         let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut book = self.get_book_tree(book_id)?;
         let now = Utc::now();
@@ -114,8 +153,9 @@ impl WorkspaceStore {
         Ok(meta)
     }
 
-    pub fn update_book_outline(
+    pub(crate) fn update_book_outline_locked(
         &self,
+        _book_guard: &MutexGuard<'_, ()>,
         book_id: &str,
         outline_id: &str,
         title: String,
@@ -124,8 +164,6 @@ impl WorkspaceStore {
         if trimmed.is_empty() {
             return Err(PaperkiteError::InvalidInput("总纲名称不能为空".into()));
         }
-        let book_lock = self.book_mutex(book_id);
-        let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut book = self.get_book_tree(book_id)?;
         let now = Utc::now();
         let updated = {
@@ -143,6 +181,17 @@ impl WorkspaceStore {
         Ok(updated)
     }
 
+    pub fn update_book_outline(
+        &self,
+        book_id: &str,
+        outline_id: &str,
+        title: String,
+    ) -> PaperkiteResult<BookOutlineMeta> {
+        let book_lock = self.book_mutex(book_id)?;
+        let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.update_book_outline_locked(&guard, book_id, outline_id, title)
+    }
+
     pub fn delete_book_outline(
         &self,
         book_id: &str,
@@ -152,7 +201,7 @@ impl WorkspaceStore {
             outline_id: outline_id.to_string(),
         };
         let book = {
-            let book_lock = self.book_mutex(book_id);
+            let book_lock = self.book_mutex(book_id)?;
             let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut book = self.get_book_tree(book_id)?;
             let orig_len = book.book_outlines.len();
@@ -177,7 +226,7 @@ impl WorkspaceStore {
         book_id: &str,
         outline_ids: &[String],
     ) -> PaperkiteResult<Vec<BookOutlineMeta>> {
-        let book_lock = self.book_mutex(book_id);
+        let book_lock = self.book_mutex(book_id)?;
         let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut book = self.get_book_tree(book_id)?;
         if book.book_outlines.is_empty() {

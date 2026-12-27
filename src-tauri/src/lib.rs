@@ -10,6 +10,8 @@ pub mod update;
 pub mod util;
 
 use tauri::Manager;
+use commands::system::{StartupHealth, StartupStatus};
+use error::PaperkiteError;
 use storage::WorkspaceStore;
 use sync::SyncManager;
 
@@ -33,10 +35,30 @@ pub fn run() {
                 .expect("failed to resolve Paperkite app data directory");
             let logger = logging::init_global_logger(data_dir.join("logs"));
             let store = WorkspaceStore::new(data_dir.join("workspace"));
-            store
-                .ensure_initialized()
-                .expect("failed to initialize Paperkite workspace");
-            let _ = store.purge_expired_trash();
+            let workspace_path = store.root().display().to_string();
+            let startup_status = match store.ensure_initialized() {
+                Ok(_) => {
+                    let _ = store.purge_expired_trash();
+                    StartupStatus::healthy(workspace_path)
+                }
+                Err(err) => {
+                    logger.log_entry(
+                        "error",
+                        "startup",
+                        &format!("工作区初始化失败 [{}]: {}", err.code(), err),
+                        None,
+                    );
+                    let can_rebuild_index =
+                        !matches!(err, PaperkiteError::UnsupportedSchemaVersion { .. });
+                    StartupStatus::degraded(
+                        err.code().to_string(),
+                        err.to_string(),
+                        can_rebuild_index,
+                        workspace_path,
+                    )
+                }
+            };
+            app.manage(StartupHealth::new(startup_status));
             app.manage(logger);
             app.manage(store);
             app.manage(SyncManager::new());
@@ -44,6 +66,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
+            commands::get_startup_status,
+            commands::rebuild_workspace_index,
             commands::get_workspace,
             commands::create_book,
             commands::update_book,

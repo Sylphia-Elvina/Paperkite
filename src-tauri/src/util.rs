@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -15,17 +15,29 @@ pub fn normalize_line_endings(input: &str) -> String {
 }
 
 pub fn safe_resolve_rel_path(root: &Path, rel_posix: &str) -> PaperkiteResult<PathBuf> {
-    if rel_posix.is_empty() || rel_posix.starts_with('/') || rel_posix.contains('\\') {
+    if rel_posix.is_empty()
+        || rel_posix.starts_with('/')
+        || rel_posix.contains('\\')
+        || rel_posix.contains('\0')
+        || rel_posix.contains(':')
+    {
         return Err(PaperkiteError::InvalidInput(format!("非法相对路径: {rel_posix}")));
     }
-    let mut path = root.to_path_buf();
+    let mut rel_path = PathBuf::new();
     for seg in rel_posix.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." {
             return Err(PaperkiteError::InvalidInput(format!("非法路径片段: {rel_posix}")));
         }
-        path.push(seg);
+        rel_path.push(seg);
     }
-    Ok(path)
+    if rel_path.as_os_str().is_empty()
+        || !rel_path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(PaperkiteError::InvalidInput(format!("非法相对路径组件: {rel_posix}")));
+    }
+    Ok(root.join(rel_path))
 }
 
 pub fn extract_split_excerpt(
@@ -83,4 +95,24 @@ pub fn extract_excerpt(
     let after: String = suffix.chars().take(radius_chars).collect();
 
     format!("{before}{matched}{after}").replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_resolve_rel_path_blocks_drive_prefix_ads_and_traversal() {
+        let root = Path::new("workspace_root");
+        assert!(safe_resolve_rel_path(root, "books/bk_1/chapters/ch_1.txt").is_ok());
+        assert!(safe_resolve_rel_path(root, "").is_err());
+        assert!(safe_resolve_rel_path(root, "/etc/passwd").is_err());
+        assert!(safe_resolve_rel_path(root, "../escape.txt").is_err());
+        assert!(safe_resolve_rel_path(root, "books/../escape.txt").is_err());
+        assert!(safe_resolve_rel_path(root, "books\\bk_1\\book.json").is_err());
+        assert!(safe_resolve_rel_path(root, "books/C:/chapters/evil.txt").is_err());
+        assert!(safe_resolve_rel_path(root, "books/D:foo/book.json").is_err());
+        assert!(safe_resolve_rel_path(root, "books/bk_1/chapters/ch_1.txt:ads").is_err());
+        assert!(safe_resolve_rel_path(root, "books/bk_1/chapters/ch_1\0.txt").is_err());
+    }
 }

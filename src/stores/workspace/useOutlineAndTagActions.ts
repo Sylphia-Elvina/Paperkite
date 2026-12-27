@@ -7,7 +7,9 @@ export interface UseOutlineAndTagActionsDeps {
   entities: Ref<EntityCard[]>;
   bookNotes: Ref<NoteItem[]>;
   currentChapterId: Ref<string | null>;
-  setChapterOutlineContent: (chapterId: string, content: string) => void;
+  flushPendingSaves?: () => Promise<boolean>;
+  syncChapterOutlineFromTab: (chapterId: string, content: string) => void;
+  onOutlinesCleared?: () => void;
   refreshCurrentBookTree: () => Promise<void>;
   updateTabTitle: (tabKey: string, title: string) => void;
   closeTab: (tabKey: string) => Promise<void>;
@@ -43,8 +45,17 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
     return updated;
   }
 
+  async function ensureFlushed() {
+    if (!deps.flushPendingSaves) return;
+    const flushed = await deps.flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再执行操作");
+    }
+  }
+
   async function deleteBookOutline(outlineId: string) {
     if (!deps.currentBook.value) return;
+    await ensureFlushed();
     deps.currentBook.value = await api.deleteBookOutline(deps.currentBook.value.id, outlineId);
     await deps.closeTab(`outline:book:${outlineId}`);
     deps.showToast("已删除总纲");
@@ -53,6 +64,7 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
 
   async function batchDeleteBookOutlines(outlineIds: string[]) {
     if (!deps.currentBook.value || outlineIds.length === 0) return;
+    await ensureFlushed();
     const bookId = deps.currentBook.value.id;
     let deletedCount = 0;
     let firstError: unknown = null;
@@ -77,6 +89,7 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
 
   async function batchClearOutlines(scopes: OutlineScope[]) {
     if (!deps.currentBook.value || scopes.length === 0) return;
+    await ensureFlushed();
     const bookId = deps.currentBook.value.id;
     let clearedCount = 0;
     let firstError: unknown = null;
@@ -84,7 +97,7 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
       try {
         await api.saveOutline(bookId, scope, "");
         if ("chapter" in scope && deps.currentChapterId.value === scope.chapter.chapterId) {
-          deps.setChapterOutlineContent(scope.chapter.chapterId, "");
+          deps.syncChapterOutlineFromTab(scope.chapter.chapterId, "");
         }
         clearedCount += 1;
       } catch (err) {
@@ -92,6 +105,7 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
       }
     }
     if (clearedCount > 0) {
+      deps.onOutlinesCleared?.();
       deps.showToast(`已清空 ${clearedCount} 篇大纲内容`);
       deps.notifyMutation();
     }
@@ -141,6 +155,7 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
 
   async function deleteTagAcrossItems(kind: "entity" | "note", tag: string) {
     if (!deps.currentBook.value) return;
+    await ensureFlushed();
     const bid = deps.currentBook.value.id;
     let firstError: unknown = null;
     if (kind === "entity") {

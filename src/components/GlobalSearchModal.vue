@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { BookOpen, Search, X } from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import { useWorkspaceStore } from "@/stores/workspace";
 import type { SearchScope, WorkspaceSearchMatch } from "@/types/models";
 
 const emit = defineEmits<{
@@ -9,6 +10,7 @@ const emit = defineEmits<{
   (e: "navigate", match: WorkspaceSearchMatch): void;
 }>();
 
+const ws = useWorkspaceStore();
 const inputRef = ref<HTMLInputElement | null>(null);
 const query = ref("");
 const scope = ref<SearchScope>("all");
@@ -16,6 +18,7 @@ const caseSensitive = ref(false);
 const searching = ref(false);
 const searched = ref(false);
 const matches = ref<WorkspaceSearchMatch[]>([]);
+let searchSeq = 0;
 
 const SCOPE_LABELS: Record<SearchScope, string> = {
   all: "全部",
@@ -44,20 +47,32 @@ const groupedMatches = computed(() => {
 async function runSearch() {
   const q = query.value.trim();
   if (!q || !isTauriRuntime()) {
+    searchSeq += 1;
     matches.value = [];
     searched.value = false;
     return;
   }
+  const seq = ++searchSeq;
   searching.value = true;
   try {
-    matches.value = await api.searchWorkspace({
+    await ws.flushPendingSaves();
+    if (seq !== searchSeq) return;
+    const res = await api.searchWorkspace({
       query: q,
       scope: scope.value,
       caseSensitive: caseSensitive.value,
     });
+    if (seq !== searchSeq) return;
+    matches.value = res;
     searched.value = true;
+  } catch (err) {
+    if (seq === searchSeq) {
+      ws.setError(err);
+    }
   } finally {
-    searching.value = false;
+    if (seq === searchSeq) {
+      searching.value = false;
+    }
   }
 }
 

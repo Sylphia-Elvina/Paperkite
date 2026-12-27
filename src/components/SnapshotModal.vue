@@ -198,8 +198,10 @@ async function handleManualSnapshot() {
   if (acting.value) return;
   acting.value = true;
   try {
-    if (props.request.targetKind === "chapter") {
-      await ws.flushPendingSaves();
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      ws.setError("当前修改尚未保存成功，已中止创建快照以防漏存最新内容");
+      return;
     }
     await api.createManualSnapshot(
       props.request.bookId,
@@ -274,8 +276,10 @@ async function handleRestore() {
 
   acting.value = true;
   try {
-    if (props.request.targetKind === "chapter") {
-      await ws.flushPendingSaves();
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      ws.setError("当前修改尚未保存成功，已中止恢复快照以防覆盖未落盘内容");
+      return;
     }
     const restored = await api.restoreSnapshot(
       props.request.bookId,

@@ -4,25 +4,149 @@ use chrono::Utc;
 use crate::models::book::{BookMeta, BookOutlineMeta, ChapterMeta, VolumeMeta};
 use crate::models::stats::{DailyStatsEntry, DailyStatsLog};
 use crate::models::workspace::{BookSummary, WorkspaceIndex};
-use crate::models::SCHEMA_VERSION;
+use crate::models::{Extensions, SCHEMA_VERSION};
 
-/// Three-way structural merge for `books/<bookId>/book.json`.
-/// Preserves newly added volumes/chapters from both devices and avoids silent catalog loss.
+fn merge_field<T: PartialEq + Clone>(
+    local: &T,
+    base: Option<&T>,
+    remote: &T,
+    remote_newer: bool,
+) -> T {
+    match base {
+        Some(b) => {
+            let local_changed = local != b;
+            let remote_changed = remote != b;
+            match (local_changed, remote_changed) {
+                (true, false) => local.clone(),
+                (false, true) => remote.clone(),
+                _ => {
+                    if remote_newer {
+                        remote.clone()
+                    } else {
+                        local.clone()
+                    }
+                }
+            }
+        }
+        None => {
+            if remote_newer {
+                remote.clone()
+            } else {
+                local.clone()
+            }
+        }
+    }
+}
+
+fn merge_extensions(
+    local: &Extensions,
+    base: Option<&Extensions>,
+    remote: &Extensions,
+    remote_newer: bool,
+) -> Extensions {
+    let mut keys: BTreeSet<&String> = BTreeSet::new();
+    keys.extend(local.keys());
+    keys.extend(remote.keys());
+    let mut out = Extensions::new();
+    for key in keys {
+        let l = local.get(key);
+        let r = remote.get(key);
+        let b = base.and_then(|m| m.get(key));
+        let picked = match (l, r, b) {
+            (Some(lv), Some(rv), Some(bv)) => {
+                if lv == bv && rv != bv {
+                    Some(rv.clone())
+                } else if rv == bv && lv != bv {
+                    Some(lv.clone())
+                } else if remote_newer {
+                    Some(rv.clone())
+                } else {
+                    Some(lv.clone())
+                }
+            }
+            (Some(lv), Some(rv), None) => Some(if remote_newer { rv.clone() } else { lv.clone() }),
+            (Some(lv), None, Some(bv)) => {
+                if lv != bv {
+                    Some(lv.clone())
+                } else {
+                    None
+                }
+            }
+            (None, Some(rv), Some(bv)) => {
+                if rv != bv {
+                    Some(rv.clone())
+                } else {
+                    None
+                }
+            }
+            (Some(lv), None, None) => Some(lv.clone()),
+            (None, Some(rv), None) => Some(rv.clone()),
+            (None, None, _) => None,
+        };
+        if let Some(val) = picked {
+            out.insert(key.clone(), val);
+        }
+    }
+    out
+}
+
+/// Three-way structural field-level merge for `books/<bookId>/book.json`.
+/// Preserves concurrent field edits and newly added volumes/chapters/outlines from both devices,
+/// propagates deletions cleanly, and leaves `has_conflict` as `false` (derived locally on read).
 pub fn merge_book_meta(
     local: &BookMeta,
     base: Option<&BookMeta>,
     remote: &BookMeta,
 ) -> BookMeta {
     let remote_newer = remote.updated_at > local.updated_at;
-    let mut merged = if remote_newer {
-        remote.clone()
-    } else {
-        local.clone()
+    let mut merged = BookMeta {
+        schema_version: SCHEMA_VERSION,
+        id: local.id.clone(),
+        title: merge_field(&local.title, base.map(|b| &b.title), &remote.title, remote_newer),
+        author: merge_field(
+            &local.author,
+            base.map(|b| &b.author),
+            &remote.author,
+            remote_newer,
+        ),
+        summary: merge_field(
+            &local.summary,
+            base.map(|b| &b.summary),
+            &remote.summary,
+            remote_newer,
+        ),
+        status: merge_field(
+            &local.status,
+            base.map(|b| &b.status),
+            &remote.status,
+            remote_newer,
+        ),
+        created_at: local.created_at.min(remote.created_at),
+        updated_at: local.updated_at.max(remote.updated_at).max(Utc::now()),
+        volumes: Vec::new(),
+        chapters: Vec::new(),
+        book_outlines: Vec::new(),
+        entity_tag_order: merge_field(
+            &local.entity_tag_order,
+            base.map(|b| &b.entity_tag_order),
+            &remote.entity_tag_order,
+            remote_newer,
+        ),
+        note_tag_order: merge_field(
+            &local.note_tag_order,
+            base.map(|b| &b.note_tag_order),
+            &remote.note_tag_order,
+            remote_newer,
+        ),
+        extensions: merge_extensions(
+            &local.extensions,
+            base.map(|b| &b.extensions),
+            &remote.extensions,
+            remote_newer,
+        ),
     };
-    merged.created_at = local.created_at.min(remote.created_at);
-    merged.updated_at = local.updated_at.max(remote.updated_at).max(Utc::now());
 
-    // Merge volumes by ID
+    // Merge volumes by ID (field-level)
     let base_vols: HashMap<&str, &VolumeMeta> = base
         .map(|b| b.volumes.iter().map(|v| (v.id.as_str(), v)).collect())
         .unwrap_or_default();
@@ -45,29 +169,28 @@ pub fn merge_book_meta(
         let r = remote_vols.get(vid.as_str()).copied();
         let b = base_vols.get(vid.as_str()).copied();
         match (l, r, b) {
-            (Some(lv), Some(rv), Some(bv)) => {
-                if lv == bv && rv != bv {
-                    volumes.push(rv.clone());
-                } else if rv == bv && lv != bv {
-                    volumes.push(lv.clone());
-                } else if remote_newer {
-                    volumes.push(rv.clone());
-                } else {
-                    volumes.push(lv.clone());
-                }
-            }
-            (Some(lv), Some(rv), None) => {
-                volumes.push(if remote_newer { rv.clone() } else { lv.clone() });
+            (Some(lv), Some(rv), bv) => {
+                volumes.push(VolumeMeta {
+                    id: lv.id.clone(),
+                    title: merge_field(&lv.title, bv.map(|v| &v.title), &rv.title, remote_newer),
+                    order: merge_field(&lv.order, bv.map(|v| &v.order), &rv.order, remote_newer),
+                    collapsed: merge_field(
+                        &lv.collapsed,
+                        bv.map(|v| &v.collapsed),
+                        &rv.collapsed,
+                        remote_newer,
+                    ),
+                });
             }
             (Some(lv), None, Some(bv)) => {
-                // Deleted on remote; keep only if modified locally.
-                if lv != bv {
+                // Deleted on remote; keep if edited locally.
+                if lv.title != bv.title || lv.order != bv.order || lv.collapsed != bv.collapsed {
                     volumes.push(lv.clone());
                 }
             }
             (None, Some(rv), Some(bv)) => {
-                // Deleted locally; keep only if modified remotely.
-                if rv != bv {
+                // Deleted locally; keep if edited remotely.
+                if rv.title != bv.title || rv.order != bv.order || rv.collapsed != bv.collapsed {
                     volumes.push(rv.clone());
                 }
             }
@@ -81,7 +204,7 @@ pub fn merge_book_meta(
         v.order = idx as i32;
     }
 
-    // Merge chapters by ID
+    // Merge chapters by ID (field-level; has_conflict is always locally derived -> false)
     let base_chs: HashMap<&str, &ChapterMeta> = base
         .map(|b| b.chapters.iter().map(|c| (c.id.as_str(), c)).collect())
         .unwrap_or_default();
@@ -105,31 +228,84 @@ pub fn merge_book_meta(
         let r = remote_chs.get(cid.as_str()).copied();
         let b = base_chs.get(cid.as_str()).copied();
         let picked = match (l, r, b) {
-            (Some(lc), Some(rc), _) => {
-                let mut chosen = if rc.updated_at > lc.updated_at {
-                    rc.clone()
-                } else {
-                    lc.clone()
-                };
-                chosen.has_conflict = lc.has_conflict || rc.has_conflict;
-                Some(chosen)
+            (Some(lc), Some(rc), bc) => {
+                let ch_remote_newer = rc.updated_at > lc.updated_at;
+                Some(ChapterMeta {
+                    id: lc.id.clone(),
+                    volume_id: merge_field(
+                        &lc.volume_id,
+                        bc.map(|c| &c.volume_id),
+                        &rc.volume_id,
+                        ch_remote_newer,
+                    ),
+                    title: merge_field(
+                        &lc.title,
+                        bc.map(|c| &c.title),
+                        &rc.title,
+                        ch_remote_newer,
+                    ),
+                    order: merge_field(
+                        &lc.order,
+                        bc.map(|c| &c.order),
+                        &rc.order,
+                        ch_remote_newer,
+                    ),
+                    format: merge_field(
+                        &lc.format,
+                        bc.map(|c| &c.format),
+                        &rc.format,
+                        ch_remote_newer,
+                    ),
+                    word_count: merge_field(
+                        &lc.word_count,
+                        bc.map(|c| &c.word_count),
+                        &rc.word_count,
+                        ch_remote_newer,
+                    ),
+                    updated_at: lc.updated_at.max(rc.updated_at),
+                    has_conflict: false,
+                })
             }
             (Some(lc), None, Some(bc)) => {
-                if lc.updated_at > bc.updated_at || lc.title != bc.title {
-                    Some(lc.clone())
+                if lc.updated_at > bc.updated_at
+                    || lc.title != bc.title
+                    || lc.word_count != bc.word_count
+                    || lc.volume_id != bc.volume_id
+                    || lc.order != bc.order
+                    || lc.format != bc.format
+                {
+                    let mut keep = lc.clone();
+                    keep.has_conflict = false;
+                    Some(keep)
                 } else {
                     None
                 }
             }
             (None, Some(rc), Some(bc)) => {
-                if rc.updated_at > bc.updated_at || rc.title != bc.title {
-                    Some(rc.clone())
+                if rc.updated_at > bc.updated_at
+                    || rc.title != bc.title
+                    || rc.word_count != bc.word_count
+                    || rc.volume_id != bc.volume_id
+                    || rc.order != bc.order
+                    || rc.format != bc.format
+                {
+                    let mut keep = rc.clone();
+                    keep.has_conflict = false;
+                    Some(keep)
                 } else {
                     None
                 }
             }
-            (Some(lc), None, None) => Some(lc.clone()),
-            (None, Some(rc), None) => Some(rc.clone()),
+            (Some(lc), None, None) => {
+                let mut keep = lc.clone();
+                keep.has_conflict = false;
+                Some(keep)
+            }
+            (None, Some(rc), None) => {
+                let mut keep = rc.clone();
+                keep.has_conflict = false;
+                Some(keep)
+            }
             (None, None, _) => None,
         };
         if let Some(mut ch) = picked {
@@ -159,60 +335,184 @@ pub fn merge_book_meta(
     merged.volumes = volumes;
     merged.chapters = normalized_chapters;
 
-    // Merge multi-book outlines by ID
-    let mut bo_map: BTreeMap<String, BookOutlineMeta> = BTreeMap::new();
-    for bo in &local.book_outlines {
-        bo_map.insert(bo.id.clone(), bo.clone());
+    // Three-way merge multi-book outlines by ID
+    let base_bos: HashMap<&str, &BookOutlineMeta> = base
+        .map(|b| b.book_outlines.iter().map(|o| (o.id.as_str(), o)).collect())
+        .unwrap_or_default();
+    let local_bos: HashMap<&str, &BookOutlineMeta> = local
+        .book_outlines
+        .iter()
+        .map(|o| (o.id.as_str(), o))
+        .collect();
+    let remote_bos: HashMap<&str, &BookOutlineMeta> = remote
+        .book_outlines
+        .iter()
+        .map(|o| (o.id.as_str(), o))
+        .collect();
+
+    let mut all_bo_ids: BTreeSet<String> = BTreeSet::new();
+    for o in &local.book_outlines {
+        all_bo_ids.insert(o.id.clone());
     }
-    for rbo in &remote.book_outlines {
-        bo_map
-            .entry(rbo.id.clone())
-            .and_modify(|lbo| {
-                if rbo.updated_at > lbo.updated_at {
-                    *lbo = rbo.clone();
+    for o in &remote.book_outlines {
+        all_bo_ids.insert(o.id.clone());
+    }
+
+    let mut book_outlines: Vec<BookOutlineMeta> = Vec::new();
+    for oid in all_bo_ids {
+        let l = local_bos.get(oid.as_str()).copied();
+        let r = remote_bos.get(oid.as_str()).copied();
+        let b = base_bos.get(oid.as_str()).copied();
+        let picked = match (l, r, b) {
+            (Some(lo), Some(ro), bo) => {
+                let bo_remote_newer = ro.updated_at > lo.updated_at;
+                Some(BookOutlineMeta {
+                    id: lo.id.clone(),
+                    title: merge_field(&lo.title, bo.map(|o| &o.title), &ro.title, bo_remote_newer),
+                    order: merge_field(&lo.order, bo.map(|o| &o.order), &ro.order, bo_remote_newer),
+                    updated_at: lo.updated_at.max(ro.updated_at),
+                })
+            }
+            (Some(lo), None, Some(bo)) => {
+                if lo.title != bo.title || lo.updated_at > bo.updated_at {
+                    Some(lo.clone())
+                } else {
+                    None
                 }
-            })
-            .or_insert_with(|| rbo.clone());
+            }
+            (None, Some(ro), Some(bo)) => {
+                if ro.title != bo.title || ro.updated_at > bo.updated_at {
+                    Some(ro.clone())
+                } else {
+                    None
+                }
+            }
+            (Some(lo), None, None) => Some(lo.clone()),
+            (None, Some(ro), None) => Some(ro.clone()),
+            (None, None, _) => None,
+        };
+        if let Some(o) = picked {
+            book_outlines.push(o);
+        }
     }
-    let mut book_outlines: Vec<BookOutlineMeta> = bo_map.into_values().collect();
     book_outlines.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
     for (idx, bo) in book_outlines.iter_mut().enumerate() {
         bo.order = idx as i32;
     }
     merged.book_outlines = book_outlines;
-    merged.entity_tag_order = if remote_newer {
-        remote.entity_tag_order.clone()
-    } else {
-        local.entity_tag_order.clone()
-    };
-    merged.note_tag_order = if remote_newer {
-        remote.note_tag_order.clone()
-    } else {
-        local.note_tag_order.clone()
-    };
     merged
 }
 
-pub fn merge_workspace_index(local: &WorkspaceIndex, remote: &WorkspaceIndex) -> WorkspaceIndex {
-    let mut map: BTreeMap<String, BookSummary> = BTreeMap::new();
+pub fn merge_workspace_index(
+    local: &WorkspaceIndex,
+    base: Option<&WorkspaceIndex>,
+    remote: &WorkspaceIndex,
+) -> WorkspaceIndex {
+    let base_books: HashMap<&str, &BookSummary> = base
+        .map(|b| b.books.iter().map(|s| (s.id.as_str(), s)).collect())
+        .unwrap_or_default();
+    let local_books: HashMap<&str, &BookSummary> =
+        local.books.iter().map(|s| (s.id.as_str(), s)).collect();
+    let remote_books: HashMap<&str, &BookSummary> =
+        remote.books.iter().map(|s| (s.id.as_str(), s)).collect();
+
+    let mut all_ids: BTreeSet<String> = BTreeSet::new();
     for b in &local.books {
-        map.insert(b.id.clone(), b.clone());
+        all_ids.insert(b.id.clone());
     }
-    for rb in &remote.books {
-        map.entry(rb.id.clone())
-            .and_modify(|lb| {
-                if rb.updated_at > lb.updated_at {
-                    *lb = rb.clone();
+    for b in &remote.books {
+        all_ids.insert(b.id.clone());
+    }
+
+    let local_max_ts = local.books.iter().map(|b| b.updated_at).max();
+    let remote_max_ts = remote.books.iter().map(|b| b.updated_at).max();
+    let ws_remote_newer = remote_max_ts > local_max_ts;
+
+    let mut books: Vec<BookSummary> = Vec::new();
+    for bid in all_ids {
+        let l = local_books.get(bid.as_str()).copied();
+        let r = remote_books.get(bid.as_str()).copied();
+        let b = base_books.get(bid.as_str()).copied();
+        let picked = match (l, r, b) {
+            (Some(lb), Some(rb), bb) => {
+                let book_remote_newer = rb.updated_at > lb.updated_at;
+                Some(BookSummary {
+                    id: lb.id.clone(),
+                    title: merge_field(
+                        &lb.title,
+                        bb.map(|x| &x.title),
+                        &rb.title,
+                        book_remote_newer,
+                    ),
+                    status: merge_field(
+                        &lb.status,
+                        bb.map(|x| &x.status),
+                        &rb.status,
+                        book_remote_newer,
+                    ),
+                    updated_at: lb.updated_at.max(rb.updated_at),
+                    order: merge_field(
+                        &lb.order,
+                        bb.map(|x| &x.order),
+                        &rb.order,
+                        book_remote_newer,
+                    ),
+                    total_words: merge_field(
+                        &lb.total_words,
+                        bb.map(|x| &x.total_words),
+                        &rb.total_words,
+                        book_remote_newer,
+                    ),
+                    cover_path: merge_field(
+                        &lb.cover_path,
+                        bb.map(|x| &x.cover_path),
+                        &rb.cover_path,
+                        book_remote_newer,
+                    ),
+                })
+            }
+            (Some(lb), None, Some(bb)) => {
+                if lb.title != bb.title
+                    || lb.status != bb.status
+                    || lb.total_words != bb.total_words
+                    || lb.cover_path != bb.cover_path
+                    || lb.updated_at > bb.updated_at
+                {
+                    Some(lb.clone())
+                } else {
+                    None
                 }
-            })
-            .or_insert_with(|| rb.clone());
+            }
+            (None, Some(rb), Some(bb)) => {
+                if rb.title != bb.title
+                    || rb.status != bb.status
+                    || rb.total_words != bb.total_words
+                    || rb.cover_path != bb.cover_path
+                    || rb.updated_at > bb.updated_at
+                {
+                    Some(rb.clone())
+                } else {
+                    None
+                }
+            }
+            (Some(lb), None, None) => Some(lb.clone()),
+            (None, Some(rb), None) => Some(rb.clone()),
+            (None, None, _) => None,
+        };
+        if let Some(summary) = picked {
+            books.push(summary);
+        }
     }
-    let mut books: Vec<BookSummary> = map.into_values().collect();
     books.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| b.updated_at.cmp(&a.updated_at)));
     WorkspaceIndex {
         schema_version: SCHEMA_VERSION,
         books,
-        extensions: local.extensions.clone(),
+        extensions: merge_extensions(
+            &local.extensions,
+            base.map(|b| &b.extensions),
+            &remote.extensions,
+            ws_remote_newer,
+        ),
     }
 }
 
@@ -233,7 +533,7 @@ pub fn merge_daily_stats(local: &DailyStatsLog, remote: &DailyStatsLog) -> Daily
     DailyStatsLog {
         schema_version: SCHEMA_VERSION,
         entries: map.into_values().collect(),
-        extensions: local.extensions.clone(),
+        extensions: merge_extensions(&local.extensions, None, &remote.extensions, false),
     }
 }
 
@@ -352,9 +652,9 @@ mod tests {
         assert!(ch_by_id.contains_key("c_remote"));
         assert!(!ch_by_id.contains_key("c3"));
 
-        // c1 takes newer title from remote while preserving local conflict flag.
+        // c1 takes newer title from remote while has_conflict stays false (derived locally on read).
         assert_eq!(ch_by_id["c1"].title, "第一章 远端");
-        assert!(ch_by_id["c1"].has_conflict);
+        assert!(!ch_by_id["c1"].has_conflict);
 
         // c2 belonged to deleted v2, so it safely falls back to root (volume_id = None).
         assert_eq!(ch_by_id["c2"].title, "第二章 改");
@@ -415,7 +715,7 @@ mod tests {
             extensions: Default::default(),
         };
 
-        let merged_ws = merge_workspace_index(&local_ws, &remote_ws);
+        let merged_ws = merge_workspace_index(&local_ws, None, &remote_ws);
         assert_eq!(merged_ws.books.len(), 3);
         assert_eq!(
             merged_ws.books.iter().find(|b| b.id == "b1").unwrap().title,

@@ -591,82 +591,91 @@ impl WorkspaceStore {
         snapshot_id: &str,
     ) -> PaperkiteResult<String> {
         let target_snap = self.read_snapshot_for_target(book_id, target, snapshot_id)?;
+        let restored = normalize_line_endings(&target_snap.content);
 
-        match target.kind {
-            SnapshotTargetKind::Chapter => {
-                // Guard current chapter content with a safety snapshot before restoring.
-                let current = self.read_chapter(book_id, &target.id)?;
-                if current.content != target_snap.content {
-                    let _ = self.maybe_create_snapshot_for_target(
-                        book_id,
-                        target,
-                        &current.content,
-                        true,
-                        "before_restore",
-                    );
-                }
+        let mut chapter_total_words: Option<usize> = None;
+        {
+            let book_lock = self.book_mutex(book_id)?;
+            let book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
 
-                let total_words = {
-                    let book_lock = self.book_mutex(book_id);
-                    let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let path = self.chapter_path(book_id, &target.id)?;
-                    atomic_write_bytes(&path, target_snap.content.as_bytes())?;
-
+            match target.kind {
+                SnapshotTargetKind::Chapter => {
                     let mut book = self.get_book_tree(book_id)?;
-                    let ch = book
+                    let ch_idx = book
                         .chapters
-                        .iter_mut()
-                        .find(|c| c.id == target.id)
+                        .iter()
+                        .position(|c| c.id == target.id)
                         .ok_or_else(|| {
                             PaperkiteError::NotFound(format!("chapter {}", target.id))
                         })?;
-                    let old_words = ch.word_count;
-                    let new_words = count_novel_words(&target_snap.content);
-                    ch.word_count = new_words;
-                    ch.updated_at = Utc::now();
+                    let path = self.chapter_path(book_id, &target.id)?;
+                    if path.exists() {
+                        let current_content = fs::read_to_string(&path)?;
+                        if current_content != restored {
+                            let _ = self.maybe_create_snapshot_for_target(
+                                book_id,
+                                target,
+                                &current_content,
+                                true,
+                                "before_restore",
+                            );
+                        }
+                    }
+
+                    atomic_write_bytes(&path, restored.as_bytes())?;
+
+                    let old_words = book.chapters[ch_idx].word_count;
+                    let new_words = count_novel_words(&restored);
+                    book.chapters[ch_idx].word_count = new_words;
+                    book.chapters[ch_idx].updated_at = Utc::now();
                     book.updated_at = Utc::now();
                     let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
                     self.save_book_tree_unlocked(&book)?;
 
                     let delta = new_words as i64 - old_words as i64;
                     let _ = self.record_daily_delta_unlocked(book_id, delta, total_words, 0);
-                    total_words
-                };
-                let _ = self.sync_book_summary_words(book_id, total_words);
-            }
-            SnapshotTargetKind::Outline => {
-                let scope = parse_outline_scope_key(&target.id)?;
-                let current = self.read_outline(book_id, scope.clone())?;
-                if current.content != target_snap.content {
-                    let _ = self.maybe_create_snapshot_for_target(
-                        book_id,
-                        target,
-                        &current.content,
-                        true,
-                        "before_restore",
-                    );
+                    chapter_total_words = Some(total_words);
                 }
-                self.save_outline_internal(book_id, scope, target_snap.content.clone(), false)?;
-            }
-            SnapshotTargetKind::Note => {
-                let path = self.book_note_path(book_id, &target.id)?;
-                let mut note: NoteItem = read_json_file(&path)?;
-                if note.content != target_snap.content {
-                    let _ = self.maybe_create_snapshot_for_target(
-                        book_id,
-                        target,
-                        &note.content,
-                        true,
-                        "before_restore",
-                    );
+                SnapshotTargetKind::Outline => {
+                    let scope = parse_outline_scope_key(&target.id)?;
+                    let book = self.get_book_tree(book_id)?;
+                    Self::verify_outline_target_exists(&book, &scope)?;
+                    let current = self.read_outline(book_id, scope.clone())?;
+                    if current.content != restored {
+                        let _ = self.maybe_create_snapshot_for_target(
+                            book_id,
+                            target,
+                            &current.content,
+                            true,
+                            "before_restore",
+                        );
+                    }
+                    self.save_outline_locked(&book_guard, book_id, scope, restored.clone())?;
                 }
-                note.content = normalize_line_endings(&target_snap.content);
-                note.updated_at = Utc::now();
-                atomic_write_json(&path, &note)?;
+                SnapshotTargetKind::Note => {
+                    let path = self.book_note_path(book_id, &target.id)?;
+                    let mut note: NoteItem = read_json_file(&path)?;
+                    if note.content != restored {
+                        let _ = self.maybe_create_snapshot_for_target(
+                            book_id,
+                            target,
+                            &note.content,
+                            true,
+                            "before_restore",
+                        );
+                    }
+                    note.content = restored.clone();
+                    note.updated_at = Utc::now();
+                    atomic_write_json(&path, &note)?;
+                }
             }
         }
 
-        Ok(target_snap.content)
+        if let Some(total_words) = chapter_total_words {
+            let _ = self.sync_book_summary_words(book_id, total_words);
+        }
+
+        Ok(restored)
     }
 
     pub fn maybe_create_snapshot(

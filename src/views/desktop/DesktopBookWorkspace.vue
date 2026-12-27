@@ -87,7 +87,36 @@ async function commitChapterTitle() {
     chapterTitleDraft.value = ws.currentChapter.title;
     return;
   }
-  await ws.renameChapter(ws.currentChapter.id, trimmed);
+  try {
+    await ws.renameChapter(ws.currentChapter.id, trimmed);
+  } catch (err) {
+    ws.setError(err);
+  }
+}
+
+async function handleActivateTab(tabKey: string) {
+  try {
+    await ws.activateTab(tabKey);
+  } catch (err) {
+    ws.setError(err);
+  }
+}
+
+async function handleCloseTab(tabKey: string) {
+  try {
+    await ws.closeTab(tabKey);
+  } catch (err) {
+    ws.setError(err);
+  }
+}
+
+async function handleCreateFirstChapter() {
+  try {
+    const volId = ws.orderedVolumes[0]?.id ?? null;
+    await ws.createChapter(volId, ws.getNextChapterTitlePrefix(volId) || "新章节");
+  } catch (err) {
+    ws.setError(err);
+  }
 }
 
 function tabIcon(kind: EditorTab["kind"]) {
@@ -140,7 +169,7 @@ function handleTabAuxClick(event: MouseEvent, key: string) {
   if (event.button === 1) {
     event.preventDefault();
     event.stopPropagation();
-    void ws.closeTab(key);
+    void handleCloseTab(key);
   }
 }
 
@@ -150,18 +179,30 @@ function handleDocTabContextMenu(event: MouseEvent, key: string) {
       id: "dt-close-current",
       label: "关闭当前标签",
       icon: X,
-      action: () => ws.closeTab(key),
+      action: () => handleCloseTab(key),
     },
     {
       id: "dt-close-others",
       label: "关闭其他标签",
       disabled: ws.currentBookTabs.length <= 1,
-      action: () => ws.closeOtherTabs(key),
+      action: async () => {
+        try {
+          await ws.closeOtherTabs(key);
+        } catch (err) {
+          ws.setError(err);
+        }
+      },
     },
     {
       id: "dt-close-all",
       label: "关闭所有标签",
-      action: () => ws.closeAllTabs(),
+      action: async () => {
+        try {
+          await ws.closeAllTabs();
+        } catch (err) {
+          ws.setError(err);
+        }
+      },
     },
   ]);
 }
@@ -265,7 +306,7 @@ function openCurrentChapterOutlineTab() {
   if (!ws.currentChapter) return;
   const scope = { chapter: { chapterId: ws.currentChapter.id } };
   const title = `章纲 · ${ws.currentChapter.title}`;
-  void ws.openOutlineTab(scope, title);
+  void ws.openOutlineTab(scope, title).catch((err) => ws.setError(err));
 }
 
 watch(
@@ -359,7 +400,7 @@ onBeforeUnmount(() => {
             :class="{ active: ws.activeTabKey === tab.key }"
             role="tab"
             :aria-selected="ws.activeTabKey === tab.key"
-            @click="ws.activateTab(tab.key)"
+            @click="handleActivateTab(tab.key)"
             @mousedown="handleTabMiddleDown"
             @auxclick="handleTabAuxClick($event, tab.key)"
             @contextmenu="handleDocTabContextMenu($event, tab.key)"
@@ -376,7 +417,7 @@ onBeforeUnmount(() => {
               class="dirty-dot"
               title="有未保存更改"
             />
-            <button class="tab-close" title="关闭标签" @click.stop="ws.closeTab(tab.key)">
+            <button class="tab-close" title="关闭标签" @click.stop="handleCloseTab(tab.key)">
               <X :size="12" />
             </button>
           </div>
@@ -463,6 +504,7 @@ onBeforeUnmount(() => {
                 >
                   <NovelEditor
                     :model-value="ws.chapterOutline"
+                    :doc-key="`${ws.currentBook?.id ?? ''}:${ws.currentChapterId ?? ''}:plot`"
                     variant="compact"
                     placeholder="记录本章大纲要点……"
                     :pure-mode="ui.pureMode || ui.isPrivacyActive"
@@ -481,6 +523,7 @@ onBeforeUnmount(() => {
           <NovelEditor
             ref="chapterEditorRef"
             :model-value="ws.chapterContent"
+            :doc-key="`${ws.currentBook?.id ?? ''}:${ws.currentChapterId ?? ''}`"
             variant="novel"
             :pure-mode="ui.pureMode || ui.isPrivacyActive"
             :privacy-config="bodyPrivacyConfig"
@@ -495,11 +538,13 @@ onBeforeUnmount(() => {
 
         <EntityTabEditor
           v-else-if="ws.activeTab?.kind === 'entity'"
+          :key="ws.activeTab.instanceKey"
           :entity-id="ws.activeTab.id"
         />
 
         <OutlineTabEditor
           v-else-if="ws.activeTab?.kind === 'outline'"
+          :key="ws.activeTab.instanceKey"
           ref="outlineEditorRef"
           :scope-key="ws.activeTab.scopeKey"
           :scope="ws.activeTab.scope"
@@ -512,6 +557,7 @@ onBeforeUnmount(() => {
 
         <NoteTabEditor
           v-else-if="ws.activeTab?.kind === 'note'"
+          :key="ws.activeTab.instanceKey"
           ref="noteEditorRef"
           :note-id="ws.activeTab.id"
           @open-snapshots="(req) => emit('open-snapshots', req)"
@@ -523,7 +569,7 @@ onBeforeUnmount(() => {
           <button
             v-if="ws.currentBook"
             class="primary-ghost-btn"
-            @click="ws.createChapter(ws.orderedVolumes[0]?.id ?? null, ws.getNextChapterTitlePrefix(ws.orderedVolumes[0]?.id ?? null) || '新章节')"
+            @click="handleCreateFirstChapter"
           >
             新建章节
           </button>

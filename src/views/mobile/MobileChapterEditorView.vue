@@ -198,7 +198,19 @@ async function commitChapterTitle() {
     chapterTitleDraft.value = ws.currentChapter.title;
     return;
   }
-  await ws.renameChapter(ws.currentChapter.id, trimmed);
+  try {
+    await ws.renameChapter(ws.currentChapter.id, trimmed);
+  } catch (err) {
+    ws.setError(err);
+  }
+}
+
+async function handleExitChapterToHub() {
+  try {
+    await ws.exitMobileChapterToHub();
+  } catch (err) {
+    ws.setError(err);
+  }
 }
 
 function openCurrentChapterOutlineInDrawer() {
@@ -244,7 +256,7 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
   <div class="mobile-chapter-editor">
     <!-- Minimal Mobile Top Bar: Back to Book Hub + Title/Words + Undo/Redo + Sync -->
     <header class="mobile-book-topbar">
-      <button class="mb-icon-btn" title="返回书籍信息页" @click="ws.exitMobileChapterToHub()">
+      <button class="mb-icon-btn" title="返回书籍信息页" @click="handleExitChapterToHub">
         <ArrowLeft :size="19" />
       </button>
 
@@ -382,6 +394,7 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
               >
                 <NovelEditor
                   :model-value="ws.chapterOutline"
+                  :doc-key="`${ws.currentBook?.id ?? ''}:${ws.currentChapterId ?? ''}:plot`"
                   variant="compact"
                   placeholder="记录本章大纲要点……"
                   :pure-mode="ui.pureMode || ui.isPrivacyActive"
@@ -399,6 +412,7 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
         <NovelEditor
           ref="novelEditorRef"
           :model-value="ws.chapterContent"
+          :doc-key="`${ws.currentBook?.id ?? ''}:${ws.currentChapterId ?? ''}`"
           variant="novel"
           :pure-mode="ui.pureMode || ui.isPrivacyActive"
           :privacy-config="bodyPrivacyConfig"
@@ -413,7 +427,7 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
 
       <div v-else class="empty-stage">
         <p>返回书籍信息页选择章节，或立即新建章节开始写作。</p>
-        <button class="primary-ghost-btn" @click="ws.exitMobileChapterToHub()">
+        <button class="primary-ghost-btn" @click="handleExitChapterToHub">
           返回书籍页
         </button>
       </div>

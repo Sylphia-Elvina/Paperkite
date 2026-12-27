@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Eraser, History, Pencil, Trash2, Upload } from "@lucide/vue";
 import { api } from "@/api/tauri";
+import { useAutoSaveController } from "@/composables/useAutoSaveController";
 import { formatErrorMessage } from "@/utils/error";
 import NovelEditor from "@/components/NovelEditor.vue";
 import { countNovelWords } from "@/utils/wordCount";
@@ -45,32 +46,42 @@ const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 const launcher = useModalLauncherStore();
 
-watch(
-  () => launcher.outlineRestoredVersion,
-  async () => {
-    const bookId = loadedBookId ?? ws.currentBook?.id;
-    if (!bookId) return;
-    if (
-      launcher.lastRestoredOutlineKey === "*" ||
-      launcher.lastRestoredOutlineKey === outlineScopeKeyToSnapshotTargetId(props.scopeKey)
-    ) {
-      const doc = await api.readOutline(bookId, props.scope);
-      applyRestoredContent(doc.content);
-    }
-  },
-);
-
 const AUTO_SAVE_DELAY_MS = 2000;
 
 const editorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
 const content = ref("");
-const saveState = ref<"saved" | "dirty" | "saving">("saved");
 const canUndo = ref(false);
 const canRedo = ref(false);
-let saveTimer: number | null = null;
-let loadedBookId: string | null = null;
+const loadedBookId = ref<string | null>(null);
+const loadedScopeKey = ref<string | null>(null);
 let loadedScope: OutlineScope | null = null;
+let loadSeq = 0;
+let switchSeq = 0;
 let isDeleted = false;
+let unregisterFlusher: (() => void) | null = null;
+
+const saver = useAutoSaveController({
+  delayMs: AUTO_SAVE_DELAY_MS,
+  canSave: () => Boolean(loadedBookId.value && loadedScope && !isDeleted),
+  capture: () => ({
+    bookId: loadedBookId.value!,
+    scope: loadedScope!,
+    content: content.value,
+  }),
+  persist: async (snap) => {
+    await api.saveOutline(snap.bookId, snap.scope, snap.content);
+    if (isDeleted) return;
+    if ("chapter" in snap.scope) {
+      ws.syncChapterOutlineFromTab(snap.scope.chapter.chapterId, snap.content);
+    }
+    ws.notifyMutation("typing");
+  },
+  onStateChange: () => emitState(),
+  onError: (err) => {
+    emitState();
+    ws.errorMessage = formatErrorMessage(err);
+  },
+});
 
 const resolvedTitle = computed(() => {
   if ("book" in props.scope) {
@@ -86,11 +97,38 @@ function emitState() {
     title: resolvedTitle.value,
     content: content.value,
     wordCount: countNovelWords(content.value),
-    saveState: saveState.value,
+    saveState: saver.saveState.value,
     canUndo: canUndo.value,
     canRedo: canRedo.value,
   });
 }
+
+watch(
+  () => launcher.outlineRestoredVersion,
+  async () => {
+    const bookId = loadedBookId.value;
+    const scope = loadedScope;
+    const scopeKey = loadedScopeKey.value;
+    if (!bookId || !scope || !scopeKey) return;
+    const myTargetId = outlineScopeKeyToSnapshotTargetId(scopeKey);
+    const isTargeted = launcher.lastRestoredOutlineKey === myTargetId;
+    const isBroadcast = launcher.lastRestoredOutlineKey === "*";
+    if (!isTargeted && !isBroadcast) return;
+    if (isBroadcast && (saver.saveState.value !== "saved" || saver.hasPending())) {
+      return;
+    }
+    const seq = ++loadSeq;
+    try {
+      const doc = await api.readOutline(bookId, scope);
+      if (seq !== loadSeq) return;
+      applyRestoredContent(doc.content);
+    } catch (err) {
+      if (seq === loadSeq) {
+        ws.setError(err);
+      }
+    }
+  },
+);
 
 const scopeSubtitle = computed(() => {
   if ("book" in props.scope) {
@@ -116,59 +154,43 @@ async function loadDoc() {
   if (!ws.currentBook) return;
   const bookId = ws.currentBook.id;
   const scope = props.scope;
+  const scopeKey = props.scopeKey;
+  const seq = ++loadSeq;
   isDeleted = false;
+  loadedScope = null;
+  loadedScopeKey.value = null;
   try {
     const doc = await api.readOutline(bookId, scope);
-    loadedBookId = bookId;
+    if (seq !== loadSeq) return;
+    loadedBookId.value = bookId;
     loadedScope = scope;
+    loadedScopeKey.value = scopeKey;
     content.value = doc.content;
-    saveState.value = "saved";
     canUndo.value = false;
     canRedo.value = false;
+    saver.reset("saved");
     emitState();
   } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
+    if (seq === loadSeq) {
+      loadedScope = null;
+      ws.errorMessage = formatErrorMessage(err);
+    }
   }
 }
 
-async function saveNow() {
-  const bookId = loadedBookId ?? ws.currentBook?.id ?? null;
-  const scope = loadedScope ?? props.scope;
-  if (!bookId || isDeleted) return;
-  if (saveTimer !== null) {
-    window.clearTimeout(saveTimer);
-    saveTimer = null;
-  }
-  saveState.value = "saving";
-  emitState();
-  try {
-    await api.saveOutline(bookId, scope, content.value);
-    if ("chapter" in scope) {
-      ws.syncChapterOutlineFromTab(scope.chapter.chapterId, content.value);
-    }
-    saveState.value = "saved";
-    emitState();
-    ws.notifyMutation("typing");
-  } catch (err) {
-    saveState.value = "dirty";
-    emitState();
-    ws.errorMessage = formatErrorMessage(err);
-  }
+async function saveNow(): Promise<boolean> {
+  if (isDeleted || !loadedBookId.value || !loadedScope) return true;
+  return saver.flush();
 }
 
 function handleInput(val: string) {
-  if (isDeleted) return;
+  if (isDeleted || !loadedScope) return;
   content.value = val;
-  saveState.value = "dirty";
-  const scope = loadedScope ?? props.scope;
-  if ("chapter" in scope) {
-    ws.setChapterOutlineContent(scope.chapter.chapterId, val);
+  if ("chapter" in loadedScope) {
+    ws.setChapterOutlineContent(loadedScope.chapter.chapterId, val);
   }
+  saver.markDirty();
   emitState();
-  if (saveTimer !== null) window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => {
-    void saveNow();
-  }, AUTO_SAVE_DELAY_MS);
 }
 
 function handleHistoryChange(state: { canUndo: boolean; canRedo: boolean }) {
@@ -200,8 +222,8 @@ async function handleRenameBookOutline(outlineId: string) {
 }
 
 function applyRestoredContent(nextContent: string) {
+  saver.reset("saved");
   content.value = nextContent;
-  saveState.value = "saved";
   const scope = loadedScope ?? props.scope;
   if ("chapter" in scope) {
     ws.syncChapterOutlineFromTab(scope.chapter.chapterId, nextContent);
@@ -210,15 +232,17 @@ function applyRestoredContent(nextContent: string) {
 }
 
 async function buildSnapshotRequest(): Promise<SnapshotModalRequest | null> {
-  const bookId = loadedBookId ?? ws.currentBook?.id ?? null;
-  if (!bookId) return null;
-  if (saveTimer !== null || saveState.value === "dirty") {
-    await saveNow();
+  const bookId = loadedBookId.value;
+  const scopeKey = loadedScopeKey.value;
+  if (!bookId || !loadedScope || !scopeKey) return null;
+  if (saver.hasPending()) {
+    const ok = await saveNow();
+    if (!ok) return null;
   }
   return {
     targetKind: "outline",
     bookId,
-    targetId: outlineScopeKeyToSnapshotTargetId(props.scopeKey),
+    targetId: outlineScopeKeyToSnapshotTargetId(scopeKey),
     title: resolvedTitle.value,
     currentContent: content.value,
     onRestored: (restored) => applyRestoredContent(restored),
@@ -238,15 +262,12 @@ async function triggerSnapshots(customHandler?: (req: SnapshotModalRequest) => v
 async function handleDeleteBookOutline(outlineId: string) {
   const ok = await dialog.confirm({
     title: "删除总纲",
-    message: `确定删除「${props.title}」吗？此操作无法撤销。`,
+    message: `确定删除「${resolvedTitle.value}」吗？此操作无法撤销。`,
     confirmText: "删除总纲",
     danger: true,
   });
   if (!ok) return;
-  if (saveTimer !== null) {
-    window.clearTimeout(saveTimer);
-    saveTimer = null;
-  }
+  saver.reset("saved");
   isDeleted = true;
   try {
     await ws.deleteBookOutline(outlineId);
@@ -284,6 +305,7 @@ async function handleClearOutline() {
   if ("chapter" in scope) {
     ws.setChapterOutlineContent(scope.chapter.chapterId, "");
   }
+  saver.markDirty(false);
   await saveNow();
 }
 
@@ -319,7 +341,7 @@ function openMoreMenu(
     label: "导出大纲",
     icon: Upload,
     action: () => {
-      const bookId = loadedBookId ?? ws.currentBook?.id;
+      const bookId = loadedBookId.value ?? ws.currentBook?.id;
       if (!bookId || !ws.currentBook) return;
       launcher.openTransfer({
         mode: "export-outlines",
@@ -394,20 +416,28 @@ defineExpose({
 watch(
   () => [ws.currentBook?.id, props.scopeKey] as const,
   async () => {
-    if (!isDeleted && saveTimer !== null) {
-      await saveNow();
+    const seq = ++switchSeq;
+    if (!isDeleted && saver.hasPending()) {
+      const ok = await saveNow();
+      if (seq !== switchSeq || !ok) return;
     }
+    if (seq !== switchSeq) return;
     await loadDoc();
   },
   { immediate: true },
 );
 
+onMounted(() => {
+  unregisterFlusher = ws.registerPendingSaveFlusher(() => saveNow());
+});
+
 onBeforeUnmount(() => {
-  if (!isDeleted && saveTimer !== null) {
-    void saveNow();
-  } else if (saveTimer !== null) {
-    window.clearTimeout(saveTimer);
-    saveTimer = null;
+  unregisterFlusher?.();
+  unregisterFlusher = null;
+  if (!isDeleted && saver.hasPending()) {
+    void ws.trackPendingBackgroundSave(saveNow());
+  } else {
+    saver.cancel();
   }
 });
 </script>
@@ -425,6 +455,7 @@ onBeforeUnmount(() => {
       <NovelEditor
         ref="editorRef"
         :model-value="content"
+        :doc-key="`${loadedBookId ?? ''}:${loadedScopeKey ?? ''}`"
         variant="outline"
         :placeholder="scopePlaceholder"
         :pure-mode="ui.pureMode"

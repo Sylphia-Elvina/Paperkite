@@ -4,10 +4,28 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
+use crate::models::book::BookMeta;
+use crate::models::entity::EntityCard;
 use crate::models::note::NoteItem;
+use crate::models::stats::DailyStatsLog;
+use crate::models::workspace::WorkspaceIndex;
 use crate::storage::snapshot::{parse_outline_scope_key, SnapshotTarget};
-use crate::storage::{atomic_write_bytes, count_novel_words, validate_id, WorkspaceStore};
+use crate::storage::{
+    atomic_write_bytes, count_novel_words, read_json_bytes, validate_id, WorkspaceStore,
+};
+use crate::sync::path_filter::is_syncable_rel_path;
 use crate::util::{normalize_line_endings, safe_resolve_rel_path};
+
+fn is_binary_asset_rel_path(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.len() == 2 && parts[0] == "assets" && parts[1].starts_with("avatar.") {
+        return true;
+    }
+    if parts.len() == 3 && parts[0] == "books" && parts[2].starts_with("cover.") {
+        return true;
+    }
+    false
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -227,6 +245,11 @@ pub fn resolve_conflict(
     }
     let target_rel = parse_target_from_conflict_rel_path(conflict_id)
         .ok_or_else(|| PaperkiteError::InvalidInput("无法解析冲突对应的主文件路径".into()))?;
+    if !is_syncable_rel_path(&target_rel) {
+        return Err(PaperkiteError::InvalidInput(format!(
+            "冲突对应的主文件路径不在同步白名单内: {target_rel}"
+        )));
+    }
 
     let conflict_abs = safe_resolve_rel_path(store.root(), conflict_id)?;
     if !conflict_abs.exists() {
@@ -236,22 +259,28 @@ pub fn resolve_conflict(
 
     let normalized = normalize_line_endings(&resolved_content);
     let parts: Vec<&str> = target_rel.split('/').collect();
-    let chapter_target = if parts.len() == 4 && parts[0] == "books" && parts[2] == "chapters" {
-        let bid = parts[1].to_string();
-        let cid = parts[3].strip_suffix(".txt").unwrap_or(parts[3]).to_string();
-        Some((bid, cid))
-    } else {
-        None
-    };
 
-    if let Some((ref bid, ref cid)) = chapter_target {
-        if target_abs.exists() {
-            let old = fs::read_to_string(&target_abs).unwrap_or_default();
-            let _ = store.maybe_create_snapshot(bid, cid, &old, true, "pre-conflict-resolve");
-        }
-        let _ = store.save_chapter_internal(bid, cid, normalized, 0, false)?;
+    if parts.len() == 4 && parts[0] == "books" && parts[2] == "chapters" {
+        let bid = parts[1];
+        let cid = parts[3]
+            .strip_suffix(".txt")
+            .ok_or_else(|| PaperkiteError::InvalidInput("无效的章节冲突路径".into()))?;
+        let total_words = {
+            let book_lock = store.book_mutex(bid)?;
+            let book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if target_abs.exists() {
+                let old = fs::read_to_string(&target_abs).unwrap_or_default();
+                let _ = store.maybe_create_snapshot(bid, cid, &old, true, "pre-conflict-resolve");
+            }
+            let (_, total_words, _, _) =
+                store.save_chapter_locked(&book_guard, bid, cid, normalized, 0)?;
+            total_words
+        };
+        let _ = store.sync_book_summary_words(bid, total_words);
     } else if parts.len() == 4 && parts[0] == "books" && parts[2] == "outlines" {
         let bid = parts[1];
+        let book_lock = store.book_mutex(bid)?;
+        let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(scope_key) = parts[3].strip_suffix(".md") {
             if parse_outline_scope_key(scope_key).is_ok() && target_abs.exists() {
                 let old = fs::read_to_string(&target_abs).unwrap_or_default();
@@ -265,8 +294,23 @@ pub fn resolve_conflict(
             }
         }
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
+    } else if parts.len() == 4 && parts[0] == "books" && parts[2] == "entities" {
+        let bid = parts[1];
+        let _: EntityCard = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => e,
+            other => PaperkiteError::InvalidInput(format!("合并后的设定 JSON 格式无效: {other}")),
+        })?;
+        let book_lock = store.book_mutex(bid)?;
+        let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     } else if parts.len() == 4 && parts[0] == "books" && parts[2] == "notes" {
         let bid = parts[1];
+        let _: NoteItem = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => e,
+            other => PaperkiteError::InvalidInput(format!("合并后的笔记 JSON 格式无效: {other}")),
+        })?;
+        let book_lock = store.book_mutex(bid)?;
+        let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(note_id) = parts[3].strip_suffix(".json") {
             if validate_id(note_id).is_ok() && target_abs.exists() {
                 if let Ok(old_bytes) = fs::read(&target_abs) {
@@ -283,8 +327,52 @@ pub fn resolve_conflict(
             }
         }
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
-    } else {
+    } else if target_rel == "workspace.json" {
+        let _: WorkspaceIndex = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => e,
+            other => {
+                PaperkiteError::InvalidInput(format!("合并后的工作区索引 JSON 格式无效: {other}"))
+            }
+        })?;
+        let _ws_guard = store.lock_workspace();
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
+    } else if parts.len() == 3 && parts[0] == "books" && parts[2] == "book.json" {
+        let bid = parts[1];
+        let mut book: BookMeta = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => e,
+            other => {
+                PaperkiteError::InvalidInput(format!("合并后的作品元数据 JSON 格式无效: {other}"))
+            }
+        })?;
+        for ch in &mut book.chapters {
+            ch.has_conflict = false;
+        }
+        let book_lock = store.book_mutex(bid)?;
+        let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        store.save_book_tree_unlocked(&book)?;
+    } else if parts.len() == 4
+        && parts[0] == "books"
+        && parts[2] == "stats"
+        && parts[3] == "daily-stats.json"
+    {
+        let bid = parts[1];
+        let _: DailyStatsLog = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => e,
+            other => {
+                PaperkiteError::InvalidInput(format!("合并后的字数统计 JSON 格式无效: {other}"))
+            }
+        })?;
+        let book_lock = store.book_mutex(bid)?;
+        let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        atomic_write_bytes(&target_abs, normalized.as_bytes())?;
+    } else if is_binary_asset_rel_path(&target_rel) {
+        return Err(PaperkiteError::InvalidInput(
+            "图片等二进制资源冲突不支持纯文本合并，请直接保留原文件或重新上传".into(),
+        ));
+    } else {
+        return Err(PaperkiteError::InvalidInput(format!(
+            "不支持纯文本冲突合并的目标路径: {target_rel}"
+        )));
     }
 
     // Remove the resolved conflict copy.
@@ -292,38 +380,5 @@ pub fn resolve_conflict(
         fs::remove_file(&conflict_abs)?;
     }
 
-    // Recompute hasConflict flag on the chapter metadata by scanning only this book's chapters dir.
-    if let Some((bid, cid)) = chapter_target {
-        let still_has_conflict = chapter_has_remaining_conflict(store, &bid, &cid);
-        let book_lock = store.book_mutex(&bid);
-        let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut book) = store.get_book_tree(&bid) {
-            if let Some(ch) = book.chapters.iter_mut().find(|c| c.id == cid) {
-                if ch.has_conflict != still_has_conflict {
-                    ch.has_conflict = still_has_conflict;
-                    book.updated_at = Utc::now();
-                    store.save_book_tree_unlocked(&book)?;
-                }
-            }
-        }
-    }
-
     Ok(())
-}
-
-fn chapter_has_remaining_conflict(store: &WorkspaceStore, book_id: &str, chapter_id: &str) -> bool {
-    let Ok(dir) = store.chapters_dir(book_id) else {
-        return false;
-    };
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return false;
-    };
-    let prefix = format!("{chapter_id}.conflict.");
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if entry.path().is_file() && name.starts_with(&prefix) {
-            return true;
-        }
-    }
-    false
 }

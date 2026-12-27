@@ -162,7 +162,7 @@ function handleDetailSaved(kind: "entity" | "note", id: string) {
 }
 
 function handleDetailDeleted() {
-  void ws.popMobileWorkspacePage();
+  void ws.popMobileWorkspacePage().catch((err) => ws.setError(err));
 }
 
 function handleOpenEntityAppearances(payload: { id: string; name: string }) {
@@ -170,7 +170,19 @@ function handleOpenEntityAppearances(payload: { id: string; name: string }) {
 }
 
 async function handleOpenChapterFromAppearances(chapterId: string) {
-  await ws.openMobileChapter(chapterId, null, true);
+  try {
+    await ws.openMobileChapter(chapterId, null, true);
+  } catch (err) {
+    ws.setError(err);
+  }
+}
+
+async function handlePopMobilePage() {
+  try {
+    await ws.popMobileWorkspacePage();
+  } catch (err) {
+    ws.setError(err);
+  }
 }
 
 function handleDetailUndo() {
@@ -264,12 +276,12 @@ function handleBackPress(): boolean {
       ui.closeMobileLeftDrawer();
       return true;
     }
-    void ws.popMobileWorkspacePage();
+    void handlePopMobilePage();
     return true;
   }
 
   if (ui.mobileBookPage === "search") {
-    void ws.popMobileWorkspacePage();
+    void handlePopMobilePage();
     return true;
   }
 
@@ -277,7 +289,7 @@ function handleBackPress(): boolean {
     return true;
   }
 
-  void ws.goToLobby();
+  void ws.goToLobby().catch((err) => ws.setError(err));
   return true;
 }
 
@@ -317,7 +329,7 @@ defineExpose({
         class="mobile-subpage"
       >
         <header class="subpage-topbar" :class="{ writing: isWritableDetail }">
-          <button class="sub-back-btn" title="返回" @click="ws.popMobileWorkspacePage()">
+          <button class="sub-back-btn" title="返回" @click="handlePopMobilePage">
             <ArrowLeft :size="20" />
           </button>
 
@@ -469,7 +481,7 @@ defineExpose({
       <!-- Level 3C: Full-Screen Book Search & Replace Page -->
       <div v-else :key="activePageKey" class="mobile-subpage">
         <header class="subpage-topbar">
-          <button class="sub-back-btn" title="返回" @click="ws.popMobileWorkspacePage()">
+          <button class="sub-back-btn" title="返回" @click="handlePopMobilePage">
             <ArrowLeft :size="20" />
           </button>
           <span class="sub-title">书内查找</span>

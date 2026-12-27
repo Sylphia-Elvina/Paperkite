@@ -20,6 +20,7 @@ import {
 const props = withDefaults(
   defineProps<{
     modelValue: string;
+    docKey?: string;
     placeholder?: string;
     pureMode?: boolean;
     privacyConfig?: PrivacyEditorConfig;
@@ -73,6 +74,13 @@ watch(
   () => props.placeholder,
   (next) => {
     handle?.setPlaceholderText(next);
+  },
+);
+
+watch(
+  () => props.docKey,
+  () => {
+    handle?.resetDocument(props.modelValue);
   },
 );
 

@@ -49,7 +49,8 @@ describe("useOutlineAndTagActions", () => {
 
   it("orders book outlines and clears active chapter outline when batch clearing", async () => {
     const currentBook = ref<BookMeta | null>(makeBook());
-    const setChapterOutlineContent = vi.fn();
+    const syncChapterOutlineFromTab = vi.fn();
+    const onOutlinesCleared = vi.fn();
     const showToast = vi.fn();
     const notifyMutation = vi.fn();
     apiMocks.saveOutline.mockResolvedValue({ bookId: "bk_1", scope: { chapter: { chapterId: "ch_1" } }, content: "" });
@@ -59,7 +60,8 @@ describe("useOutlineAndTagActions", () => {
       entities: ref<EntityCard[]>([]),
       bookNotes: ref<NoteItem[]>([]),
       currentChapterId: ref<string | null>("ch_1"),
-      setChapterOutlineContent,
+      syncChapterOutlineFromTab,
+      onOutlinesCleared,
       refreshCurrentBookTree: vi.fn().mockResolvedValue(undefined),
       updateTabTitle: vi.fn(),
       closeTab: vi.fn().mockResolvedValue(undefined),
@@ -70,7 +72,8 @@ describe("useOutlineAndTagActions", () => {
     expect(actions.orderedBookOutlines.value.map((o) => o.id)).toEqual(["bo_1", "bo_2"]);
 
     await actions.batchClearOutlines([{ chapter: { chapterId: "ch_1" } }]);
-    expect(setChapterOutlineContent).toHaveBeenCalledWith("ch_1", "");
+    expect(syncChapterOutlineFromTab).toHaveBeenCalledWith("ch_1", "");
+    expect(onOutlinesCleared).toHaveBeenCalledTimes(1);
     expect(notifyMutation).toHaveBeenCalledTimes(1);
   });
 
@@ -83,7 +86,7 @@ describe("useOutlineAndTagActions", () => {
       entities: ref<EntityCard[]>([]),
       bookNotes: ref<NoteItem[]>([]),
       currentChapterId: ref<string | null>(null),
-      setChapterOutlineContent: vi.fn(),
+      syncChapterOutlineFromTab: vi.fn(),
       refreshCurrentBookTree: vi.fn().mockResolvedValue(undefined),
       updateTabTitle: vi.fn(),
       closeTab: vi.fn().mockResolvedValue(undefined),
@@ -123,7 +126,7 @@ describe("useOutlineAndTagActions", () => {
       entities,
       bookNotes: ref<NoteItem[]>([]),
       currentChapterId: ref<string | null>(null),
-      setChapterOutlineContent: vi.fn(),
+      syncChapterOutlineFromTab: vi.fn(),
       refreshCurrentBookTree: vi.fn().mockResolvedValue(undefined),
       updateTabTitle: vi.fn(),
       closeTab: vi.fn().mockResolvedValue(undefined),

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { resolveOutlineTarget } from "@/utils/outlineScope";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Minimize2, X } from "@lucide/vue";
+import { AlertTriangle, FolderOpen, Minimize2, RefreshCw, X } from "@lucide/vue";
 import AppConfirmDialog from "@/components/common/AppConfirmDialog.vue";
 import AppContextMenu from "@/components/common/AppContextMenu.vue";
 import AppTooltip from "@/components/common/AppTooltip.vue";
@@ -15,7 +15,7 @@ import TransferDialog from "@/components/transfer/TransferDialog.vue";
 import TrashModal from "@/components/TrashModal.vue";
 import DesktopStatusBar from "@/components/shell/DesktopStatusBar.vue";
 import DesktopTopBar from "@/components/shell/DesktopTopBar.vue";
-import { getAppInfo, isTauriRuntime, type AppInfo } from "@/api/tauri";
+import { api, getAppInfo, isTauriRuntime, type AppInfo } from "@/api/tauri";
 import { useGlobalImeDomSync } from "@/composables/useAndroidImeState";
 import { useAppBackNavigation } from "@/composables/useAppBackNavigation";
 import type { EntityHoverPayload } from "@/editor/entityHighlight";
@@ -28,6 +28,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import type {
   EntityCard,
   SnapshotModalRequest,
+  StartupStatus,
   WorkspaceSearchMatch,
 } from "@/types/models";
 import { buildEditableContextMenu } from "@/utils/editorContextMenu";
@@ -44,6 +45,8 @@ const launcher = useModalLauncherStore();
 useGlobalImeDomSync();
 
 const appInfo = ref<AppInfo | null>(null);
+const startupStatus = ref<StartupStatus | null>(null);
+const rebuildingIndex = ref(false);
 const bookWorkspaceRef = ref<InstanceType<typeof BookWorkspaceView> | null>(null);
 
 const surfaceTransitionName = computed(() => {
@@ -168,7 +171,6 @@ async function openSnapshotModal(request?: SnapshotModalRequest) {
     ws.showToast("请先打开章节、大纲或笔记后再查看历史快照");
     return;
   }
-  await ws.flushPendingSaves();
   await launcher.openSnapshotModal({
     targetKind: "chapter",
     bookId: ws.currentBook.id,
@@ -283,19 +285,25 @@ async function handleTopbarDblClick(event: MouseEvent) {
 async function handleVisibilityChange() {
   // Desktop handles exit sync via window close interception; only mobile uses background hook.
   const isMobilePlatform =
-    appInfo.value?.platform === "android" || appInfo.value?.platform === "ios";
+    appInfo.value?.platform === "android" ||
+    appInfo.value?.platform === "ios" ||
+    (!appInfo.value && ui.isMobileViewport);
   if (!isMobilePlatform) return;
-  if (document.visibilityState === "hidden" && sync.isConfigured && sync.config?.autoSync) {
+  if (document.visibilityState === "hidden") {
     await ws.flushPendingSaves();
-    void sync.syncBeforeLeave(5000);
+    if (sync.isConfigured && sync.config?.autoSync) {
+      void sync.syncBeforeLeave(5000);
+    }
   }
 }
 
 async function handleGlobalKeydown(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
-    await ws.flushPendingSaves();
-    ws.showToast("已保存当前内容");
+    const ok = await ws.flushPendingSaves();
+    if (ok) {
+      ws.showToast("已保存当前内容");
+    }
   } else if (
     (event.ctrlKey || event.metaKey) &&
     event.shiftKey &&
@@ -326,6 +334,47 @@ function handleRootContextMenu(event: MouseEvent) {
   }
 }
 
+async function initializeRuntimeStores() {
+  await ws.init();
+  sync.setAfterRemoteChangeCallback(async () => {
+    await ws.reloadAfterSync();
+  });
+  unregisterMutation?.();
+  unregisterMutation = ws.registerMutationListener((kind) => {
+    sync.notifyLocalChange(kind);
+  });
+  await sync.init();
+}
+
+async function handleRebuildWorkspaceIndex() {
+  if (rebuildingIndex.value) return;
+  rebuildingIndex.value = true;
+  try {
+    await api.rebuildWorkspaceIndex();
+    startupStatus.value = await api.getStartupStatus();
+    if (startupStatus.value.ok) {
+      await initializeRuntimeStores();
+      ws.showToast("已备份损坏索引并成功重建工作区书目");
+    }
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    rebuildingIndex.value = false;
+  }
+}
+
+async function handleOpenRecoveryFolder(kind: "workspace" | "logs") {
+  try {
+    if (kind === "workspace") {
+      await api.openWorkspaceFolder();
+    } else {
+      await api.openLogsFolder();
+    }
+  } catch (err) {
+    ws.setError(err);
+  }
+}
+
 onMounted(async () => {
   window.addEventListener("keydown", handleGlobalKeydown);
   document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -334,14 +383,18 @@ onMounted(async () => {
   } catch {
     appInfo.value = null;
   }
-  await ws.init();
-  sync.setAfterRemoteChangeCallback(async () => {
-    await ws.reloadAfterSync();
-  });
-  unregisterMutation = ws.registerMutationListener((kind) => {
-    sync.notifyLocalChange(kind);
-  });
-  await sync.init();
+
+  if (isTauriRuntime()) {
+    try {
+      startupStatus.value = await api.getStartupStatus();
+    } catch {
+      startupStatus.value = null;
+    }
+  }
+
+  if (!startupStatus.value || startupStatus.value.ok) {
+    await initializeRuntimeStores();
+  }
 
   if (
     isTauriRuntime() &&
@@ -354,14 +407,32 @@ onMounted(async () => {
         if (isClosingWindow) return;
         event.preventDefault();
         isClosingWindow = true;
+        let shouldDestroy = true;
         try {
-          await ws.flushPendingSaves();
+          const flushedOk = await ws.flushPendingSaves();
+          if (!flushedOk) {
+            const forceExit = await dialog.confirm({
+              title: "存在未保存成功的内容",
+              message: "当前有修改尚未写入磁盘，强制退出可能导致最新编辑丢失。是否仍要强制退出？",
+              confirmText: "仍要退出",
+              cancelText: "返回保存",
+              danger: true,
+            });
+            if (!forceExit) {
+              shouldDestroy = false;
+              return;
+            }
+          }
           if (sync.isConfigured && sync.config?.autoSync && sync.dirtySinceLastSync) {
             ws.showToast("正在退出前同步最新稿件…");
             await sync.syncBeforeLeave(5000);
           }
         } finally {
-          await win.destroy();
+          if (shouldDestroy) {
+            await win.destroy();
+          } else {
+            isClosingWindow = false;
+          }
         }
       });
     } catch {
@@ -404,9 +475,65 @@ onBeforeUnmount(() => {
       </button>
     </template>
 
-    <!-- Main View Surface: View 1 (Lobby) vs View 2 (Book Writing Workspace) -->
+    <!-- Main View Surface: Degraded Startup Recovery vs Lobby / Book Workspace -->
     <div class="surface-body">
-      <Transition :name="surfaceTransitionName">
+      <div v-if="startupStatus && !startupStatus.ok" class="startup-recovery-screen">
+        <div class="startup-recovery-card">
+          <div class="recovery-head">
+            <AlertTriangle :size="22" class="recovery-icon" />
+            <div class="recovery-titles">
+              <h2>工作区初始化异常，已进入安全保护模式</h2>
+              <span v-if="startupStatus.errorCode" class="recovery-code">
+                错误码：{{ startupStatus.errorCode }}
+              </span>
+            </div>
+          </div>
+
+          <p class="recovery-msg">
+            {{ startupStatus.errorMessage || "工作区索引文件无法正常读取，已暂停自动写入以保护本地稿件。" }}
+          </p>
+
+          <div v-if="startupStatus.workspacePath" class="recovery-path">
+            <span>工作区路径</span>
+            <code>{{ startupStatus.workspacePath }}</code>
+          </div>
+
+          <p v-if="!startupStatus.canRebuildIndex" class="recovery-hint">
+            当前工作区由更高版本的纸鸢创建，为避免降级覆写数据，请升级至最新版本后再打开。
+          </p>
+
+          <div class="recovery-actions">
+            <button
+              v-if="startupStatus.canRebuildIndex"
+              type="button"
+              class="recovery-btn primary"
+              :disabled="rebuildingIndex"
+              @click="handleRebuildWorkspaceIndex"
+            >
+              <RefreshCw :size="15" :class="{ spin: rebuildingIndex }" />
+              <span>{{ rebuildingIndex ? "正在重建索引…" : "备份损坏索引并自动重建" }}</span>
+            </button>
+            <button
+              type="button"
+              class="recovery-btn"
+              @click="handleOpenRecoveryFolder('workspace')"
+            >
+              <FolderOpen :size="15" />
+              <span>打开工作区目录</span>
+            </button>
+            <button
+              type="button"
+              class="recovery-btn"
+              @click="handleOpenRecoveryFolder('logs')"
+            >
+              <FolderOpen :size="15" />
+              <span>打开日志目录</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <Transition v-else :name="surfaceTransitionName">
         <LobbyView
           v-if="ui.surface === 'lobby'"
           key="lobby"
@@ -646,6 +773,140 @@ onBeforeUnmount(() => {
 
 .toast-action-btn:hover {
   opacity: 0.9;
+}
+
+/* Startup Degraded Recovery */
+.startup-recovery-screen {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow-y: auto;
+}
+
+.startup-recovery-card {
+  width: 100%;
+  max-width: 540px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 24px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+.recovery-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.recovery-icon {
+  color: var(--status-warn);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.recovery-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recovery-titles h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.recovery-code {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.recovery-msg,
+.recovery-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.recovery-path {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.recovery-path span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.recovery-path code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.recovery-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.recovery-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.recovery-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.recovery-btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.recovery-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.recovery-btn .spin {
+  animation: recovery-spin 1s linear infinite;
+}
+
+@keyframes recovery-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 @media (max-width: 767px) {

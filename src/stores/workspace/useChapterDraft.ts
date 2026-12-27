@@ -1,5 +1,6 @@
 import { computed, ref, type Ref } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import { useAutoSaveController } from "@/composables/useAutoSaveController";
 import { formatErrorMessage } from "@/utils/error";
 import { countNovelWords } from "@/utils/wordCount";
 import type {
@@ -34,21 +35,24 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
   const currentChapterId = ref<string | null>(null);
   const chapterContent = ref("");
   const chapterOutline = ref("");
-  const saveState = ref<"saved" | "saving" | "dirty">("saved");
-  const outlineSaveState = ref<"saved" | "saving" | "dirty">("saved");
 
   const dailyStats = ref<DailyStatsLog | null>(null);
   const todayNetWords = ref(0);
   const todayActiveSeconds = ref(0);
 
-  let chapterSaveTimer: number | null = null;
-  let outlineSaveTimer: number | null = null;
   let chapterDirtySinceLeave = false;
+  let chapterLoadSeq = 0;
 
   // Active typing duration tracker (counts seconds while typing within 30s idle window)
   let pendingActiveSeconds = 0;
   let lastActivityMs = 0;
   let activityTickTimer: number | null = null;
+
+  function takePendingActiveSeconds(): number {
+    const secs = pendingActiveSeconds;
+    pendingActiveSeconds = 0;
+    return secs;
+  }
 
   function touchWritingActivity() {
     lastActivityMs = Date.now();
@@ -72,6 +76,88 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     }
   }
 
+  const chapterSaver = useAutoSaveController({
+    delayMs: 2000,
+    canSave: () =>
+      isTauriRuntime() && Boolean(deps.currentBook.value && currentChapterId.value),
+    capture: () => ({
+      bookId: deps.currentBook.value!.id,
+      chapterId: currentChapterId.value!,
+      content: chapterContent.value,
+      secsToSend: takePendingActiveSeconds(),
+    }),
+    persist: async (snap) => {
+      const res = await api.saveChapter(
+        snap.bookId,
+        snap.chapterId,
+        snap.content,
+        snap.secsToSend,
+      );
+      if (deps.currentBook.value?.id === snap.bookId) {
+        const target = deps.currentBook.value.chapters.find((c) => c.id === snap.chapterId);
+        if (target) {
+          target.wordCount = res.chapter.wordCount;
+          target.updatedAt = res.chapter.updatedAt;
+        }
+        todayNetWords.value = res.todayNetWords;
+      }
+      if (deps.workspace.value) {
+        const wsBook = deps.workspace.value.books.find((b) => b.id === snap.bookId);
+        if (wsBook) {
+          wsBook.totalWords = res.totalBookWords;
+          wsBook.updatedAt = res.chapter.updatedAt;
+        }
+      }
+      deps.notifyMutation("typing");
+      if (
+        res.snapshotCreated &&
+        deps.currentBook.value?.id === snap.bookId &&
+        currentChapterId.value === snap.chapterId
+      ) {
+        try {
+          const list = await api.listSnapshots(snap.bookId, snap.chapterId);
+          if (
+            deps.currentBook.value?.id === snap.bookId &&
+            currentChapterId.value === snap.chapterId
+          ) {
+            deps.snapshots.value = list;
+          }
+        } catch {
+          // Non-fatal snapshot list refresh failure must not mark chapter save as failed
+        }
+      }
+    },
+    onError: (err, snap) => {
+      pendingActiveSeconds += snap.secsToSend;
+      deps.errorMessage.value = formatErrorMessage(err);
+    },
+  });
+
+  const outlineSaver = useAutoSaveController({
+    delayMs: 2000,
+    canSave: () =>
+      isTauriRuntime() && Boolean(deps.currentBook.value && currentChapterId.value),
+    capture: () => ({
+      bookId: deps.currentBook.value!.id,
+      chapterId: currentChapterId.value!,
+      content: chapterOutline.value,
+    }),
+    persist: async (snap) => {
+      await api.saveOutline(
+        snap.bookId,
+        { chapter: { chapterId: snap.chapterId } },
+        snap.content,
+      );
+      deps.notifyMutation("typing");
+    },
+    onError: (err) => {
+      deps.errorMessage.value = formatErrorMessage(err);
+    },
+  });
+
+  const saveState = chapterSaver.saveState;
+  const outlineSaveState = outlineSaver.saveState;
+
   function applyDailyStats(stats: DailyStatsLog) {
     dailyStats.value = stats;
     const today = getTodayKey();
@@ -81,6 +167,10 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
   }
 
   function clearActiveChapterState() {
+    chapterLoadSeq += 1;
+    chapterSaver.reset("saved");
+    outlineSaver.reset("saved");
+    chapterDirtySinceLeave = false;
     currentChapterId.value = null;
     chapterContent.value = "";
     chapterOutline.value = "";
@@ -122,136 +212,96 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     return Math.round(todayNetWords.value / (todayActiveSeconds.value / 60));
   });
 
-  async function saveCurrentChapterNow() {
-    if (!isTauriRuntime() || !deps.currentBook.value || !currentChapterId.value) return;
-    saveState.value = "saving";
-    const secsToSend = pendingActiveSeconds;
-    pendingActiveSeconds = 0;
-    try {
-      const bookId = deps.currentBook.value.id;
-      const chapterId = currentChapterId.value;
-      const res = await api.saveChapter(bookId, chapterId, chapterContent.value, secsToSend);
-      const target = deps.currentBook.value.chapters.find((c) => c.id === chapterId);
-      if (target) {
-        target.wordCount = res.chapter.wordCount;
-        target.updatedAt = res.chapter.updatedAt;
-      }
-      if (deps.workspace.value) {
-        const wsBook = deps.workspace.value.books.find((b) => b.id === bookId);
-        if (wsBook) {
-          wsBook.totalWords = res.totalBookWords;
-          wsBook.updatedAt = res.chapter.updatedAt;
-        }
-      }
-      todayNetWords.value = res.todayNetWords;
-      saveState.value = "saved";
-      if (res.snapshotCreated) {
-        deps.snapshots.value = await api.listSnapshots(bookId, chapterId);
-      }
-      deps.notifyMutation("typing");
-    } catch (err) {
-      pendingActiveSeconds += secsToSend;
-      saveState.value = "dirty";
-      deps.errorMessage.value = formatErrorMessage(err);
-    }
+  async function saveCurrentChapterNow(): Promise<boolean> {
+    return chapterSaver.saveNow();
   }
 
-  async function saveCurrentOutlineNow() {
-    if (!isTauriRuntime() || !deps.currentBook.value || !currentChapterId.value) return;
-    outlineSaveState.value = "saving";
-    try {
-      await api.saveOutline(
-        deps.currentBook.value.id,
-        { chapter: { chapterId: currentChapterId.value } },
-        chapterOutline.value,
-      );
-      outlineSaveState.value = "saved";
-      deps.notifyMutation("typing");
-    } catch (err) {
-      outlineSaveState.value = "dirty";
-      deps.errorMessage.value = formatErrorMessage(err);
-    }
+  async function saveCurrentOutlineNow(): Promise<boolean> {
+    return outlineSaver.saveNow();
   }
 
-  async function flushPendingSaves() {
-    if (chapterSaveTimer !== null) {
-      window.clearTimeout(chapterSaveTimer);
-      chapterSaveTimer = null;
-      await saveCurrentChapterNow();
-    }
-    if (outlineSaveTimer !== null) {
-      window.clearTimeout(outlineSaveTimer);
-      outlineSaveTimer = null;
-      await saveCurrentOutlineNow();
-    }
+  async function flushPendingSaves(): Promise<boolean> {
+    const [chOk, outOk] = await Promise.all([chapterSaver.flush(), outlineSaver.flush()]);
+    return chOk && outOk;
   }
 
-  async function flushAndNotifyLeaveIfDirty() {
+  async function flushAndNotifyLeaveIfDirty(): Promise<boolean> {
     const hadPending =
-      chapterSaveTimer !== null || outlineSaveTimer !== null || chapterDirtySinceLeave;
-    await flushPendingSaves();
-    if (hadPending) {
+      chapterSaver.hasPending() || outlineSaver.hasPending() || chapterDirtySinceLeave;
+    const ok = await flushPendingSaves();
+    if (ok && hadPending) {
       chapterDirtySinceLeave = false;
       deps.notifyMutation("leave");
     }
+    return ok;
   }
 
   async function selectChapter(chapterId: string) {
     if (!deps.currentBook.value) return;
-    if (currentChapterId.value === chapterId && saveState.value === "dirty") {
+    if (
+      currentChapterId.value === chapterId &&
+      (chapterSaver.hasPending() || outlineSaver.hasPending())
+    ) {
       return;
     }
     const leavingChapter =
       currentChapterId.value !== null && currentChapterId.value !== chapterId;
-    if (leavingChapter) {
-      await flushAndNotifyLeaveIfDirty();
-    } else {
-      await flushPendingSaves();
+    const flushed = leavingChapter
+      ? await flushAndNotifyLeaveIfDirty()
+      : await flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前章节保存失败，已中止切换以防丢稿，请重试保存");
     }
+
+    const seq = ++chapterLoadSeq;
     const bookId = deps.currentBook.value.id;
-    const [chDoc, outlineDoc, snapList] = await Promise.all([
+    const [chDoc, outlineDoc] = await Promise.all([
       api.readChapter(bookId, chapterId),
       api.readOutline(bookId, { chapter: { chapterId } }),
-      api.listSnapshots(bookId, chapterId),
     ]);
+    if (seq !== chapterLoadSeq || deps.currentBook.value?.id !== bookId) {
+      return;
+    }
     currentChapterId.value = chapterId;
     chapterContent.value = chDoc.content;
     chapterOutline.value = outlineDoc.content;
-    deps.snapshots.value = snapList;
-    saveState.value = "saved";
-    outlineSaveState.value = "saved";
+    chapterSaver.reset("saved");
+    outlineSaver.reset("saved");
+    chapterDirtySinceLeave = false;
+
+    try {
+      const snapList = await api.listSnapshots(bookId, chapterId);
+      if (seq === chapterLoadSeq && deps.currentBook.value?.id === bookId && currentChapterId.value === chapterId) {
+        deps.snapshots.value = snapList;
+      }
+    } catch {
+      // Non-fatal: snapshot list lookup failure must not block chapter loading.
+      if (seq === chapterLoadSeq && deps.currentBook.value?.id === bookId && currentChapterId.value === chapterId) {
+        deps.snapshots.value = [];
+      }
+    }
   }
 
   function updateChapterDraft(nextContent: string) {
     chapterContent.value = nextContent;
     touchWritingActivity();
     if (!isTauriRuntime() || !deps.currentBook.value || !currentChapterId.value) return;
-    saveState.value = "dirty";
     chapterDirtySinceLeave = true;
-    if (chapterSaveTimer !== null) window.clearTimeout(chapterSaveTimer);
-    chapterSaveTimer = window.setTimeout(() => {
-      chapterSaveTimer = null;
-      void saveCurrentChapterNow();
-    }, 2000);
+    chapterSaver.markDirty();
   }
 
   function updateChapterOutlineDraft(nextContent: string) {
     chapterOutline.value = nextContent;
     touchWritingActivity();
     if (!isTauriRuntime() || !deps.currentBook.value || !currentChapterId.value) return;
-    outlineSaveState.value = "dirty";
     chapterDirtySinceLeave = true;
-    if (outlineSaveTimer !== null) window.clearTimeout(outlineSaveTimer);
-    outlineSaveTimer = window.setTimeout(() => {
-      outlineSaveTimer = null;
-      void saveCurrentOutlineNow();
-    }, 2000);
+    outlineSaver.markDirty();
   }
 
   function syncChapterOutlineFromTab(chapterId: string, content: string) {
     if (currentChapterId.value === chapterId) {
+      outlineSaver.reset("saved");
       chapterOutline.value = content;
-      outlineSaveState.value = "saved";
     }
   }
 
@@ -262,8 +312,8 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
   }
 
   function applyRestoredChapterContent(content: string) {
+    chapterSaver.reset("saved");
     chapterContent.value = content;
-    saveState.value = "saved";
   }
 
   return {
@@ -273,6 +323,8 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     chapterOutline,
     saveState,
     outlineSaveState,
+    chapterEditVersion: chapterSaver.editVersion,
+    outlineEditVersion: outlineSaver.editVersion,
     dailyStats,
     todayNetWords,
     todayActiveSeconds,
