@@ -57,6 +57,7 @@
   /* Entity highlight tokens */
   --entity-character-bg: rgba(79, 70, 229, 0.09);
   --entity-character-line: rgba(79, 70, 229, 0.45);
+  --entity-character-fg: var(--accent);
   --entity-location-bg: rgba(14, 165, 233, 0.09);
   --entity-location-line: rgba(14, 165, 233, 0.45);
   --entity-location-fg: #0284c7;
@@ -104,6 +105,7 @@
 
   --entity-character-bg: rgba(180, 83, 9, 0.1);
   --entity-character-line: rgba(180, 83, 9, 0.48);
+  --entity-character-fg: var(--accent);
   --entity-location-bg: rgba(14, 116, 144, 0.1);
   --entity-location-line: rgba(14, 116, 144, 0.48);
   --entity-location-fg: #0e7490;
@@ -151,6 +153,7 @@
 
   --entity-character-bg: rgba(129, 140, 248, 0.14);
   --entity-character-line: rgba(129, 140, 248, 0.55);
+  --entity-character-fg: var(--accent);
   --entity-location-bg: rgba(56, 189, 248, 0.14);
   --entity-location-line: rgba(56, 189, 248, 0.55);
   --entity-location-fg: #38bdf8;

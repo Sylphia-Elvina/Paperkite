@@ -61,7 +61,7 @@ function onHeadTouchEnd() {
         <div class="sheet-handle" />
         <div class="entity-title-row">
           <div class="title-left">
-            <span class="icon-badge" :class="`tone-${card.colorToken || 'character'}`">
+            <span class="icon-badge pk-entity-tone" :class="`tone-${card.colorToken || 'character'}`">
               <component :is="resolveEntityIcon(card.icon)" :size="15" />
             </span>
             <h3>{{ card.name }}</h3>
@@ -173,24 +173,7 @@ function onHeadTouchEnd() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
-  color: var(--accent);
   flex-shrink: 0;
-}
-
-.icon-badge.tone-location {
-  background: var(--entity-location-bg);
-  color: var(--entity-location-fg);
-}
-
-.icon-badge.tone-faction {
-  background: var(--entity-faction-bg);
-  color: var(--entity-faction-fg);
-}
-
-.icon-badge.tone-artifact {
-  background: var(--entity-artifact-bg);
-  color: var(--entity-artifact-fg);
 }
 
 .title-left h3 {

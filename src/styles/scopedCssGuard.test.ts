@@ -63,9 +63,18 @@ describe("Vue SFC scoped CSS regression guard", () => {
   });
 
   it("defines entity foreground color tokens across light, paper, and dark themes", () => {
-    for (const token of ["--entity-location-fg", "--entity-faction-fg", "--entity-artifact-fg"]) {
+    for (const token of [
+      "--entity-character-fg",
+      "--entity-location-fg",
+      "--entity-faction-fg",
+      "--entity-artifact-fg",
+    ]) {
       const matches = tokensCss.match(new RegExp(`${token}:`, "g")) ?? [];
       expect(matches.length).toBe(3);
     }
+
+    const sidebarVue = vueSources["../components/workspace/EntityListSidebar.vue"];
+    expect(sidebarVue).toContain("pk-entity-tone");
+    expect(sidebarVue).not.toMatch(/--hl-|tone-place|tone-item/);
   });
 });

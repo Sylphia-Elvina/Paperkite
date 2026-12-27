@@ -51,7 +51,7 @@ const excerpt = computed(() => {
   >
     <div class="pop-header">
       <div class="pop-title-row">
-        <span class="pop-icon-box" :class="`tone-${card.colorToken || 'character'}`">
+        <span class="pop-icon-box pk-entity-tone" :class="`tone-${card.colorToken || 'character'}`">
           <component :is="resolveEntityIcon(card.icon)" :size="13" />
         </span>
         <span class="pop-name">{{ card.name }}</span>
@@ -131,24 +131,7 @@ const excerpt = computed(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
-  color: var(--accent);
   flex-shrink: 0;
-}
-
-.pop-icon-box.tone-location {
-  background: var(--entity-location-bg);
-  color: var(--entity-location-fg);
-}
-
-.pop-icon-box.tone-faction {
-  background: var(--entity-faction-bg);
-  color: var(--entity-faction-fg);
-}
-
-.pop-icon-box.tone-artifact {
-  background: var(--entity-artifact-bg);
-  color: var(--entity-artifact-fg);
 }
 
 .pop-name {

@@ -364,7 +364,7 @@ defineExpose({
           <CheckSquare v-if="selection.isSelected(card.id)" :size="16" />
           <Square v-else :size="16" />
         </span>
-        <div class="row-icon-box" :class="`tone-${card.colorToken || 'character'}`">
+        <div class="row-icon-box pk-entity-tone" :class="`tone-${card.colorToken || 'character'}`">
           <component :is="resolveEntityIcon(card.icon)" :size="14" />
         </div>
         <div class="row-content">
@@ -456,25 +456,5 @@ defineExpose({
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-}
-
-.row-icon-box.tone-character {
-  background: var(--hl-character-bg, rgba(37, 99, 235, 0.12));
-  color: var(--hl-character-fg, #2563eb);
-}
-
-.row-icon-box.tone-place {
-  background: var(--hl-place-bg, rgba(5, 150, 105, 0.12));
-  color: var(--hl-place-fg, #059669);
-}
-
-.row-icon-box.tone-item {
-  background: var(--hl-item-bg, rgba(217, 119, 6, 0.12));
-  color: var(--hl-item-fg, #d97706);
-}
-
-.row-icon-box.tone-faction {
-  background: var(--hl-faction-bg, rgba(124, 58, 237, 0.12));
-  color: var(--hl-faction-fg, #7c3aed);
 }
 </style>

@@ -227,6 +227,14 @@ function loadPrivacySettings(): PrivacyModeSettings {
 function applyThemeToDom(mode: ThemeMode) {
   if (typeof document === "undefined") return;
   document.documentElement.dataset.theme = mode;
+  if (typeof window !== "undefined") {
+    const surfaceBridge = (
+      window as unknown as {
+        __paperkiteAndroidSurface?: { setTheme?: (theme: string) => void };
+      }
+    ).__paperkiteAndroidSurface;
+    surfaceBridge?.setTheme?.(mode);
+  }
 }
 
 function applyTypographyToDom(settings: TypographySettings) {

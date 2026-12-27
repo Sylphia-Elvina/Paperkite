@@ -121,7 +121,7 @@ defineExpose({
         <span class="field-lbl">图标</span>
         <button
           type="button"
-          class="icon-trigger-btn"
+          class="icon-trigger-btn pk-entity-tone"
           :class="`tone-${colorToken || 'character'}`"
           title="选择设定图标与配色"
           @click="showIconPicker = !showIconPicker"
@@ -261,26 +261,6 @@ defineExpose({
 </template>
 
 <style scoped>
-.tone-character {
-  background: var(--entity-character-bg);
-  color: var(--accent);
-}
-
-.tone-location {
-  background: var(--entity-location-bg);
-  color: var(--entity-location-fg);
-}
-
-.tone-faction {
-  background: var(--entity-faction-bg);
-  color: var(--entity-faction-fg);
-}
-
-.tone-artifact {
-  background: var(--entity-artifact-bg);
-  color: var(--entity-artifact-fg);
-}
-
 .section-box {
   display: flex;
   flex-direction: column;

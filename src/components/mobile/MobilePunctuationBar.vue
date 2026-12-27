@@ -208,7 +208,7 @@ function removePunctuation(idx: number) {
     <Transition name="pk-pop-up">
       <button
         v-if="cursorEntityCard && !ui.pureMode && !ui.isPrivacyActive"
-        class="entity-capsule"
+        class="entity-capsule pk-entity-tone"
         :class="`tone-${cursorEntityCard.colorToken || 'character'}`"
         type="button"
         @pointerdown.prevent
@@ -360,7 +360,7 @@ function removePunctuation(idx: number) {
   background: var(--bg-chrome);
 }
 
-.entity-capsule {
+.entity-capsule.pk-entity-tone {
   position: absolute;
   left: 12px;
   bottom: calc(100% + 8px);
@@ -371,7 +371,7 @@ function removePunctuation(idx: number) {
   padding: 6px 12px;
   border-radius: 999px;
   background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--pk-tone-line);
   box-shadow: var(--shadow-popover);
   font-size: 12.5px;
   color: var(--text-primary);
@@ -383,7 +383,7 @@ function removePunctuation(idx: number) {
 }
 
 .cap-icon {
-  color: var(--accent);
+  color: var(--pk-tone-fg);
   flex-shrink: 0;
 }
 
@@ -395,7 +395,7 @@ function removePunctuation(idx: number) {
 }
 
 .cap-arrow {
-  color: var(--accent);
+  color: var(--pk-tone-fg);
   flex-shrink: 0;
 }
 

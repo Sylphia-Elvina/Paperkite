@@ -27,7 +27,7 @@ const renderedDetailHtml = computed(() => renderSafeMarkdown(props.detailMarkdow
 
 <template>
   <section class="archive-hero">
-    <div class="archive-icon-badge" :class="`tone-${colorToken || 'character'}`">
+    <div class="archive-icon-badge pk-entity-tone" :class="`tone-${colorToken || 'character'}`">
       <component :is="resolveEntityIcon(icon)" :size="24" />
     </div>
 
@@ -51,7 +51,7 @@ const renderedDetailHtml = computed(() => renderSafeMarkdown(props.detailMarkdow
       <div class="archive-highlight-row">
         <span
           v-if="highlightEnabled"
-          class="highlight-badge is-on"
+          class="highlight-badge is-on pk-entity-tone"
           :class="`tone-${colorToken || 'character'}`"
         >
           <Sparkles :size="12" />
@@ -87,26 +87,6 @@ const renderedDetailHtml = computed(() => renderSafeMarkdown(props.detailMarkdow
 </template>
 
 <style scoped>
-.tone-character {
-  background: var(--entity-character-bg);
-  color: var(--accent);
-}
-
-.tone-location {
-  background: var(--entity-location-bg);
-  color: var(--entity-location-fg);
-}
-
-.tone-faction {
-  background: var(--entity-faction-bg);
-  color: var(--entity-faction-fg);
-}
-
-.tone-artifact {
-  background: var(--entity-artifact-bg);
-  color: var(--entity-artifact-fg);
-}
-
 .archive-hero {
   display: flex;
   align-items: flex-start;
@@ -122,23 +102,7 @@ const renderedDetailHtml = computed(() => renderSafeMarkdown(props.detailMarkdow
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border: 1px solid var(--border-subtle);
-}
-
-.archive-icon-badge.tone-character {
-  border-color: var(--entity-character-line);
-}
-
-.archive-icon-badge.tone-location {
-  border-color: var(--entity-location-line);
-}
-
-.archive-icon-badge.tone-faction {
-  border-color: var(--entity-faction-line);
-}
-
-.archive-icon-badge.tone-artifact {
-  border-color: var(--entity-artifact-line);
+  border: 1px solid var(--pk-tone-line);
 }
 
 .archive-hero-body {

@@ -100,6 +100,33 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
   display: none;
 }
 
+/* ==================== Shared Entity Tone Surfaces ==================== */
+.pk-entity-tone {
+  --pk-tone-bg: var(--entity-character-bg);
+  --pk-tone-fg: var(--entity-character-fg);
+  --pk-tone-line: var(--entity-character-line);
+  background: var(--pk-tone-bg);
+  color: var(--pk-tone-fg);
+}
+
+.pk-entity-tone.tone-location {
+  --pk-tone-bg: var(--entity-location-bg);
+  --pk-tone-fg: var(--entity-location-fg);
+  --pk-tone-line: var(--entity-location-line);
+}
+
+.pk-entity-tone.tone-faction {
+  --pk-tone-bg: var(--entity-faction-bg);
+  --pk-tone-fg: var(--entity-faction-fg);
+  --pk-tone-line: var(--entity-faction-line);
+}
+
+.pk-entity-tone.tone-artifact {
+  --pk-tone-bg: var(--entity-artifact-bg);
+  --pk-tone-fg: var(--entity-artifact-fg);
+  --pk-tone-line: var(--entity-artifact-line);
+}
+
 /* ==================== Shared Smooth Motion System ==================== */
 /* 1. Native-feel Navigation Page Push / Pop (260ms smooth ease-out with subtle parallax) */
 .pk-page-forward-enter-active,

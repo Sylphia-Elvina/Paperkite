@@ -1,9 +1,12 @@
 package io.paperkite.ime
 
 import android.app.Activity
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.View
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -15,11 +18,26 @@ import app.tauri.plugin.Plugin
 @TauriPlugin
 class PaperkiteAndroidImePlugin(private val activity: Activity) : Plugin(activity) {
     private var lastDispatchedImeOpen: Boolean? = null
+    private var lastAppliedSurfaceColor: Int? = null
+
+    private inner class SurfaceBridge(private val webView: WebView) {
+        @JavascriptInterface
+        fun setTheme(theme: String?) {
+            val color = resolveThemeColor(theme)
+            activity.runOnUiThread {
+                applySurfaceColor(webView, color)
+            }
+        }
+    }
 
     override fun load(webView: WebView) {
         super.load(webView)
         activity.runOnUiThread {
             lastDispatchedImeOpen = null
+            lastAppliedSurfaceColor = null
+            webView.addJavascriptInterface(SurfaceBridge(webView), "__paperkiteAndroidSurface")
+            webView.post { syncSurfaceColorFromDom(webView) }
+
             @Suppress("DEPRECATION")
             activity.window.setSoftInputMode(
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -102,11 +120,39 @@ class PaperkiteAndroidImePlugin(private val activity: Activity) : Plugin(activit
             return
         }
         lastDispatchedImeOpen = imeOpen
+        syncSurfaceColorFromDom(webView)
         val flag = if (imeOpen) "true" else "false"
         val attr = if (imeOpen) "1" else "0"
         webView.evaluateJavascript(
             "(function(){try{document.documentElement.dataset.paperkiteImeOpen='$attr';if(typeof window.__paperkiteSetImeOpen==='function'){window.__paperkiteSetImeOpen($flag);}}catch(e){}})();",
             null
         )
+    }
+
+    private fun resolveThemeColor(theme: String?): Int {
+        return when (theme?.trim()?.trim('"')) {
+            "dark" -> 0xFF18191B.toInt()
+            "paper" -> 0xFFFBF6EC.toInt()
+            else -> Color.WHITE
+        }
+    }
+
+    private fun applySurfaceColor(webView: WebView, color: Int) {
+        if (lastAppliedSurfaceColor == color) {
+            return
+        }
+        lastAppliedSurfaceColor = color
+        activity.window.setBackgroundDrawable(ColorDrawable(color))
+        activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(color)
+        webView.setBackgroundColor(color)
+    }
+
+    private fun syncSurfaceColorFromDom(webView: WebView) {
+        webView.evaluateJavascript(
+            "(function(){try{return document.documentElement.dataset.theme||'light';}catch(e){return 'light';}})();"
+        ) { raw ->
+            val color = resolveThemeColor(raw)
+            applySurfaceColor(webView, color)
+        }
     }
 }
