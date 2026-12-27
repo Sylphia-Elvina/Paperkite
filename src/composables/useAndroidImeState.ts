@@ -94,11 +94,12 @@ export function useAndroidImeState(): DeepReadonly<Ref<boolean>> {
   return readonly(nativeImeOpen);
 }
 
-function isEditableElement(el: Element | null): boolean {
+export function isEditableElement(el: Element | null): boolean {
   if (!el) return false;
   const tag = el.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA") return true;
-  return (el as HTMLElement).isContentEditable === true;
+  const htmlEl = el as HTMLElement & { editContext?: unknown };
+  return htmlEl.isContentEditable === true || Boolean(htmlEl.editContext);
 }
 
 /**

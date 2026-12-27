@@ -132,7 +132,11 @@ function selectLobbyTab(tab: LobbyTab) {
     </main>
 
     <!-- Mobile Bottom 3-Tab Bar -->
-    <nav v-if="ui.isMobileViewport" class="mobile-bottom-nav" aria-label="移动端主导航">
+    <nav
+      v-if="ui.isMobileViewport"
+      class="mobile-bottom-nav pk-ime-hide-bar"
+      aria-label="移动端主导航"
+    >
       <button
         v-for="item in navItems"
         :key="item.id"
@@ -245,11 +249,6 @@ function selectLobbyTab(tab: LobbyTab) {
   border-top: 1px solid var(--border-subtle);
   padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
   user-select: none;
-}
-
-:global(html[data-paperkite-ime-open="1"]) .mobile-bottom-nav,
-:global(html[data-paperkite-ime-visible="1"]) .mobile-bottom-nav {
-  display: none;
 }
 
 .mb-nav-btn {

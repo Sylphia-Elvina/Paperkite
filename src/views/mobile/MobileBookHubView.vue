@@ -403,7 +403,7 @@ defineExpose({
     </main>
 
     <!-- Bottom 4-Tab Navigation Bar: Book / Entities / Outlines / Notes -->
-    <nav class="hub-bottom-nav" aria-label="书籍主导航">
+    <nav class="hub-bottom-nav pk-ime-hide-bar" aria-label="书籍主导航">
       <button
         v-for="item in navItems"
         :key="item.id"
@@ -802,11 +802,6 @@ defineExpose({
   border-top: 1px solid var(--border-subtle);
   padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
   user-select: none;
-}
-
-:global(html[data-paperkite-ime-open="1"]) .hub-bottom-nav,
-:global(html[data-paperkite-ime-visible="1"]) .hub-bottom-nav {
-  display: none;
 }
 
 .hub-nav-btn {

@@ -138,17 +138,17 @@ const excerpt = computed(() => {
 
 .pop-icon-box.tone-location {
   background: var(--entity-location-bg);
-  color: #0284c7;
+  color: var(--entity-location-fg);
 }
 
 .pop-icon-box.tone-faction {
   background: var(--entity-faction-bg);
-  color: #059669;
+  color: var(--entity-faction-fg);
 }
 
 .pop-icon-box.tone-artifact {
   background: var(--entity-artifact-bg);
-  color: #d97706;
+  color: var(--entity-artifact-fg);
 }
 
 .pop-name {

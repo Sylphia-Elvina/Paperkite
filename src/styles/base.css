@@ -94,6 +94,12 @@ textarea {
   }
 }
 
+/* Hide mobile bottom navigation bars while soft keyboard (IME) is open so they are not pushed above the keyboard */
+html[data-paperkite-ime-open="1"] .pk-ime-hide-bar,
+html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
+  display: none;
+}
+
 /* ==================== Shared Smooth Motion System ==================== */
 /* 1. Native-feel Navigation Page Push / Pop (260ms smooth ease-out with subtle parallax) */
 .pk-page-forward-enter-active,

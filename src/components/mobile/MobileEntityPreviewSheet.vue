@@ -180,17 +180,17 @@ function onHeadTouchEnd() {
 
 .icon-badge.tone-location {
   background: var(--entity-location-bg);
-  color: #0284c7;
+  color: var(--entity-location-fg);
 }
 
 .icon-badge.tone-faction {
   background: var(--entity-faction-bg);
-  color: #059669;
+  color: var(--entity-faction-fg);
 }
 
 .icon-badge.tone-artifact {
   background: var(--entity-artifact-bg);
-  color: #d97706;
+  color: var(--entity-artifact-fg);
 }
 
 .title-left h3 {

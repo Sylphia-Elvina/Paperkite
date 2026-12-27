@@ -18,6 +18,7 @@ export default defineConfig({
   test: {
     environment: "node",
     pool: "forks",
+    css: { include: [/\?raw$/] },
     include: ["src/**/*.test.ts", ".github/scripts/**/*.test.ts"],
   },
 });

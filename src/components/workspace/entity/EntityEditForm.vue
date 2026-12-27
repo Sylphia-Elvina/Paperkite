@@ -268,29 +268,17 @@ defineExpose({
 
 .tone-location {
   background: var(--entity-location-bg);
-  color: #0284c7;
+  color: var(--entity-location-fg);
 }
 
 .tone-faction {
   background: var(--entity-faction-bg);
-  color: #059669;
+  color: var(--entity-faction-fg);
 }
 
 .tone-artifact {
   background: var(--entity-artifact-bg);
-  color: #d97706;
-}
-
-:global([data-theme="dark"]) .tone-location {
-  color: #38bdf8;
-}
-
-:global([data-theme="dark"]) .tone-faction {
-  color: #34d399;
-}
-
-:global([data-theme="dark"]) .tone-artifact {
-  color: #fbbf24;
+  color: var(--entity-artifact-fg);
 }
 
 .section-box {

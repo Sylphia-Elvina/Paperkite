@@ -1,7 +1,7 @@
 # 项目进度与后续计划 (Progress)
 
-> **当前版本**：`v1.3.2`（Windows + Android 双端闭环已上线，云端 GitHub Actions 自动构建发布）  
-> **最后更新**：2026-12-25
+> **当前版本**：`v1.3.3`（Windows + Android 双端闭环已上线，云端 GitHub Actions 自动构建发布）  
+> **最后更新**：2026-12-28
 
 ## 已落地核心能力（架构与细节见 `design.md` / `interfaces.md`）
 

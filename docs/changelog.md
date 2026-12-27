@@ -5,6 +5,15 @@
 
 ---
 
+## 2026-12-28 — v1.3.3：紧急修复安卓端唤起输入法闪白退回及 scoped CSS 误编译隐患
+
+### 缺陷修复与回归护栏
+- **根治安卓端进入编辑页点击正文闪白屏且输入法退回无法输入**（`src/styles/base.css`, `src/views/LobbyView.vue`, `src/views/mobile/MobileBookHubView.vue`, `src/composables/useAndroidImeState.ts`, `src/composables/useAndroidImeState.test.ts`）：修复 `v1.3.2` 在 `<style scoped>` 中使用 `:global(html[data-paperkite-ime-*]) .xxx` 被 `@vue/compiler-sfc` 整条替换为 `html[data-paperkite-ime-*] { display: none }` 导致软键盘弹出瞬间隐藏整个根文档并强制失焦的问题；将底栏 IME 隐藏规则收口至全局 `base.css`（`.pk-ime-hide-bar`），并补充 `isEditableElement` 对 Chromium `EditContext` 的识别。
+- **修复设定图标暗色模式 `:global` 误编译并统一语义色标 Token**（`src/styles/tokens.css`, `EntityArchivePreview.vue`, `EntityEditForm.vue`, `EntityPopover.vue`, `MobileEntityPreviewSheet.vue`）：清除两处 `:global([data-theme="dark"]) .tone-*` 误编译为 `[data-theme=dark]{color:#fbbf24}` 的根节点颜色污染，抽离 `--entity-{location,faction,artifact}-fg` 三主题语义变量并在全站设定视图统一复用。
+- **新增 Vue SFC `<style scoped>` 编译守卫单测**（`src/styles/scopedCssGuard.test.ts`, `vitest.config.ts`）：全仓扫描并编译所有 `.vue` 样式块，阻断 `<style scoped>` 内误用 `:global(...)` 与裸根节点隐藏/主题污染规则回流。
+
+---
+
 ## 2026-12-25 — v1.3.2：纯视觉独立排版体系、移动端交互修复、Diff 算法与统一手势状态机升级
 
 ### 缺陷修复与移动端体验优化

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   attachAndroidImeBridge,
   computeKeyboardOffsetPx,
+  isEditableElement,
   readNativeImeOpenFromDocument,
 } from "./useAndroidImeState";
 
@@ -88,5 +89,24 @@ describe("attachAndroidImeBridge", () => {
 
     detachB();
     expect(fakeWin.__paperkiteSetImeOpen).toBeUndefined();
+  });
+});
+
+describe("isEditableElement", () => {
+  it("recognizes input, textarea, contenteditable, and EditContext-backed elements", () => {
+    expect(isEditableElement(null)).toBe(false);
+    expect(isEditableElement({ tagName: "DIV" } as unknown as Element)).toBe(false);
+    expect(isEditableElement({ tagName: "INPUT" } as unknown as Element)).toBe(true);
+    expect(isEditableElement({ tagName: "TEXTAREA" } as unknown as Element)).toBe(true);
+    expect(
+      isEditableElement({ tagName: "DIV", isContentEditable: true } as unknown as Element),
+    ).toBe(true);
+    expect(
+      isEditableElement({
+        tagName: "DIV",
+        isContentEditable: false,
+        editContext: {},
+      } as unknown as Element),
+    ).toBe(true);
   });
 });

@@ -59,10 +59,13 @@
   --entity-character-line: rgba(79, 70, 229, 0.45);
   --entity-location-bg: rgba(14, 165, 233, 0.09);
   --entity-location-line: rgba(14, 165, 233, 0.45);
+  --entity-location-fg: #0284c7;
   --entity-faction-bg: rgba(16, 185, 129, 0.09);
   --entity-faction-line: rgba(16, 185, 129, 0.45);
+  --entity-faction-fg: #059669;
   --entity-artifact-bg: rgba(245, 158, 11, 0.1);
   --entity-artifact-line: rgba(245, 158, 11, 0.5);
+  --entity-artifact-fg: #d97706;
 
   --shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.06);
   --shadow-card: 0 4px 14px rgba(15, 23, 42, 0.06);
@@ -103,10 +106,13 @@
   --entity-character-line: rgba(180, 83, 9, 0.48);
   --entity-location-bg: rgba(14, 116, 144, 0.1);
   --entity-location-line: rgba(14, 116, 144, 0.48);
+  --entity-location-fg: #0e7490;
   --entity-faction-bg: rgba(21, 128, 61, 0.1);
   --entity-faction-line: rgba(21, 128, 61, 0.48);
+  --entity-faction-fg: #15803d;
   --entity-artifact-bg: rgba(161, 98, 7, 0.12);
   --entity-artifact-line: rgba(161, 98, 7, 0.5);
+  --entity-artifact-fg: #a16207;
 
   --shadow-popover: 0 10px 30px rgba(68, 51, 24, 0.1), 0 1px 3px rgba(68, 51, 24, 0.06);
   --shadow-card: 0 4px 14px rgba(68, 51, 24, 0.07);
@@ -147,10 +153,13 @@
   --entity-character-line: rgba(129, 140, 248, 0.55);
   --entity-location-bg: rgba(56, 189, 248, 0.14);
   --entity-location-line: rgba(56, 189, 248, 0.55);
+  --entity-location-fg: #38bdf8;
   --entity-faction-bg: rgba(52, 211, 153, 0.14);
   --entity-faction-line: rgba(52, 211, 153, 0.55);
+  --entity-faction-fg: #34d399;
   --entity-artifact-bg: rgba(251, 191, 36, 0.14);
   --entity-artifact-line: rgba(251, 191, 36, 0.55);
+  --entity-artifact-fg: #fbbf24;
 
   --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
   --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.35);
