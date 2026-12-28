@@ -22,11 +22,11 @@ internal object TransferPathGuard {
                 }
             }
         }
-        var cleaned = stripped
+        var cleaned = stripped.trim { it.isWhitespace() || it == '.' }
         while (cleaned.contains("..")) {
             cleaned = cleaned.replace("..", "_")
         }
-        cleaned = cleaned.trim().trim('.')
+        cleaned = cleaned.trim { it.isWhitespace() || it == '.' }
         cleaned = truncateFilenamePreservingExtension(cleaned, maxChars).trim()
         return cleaned.ifEmpty { defaultFilename }
     }
