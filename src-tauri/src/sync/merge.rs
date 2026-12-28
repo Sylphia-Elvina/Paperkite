@@ -183,14 +183,14 @@ pub fn merge_book_meta(
                 });
             }
             (Some(lv), None, Some(bv)) => {
-                // Deleted on remote; keep if edited locally.
-                if lv.title != bv.title || lv.order != bv.order || lv.collapsed != bv.collapsed {
+                // Deleted on remote; keep if edited locally (ignore pure reorder).
+                if lv.title != bv.title || lv.collapsed != bv.collapsed {
                     volumes.push(lv.clone());
                 }
             }
             (None, Some(rv), Some(bv)) => {
-                // Deleted locally; keep if edited remotely.
-                if rv.title != bv.title || rv.order != bv.order || rv.collapsed != bv.collapsed {
+                // Deleted locally; keep if edited remotely (ignore pure reorder).
+                if rv.title != bv.title || rv.collapsed != bv.collapsed {
                     volumes.push(rv.clone());
                 }
             }
@@ -271,7 +271,6 @@ pub fn merge_book_meta(
                     || lc.title != bc.title
                     || lc.word_count != bc.word_count
                     || lc.volume_id != bc.volume_id
-                    || lc.order != bc.order
                     || lc.format != bc.format
                 {
                     let mut keep = lc.clone();
@@ -286,7 +285,6 @@ pub fn merge_book_meta(
                     || rc.title != bc.title
                     || rc.word_count != bc.word_count
                     || rc.volume_id != bc.volume_id
-                    || rc.order != bc.order
                     || rc.format != bc.format
                 {
                     let mut keep = rc.clone();

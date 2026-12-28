@@ -8,24 +8,13 @@ use crate::models::book::BookMeta;
 use crate::models::entity::EntityCard;
 use crate::models::note::NoteItem;
 use crate::models::stats::DailyStatsLog;
-use crate::models::workspace::WorkspaceIndex;
+use crate::models::workspace::{AuthorProfile, WorkspaceIndex};
 use crate::storage::snapshot::{parse_outline_scope_key, SnapshotTarget};
 use crate::storage::{
     atomic_write_bytes, count_novel_words, read_json_bytes, validate_id, WorkspaceStore,
 };
-use crate::sync::path_filter::is_syncable_rel_path;
+use crate::sync::path_filter::{is_binary_asset_rel_path, is_syncable_rel_path};
 use crate::util::{normalize_line_endings, safe_resolve_rel_path};
-
-fn is_binary_asset_rel_path(rel: &str) -> bool {
-    let parts: Vec<&str> = rel.split('/').collect();
-    if parts.len() == 2 && parts[0] == "assets" && parts[1].starts_with("avatar.") {
-        return true;
-    }
-    if parts.len() == 3 && parts[0] == "books" && parts[2].starts_with("cover.") {
-        return true;
-    }
-    false
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -156,6 +145,9 @@ pub fn list_conflicts(
         let Some(target_path) = parse_target_from_conflict_rel_path(&rel) else {
             continue;
         };
+        if !is_syncable_rel_path(&target_path) || is_binary_asset_rel_path(&target_path) {
+            continue;
+        }
 
         let parts: Vec<&str> = target_path.split('/').collect();
         let (kind, book_id, chapter_id) = if parts.len() == 4 && parts[0] == "books" {
@@ -296,33 +288,49 @@ pub fn resolve_conflict(
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     } else if parts.len() == 4 && parts[0] == "books" && parts[2] == "entities" {
         let bid = parts[1];
-        let _: EntityCard = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
+        let file_stem = parts[3]
+            .strip_suffix(".json")
+            .ok_or_else(|| PaperkiteError::InvalidInput("无效的设定冲突路径".into()))?;
+        let card: EntityCard = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
             PaperkiteError::UnsupportedSchemaVersion { .. } => e,
             other => PaperkiteError::InvalidInput(format!("合并后的设定 JSON 格式无效: {other}")),
         })?;
+        if card.id != file_stem {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "合并后的设定 ID ({}) 与目标文件 ({file_stem}) 不一致",
+                card.id
+            )));
+        }
         let book_lock = store.book_mutex(bid)?;
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     } else if parts.len() == 4 && parts[0] == "books" && parts[2] == "notes" {
         let bid = parts[1];
-        let _: NoteItem = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
+        let file_stem = parts[3]
+            .strip_suffix(".json")
+            .ok_or_else(|| PaperkiteError::InvalidInput("无效的笔记冲突路径".into()))?;
+        let note: NoteItem = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
             PaperkiteError::UnsupportedSchemaVersion { .. } => e,
             other => PaperkiteError::InvalidInput(format!("合并后的笔记 JSON 格式无效: {other}")),
         })?;
+        if note.id != file_stem || note.book_id.as_deref() != Some(bid) {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "合并后的笔记标识 ({}, book={:?}) 与目标路径 ({file_stem}, book={bid}) 不一致",
+                note.id, note.book_id
+            )));
+        }
         let book_lock = store.book_mutex(bid)?;
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(note_id) = parts[3].strip_suffix(".json") {
-            if validate_id(note_id).is_ok() && target_abs.exists() {
-                if let Ok(old_bytes) = fs::read(&target_abs) {
-                    if let Ok(old_note) = serde_json::from_slice::<NoteItem>(&old_bytes) {
-                        let _ = store.maybe_create_snapshot_for_target(
-                            bid,
-                            &SnapshotTarget::note(note_id),
-                            &old_note.content,
-                            true,
-                            "pre-conflict-resolve",
-                        );
-                    }
+        if validate_id(file_stem).is_ok() && target_abs.exists() {
+            if let Ok(old_bytes) = fs::read(&target_abs) {
+                if let Ok(old_note) = serde_json::from_slice::<NoteItem>(&old_bytes) {
+                    let _ = store.maybe_create_snapshot_for_target(
+                        bid,
+                        &SnapshotTarget::note(file_stem),
+                        &old_note.content,
+                        true,
+                        "pre-conflict-resolve",
+                    );
                 }
             }
         }
@@ -336,6 +344,15 @@ pub fn resolve_conflict(
         })?;
         let _ws_guard = store.lock_workspace();
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
+    } else if target_rel == "profile.json" {
+        let _: AuthorProfile = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => e,
+            other => {
+                PaperkiteError::InvalidInput(format!("合并后的作者资料 JSON 格式无效: {other}"))
+            }
+        })?;
+        let _ws_guard = store.lock_workspace();
+        atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     } else if parts.len() == 3 && parts[0] == "books" && parts[2] == "book.json" {
         let bid = parts[1];
         let mut book: BookMeta = read_json_bytes(normalized.as_bytes()).map_err(|e| match e {
@@ -344,6 +361,12 @@ pub fn resolve_conflict(
                 PaperkiteError::InvalidInput(format!("合并后的作品元数据 JSON 格式无效: {other}"))
             }
         })?;
+        if book.id != bid {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "合并后的作品 ID ({}) 与目标作品目录 ({bid}) 不一致",
+                book.id
+            )));
+        }
         for ch in &mut book.chapters {
             ch.has_conflict = false;
         }

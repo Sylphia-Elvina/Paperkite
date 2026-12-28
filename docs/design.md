@@ -134,7 +134,7 @@ sequenceDiagram
     App->>LocalState: 3. 更新本地同步基线
 ```
 
-- **防限流、并发安全、三路合并与协议边界**：支持自动/仅手动模式、防抖与最小同步间隔限流及 `429`/`503` 有上限（`<= 3600s`）指数退避；`sync-manifest.json` 写入附加 `If-Match` / `If-None-Match: *` 乐观并发锁（遇 `412` 自动重试合并，仅提交成功后落盘本地基线）；网络下载/合并落盘前在对应写锁内复核磁盘 SHA-256 防 TOCTOU 覆盖实时输入，上传哈希严格取自实传字节；`workspace.json` 与 `book.json`（含 `bookOutlines`、卷、章及书目字段）均基于 `.paperkite/sync-bases/` 执行字段级真三路合并；`hasConflict` 角标由本地 `chapters/` 目录扫描实时派生，不落盘不污染他端；同步路径白名单严格绑定 ID 校验并阻断盘符前缀/ADS 穿越；WebDAV 端对公网地址强制 HTTPS（纯 HTTP 仅放行回环及局域网 NAS），禁止 `https -> http` 重定向降级与跨主机重定向。
+- **防限流、并发安全、三路合并与协议边界**：支持自动/仅手动模式、防抖与最小同步间隔限流及 `429`/`503` 有上限（`<= 3600s`）指数退避；`sync-manifest.json` 写入附加 `If-Match` / `If-None-Match: *` 乐观并发锁（遇 `412` 自动重试合并，仅提交成功后落盘本地基线）；全路径下载对象均强校验实测 SHA-256 与远端清单一致，核心 JSON（`workspace.json`/`profile.json`/`book.json`/`daily-stats.json`）在拉取与合并前均执行结构与 `schemaVersion` 校验；网络下载/合并落盘前在对应写锁内复核磁盘 SHA-256 防 TOCTOU 覆盖实时输入，上传哈希严格取自实传字节；`workspace.json` 与 `book.json`（含 `bookOutlines`、卷、章及书目字段，删改判定忽略纯重排）均基于 `.paperkite/sync-bases/` 执行字段级真三路合并；头像/封面等二进制资源按 LWW 收敛不生成文本冲突副本，`resolve_conflict` 强校验 JSON 内部 ID 与路径一致性并覆盖 `profile.json`；`hasConflict` 角标由本地 `chapters/` 目录扫描实时派生，不落盘不污染他端；同步路径白名单严格绑定 ID 校验并阻断盘符前缀/ADS/Windows 保留名穿越；WebDAV 端对公网地址强制 HTTPS（纯 HTTP 仅放行回环及局域网 NAS），禁止 `https -> http` 重定向降级与跨主机/跨端口重定向。
 
 ---
 

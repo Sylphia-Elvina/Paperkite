@@ -494,9 +494,9 @@ pub fn replace_in_book(
                 }
                 let mut count = 0usize;
                 let (next_name, c1) = replace_text_with_regex(&card.name, &re, replacement);
-                count += c1;
-                if !next_name.trim().is_empty() {
+                if c1 > 0 && !next_name.trim().is_empty() {
                     card.name = next_name;
+                    count += c1;
                 }
                 for alias in &mut card.aliases {
                     let (next_a, ca) = replace_text_with_regex(alias, &re, replacement);

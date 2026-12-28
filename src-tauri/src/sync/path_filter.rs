@@ -17,6 +17,17 @@ pub(crate) struct LocalFileSnapshot {
     pub(crate) size: u64,
 }
 
+pub(crate) fn is_binary_asset_rel_path(rel_path: &str) -> bool {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    if parts.len() == 2 && parts[0] == "assets" && parts[1].starts_with("avatar.") {
+        return true;
+    }
+    if parts.len() == 3 && parts[0] == "books" && parts[2].starts_with("cover.") {
+        return true;
+    }
+    false
+}
+
 pub(crate) fn is_syncable_rel_path(rel_path: &str) -> bool {
     if rel_path.is_empty()
         || rel_path.starts_with('/')

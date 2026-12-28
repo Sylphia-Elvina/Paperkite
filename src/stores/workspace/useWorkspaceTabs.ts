@@ -241,7 +241,7 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
     activeTabKeyByBook.value[bid] = tabKey;
   }
 
-  async function closeTab(tabKey: string) {
+  async function closeTab(tabKey: string, options?: { skipFlush?: boolean }) {
     if (!deps.currentBook.value) return;
     const bid = deps.currentBook.value.id;
     const list = openTabsByBook.value[bid] ?? [];
@@ -249,7 +249,7 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
     if (idx === -1) return;
 
     const closingActive = activeTabKeyByBook.value[bid] === tabKey;
-    if (closingActive) {
+    if (closingActive && !options?.skipFlush) {
       const ok = await deps.flushAndNotifyLeaveIfDirty();
       if (!ok) return;
     }

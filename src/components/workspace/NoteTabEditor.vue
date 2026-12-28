@@ -150,7 +150,20 @@ function hydrateForId(targetId: string, resetEditorHistory: boolean) {
     return;
   }
   const note = ws.bookNotes.find((n) => n.id === targetId);
-  if (!note) return;
+  if (!note) {
+    title.value = "";
+    tags.value = [];
+    content.value = "";
+    canUndo.value = false;
+    canRedo.value = false;
+    loadedId.value = null;
+    saver.reset("saved");
+    if (resetEditorHistory) {
+      editorDocKey.value += 1;
+    }
+    emitState();
+    return;
+  }
   title.value = note.title;
   tags.value = [...note.tags];
   content.value = note.content;
@@ -384,20 +397,31 @@ async function handleDelete() {
     danger: true,
   });
   if (!ok) return;
-  saver.reset("saved");
-  isDeleted = true;
+  saver.cancel();
   try {
     await ws.deleteNote(targetId);
+    isDeleted = true;
+    saver.reset("saved");
     emit("deleted");
   } catch (err) {
-    isDeleted = false;
     ws.errorMessage = formatErrorMessage(err);
   }
 }
 
 onMounted(() => {
-  unregisterFlusher = ws.registerPendingSaveFlusher(() =>
-    saveNow({ suppressEmitSaved: true }),
+  unregisterFlusher = ws.registerPendingSaveFlusher(
+    () => saveNow({ suppressEmitSaved: true }),
+    {
+      getDocKey: () => (activeNoteId.value ? `note:${activeNoteId.value}` : "note:new"),
+      isDirty: () => saver.hasPending(),
+      onSuspend: () => {
+        saver.cancel();
+      },
+      onAbandon: () => {
+        isDeleted = true;
+        saver.reset("saved");
+      },
+    },
   );
 });
 

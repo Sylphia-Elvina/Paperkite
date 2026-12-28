@@ -9,16 +9,16 @@ use crate::models::book::BookMeta;
 use crate::models::note::NoteItem;
 use crate::models::stats::DailyStatsLog;
 use crate::models::sync::{SyncFileEntry, SyncManifest};
-use crate::models::workspace::WorkspaceIndex;
+use crate::models::workspace::{AuthorProfile, WorkspaceIndex};
 use crate::models::SCHEMA_VERSION;
 use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::{atomic_write_bytes, read_json_bytes, WorkspaceStore};
 use crate::sync::conflict::make_conflict_rel_path;
 pub use crate::sync::merge::{merge_book_meta, merge_daily_stats, merge_workspace_index};
 use crate::sync::path_filter::{
-    extract_book_id_from_rel_path, is_book_meta_path, is_daily_stats_path, is_syncable_rel_path,
-    parse_book_note_rel_path, parse_chapter_rel_path, parse_outline_rel_path, walk_sync_files,
-    LocalFileSnapshot,
+    extract_book_id_from_rel_path, is_binary_asset_rel_path, is_book_meta_path,
+    is_daily_stats_path, is_syncable_rel_path, parse_book_note_rel_path, parse_chapter_rel_path,
+    parse_outline_rel_path, walk_sync_files, LocalFileSnapshot,
 };
 use crate::sync::SyncProvider;
 use crate::util::{safe_resolve_rel_path as rel_to_abs, sha256_hex};
@@ -29,6 +29,73 @@ const MAX_MANIFEST_CAS_RETRIES: usize = 3;
 pub(crate) enum SyncWriteOutcome {
     Written,
     SkippedLocalChanged,
+}
+
+enum StructuralMergeOutcome<T> {
+    Merged(T, Vec<u8>),
+    Converged(Vec<u8>),
+    SkippedLocalChanged,
+}
+
+fn verify_downloaded_sha256(
+    rel_path: &str,
+    bytes: &[u8],
+    expected_sha: &str,
+) -> PaperkiteResult<String> {
+    let actual_sha = sha256_hex(bytes);
+    if actual_sha != expected_sha {
+        return Err(PaperkiteError::SyncPreconditionFailed(format!(
+            "云端文件 {rel_path} 内容哈希与同步清单不一致（可能存在其他设备并发写入），已中止本轮同步以保护数据"
+        )));
+    }
+    Ok(actual_sha)
+}
+
+fn validate_downloaded_json_if_applicable(rel_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+    if rel_path == "workspace.json" {
+        read_json_bytes::<WorkspaceIndex>(bytes).map_err(|err| match err {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => err,
+            other => PaperkiteError::Sync(format!(
+                "远端 workspace.json 结构损坏，已中止同步以保护本地数据: {other}"
+            )),
+        })?;
+    } else if rel_path == "profile.json" {
+        read_json_bytes::<AuthorProfile>(bytes).map_err(|err| match err {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => err,
+            other => PaperkiteError::Sync(format!(
+                "远端 profile.json 结构损坏，已中止同步以保护本地数据: {other}"
+            )),
+        })?;
+    } else if let Some(book_id) = is_book_meta_path(rel_path) {
+        let book = read_json_bytes::<BookMeta>(bytes).map_err(|err| match err {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => err,
+            other => PaperkiteError::Sync(format!(
+                "远端 {rel_path} 结构损坏，已中止同步以保护本地目录: {other}"
+            )),
+        })?;
+        if book.id != book_id {
+            return Err(PaperkiteError::Sync(format!(
+                "远端 {rel_path} 作品 ID ({}) 与路径 ({book_id}) 不一致，已中止同步",
+                book.id
+            )));
+        }
+    } else if is_daily_stats_path(rel_path) {
+        read_json_bytes::<DailyStatsLog>(bytes).map_err(|err| match err {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => err,
+            other => PaperkiteError::Sync(format!(
+                "远端 {rel_path} 结构损坏，已中止同步: {other}"
+            )),
+        })?;
+    }
+    Ok(())
+}
+
+fn read_file_if_exists(path: &Path) -> PaperkiteResult<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(PaperkiteError::Io(err)),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,12 +385,15 @@ pub fn run_incremental_sync(
             // Case 0: Local and Remote are identical (same content hash or both absent).
             if same_as_entry(local_snap, remote_entry) {
                 if let Some(l) = local_snap {
-                    if rel_path == "workspace.json" && store.read_sync_workspace_base().is_none() {
+                    let base_stale = !same_as_entry(local_snap, base_entry);
+                    if rel_path == "workspace.json"
+                        && (base_stale || store.read_sync_workspace_base().is_none())
+                    {
                         if let Ok(bytes) = fs::read(&l.abs_path) {
                             pending_bases.stage_from_bytes(&rel_path, &bytes);
                         }
                     } else if let Some(book_id) = is_book_meta_path(&rel_path) {
-                        if store.read_sync_book_base(&book_id).is_none() {
+                        if base_stale || store.read_sync_book_base(&book_id).is_none() {
                             if let Ok(bytes) = fs::read(&l.abs_path) {
                                 pending_bases.stage_from_bytes(&rel_path, &bytes);
                             }
@@ -350,6 +420,8 @@ pub fn run_incremental_sync(
                 match entry_exists(remote_entry) {
                     Some(re) => {
                         let bytes = provider.download_file(&rel_path)?;
+                        let actual_sha = verify_downloaded_sha256(&rel_path, &bytes, &re.sha256)?;
+                        validate_downloaded_json_if_applicable(&rel_path, &bytes)?;
                         let abs = rel_to_abs(store.root(), &rel_path)?;
                         let expected_sha = local_snap.map(|l| l.sha256.as_str());
                         match write_synced_file_if_unchanged(
@@ -365,7 +437,7 @@ pub fn run_incremental_sync(
                                 next_files.insert(
                                     rel_path.clone(),
                                     SyncFileEntry {
-                                        sha256: sha256_hex(&bytes),
+                                        sha256: actual_sha,
                                         updated_at: re.updated_at,
                                         size: bytes.len() as u64,
                                         deleted: false,
@@ -457,7 +529,7 @@ pub fn run_incremental_sync(
             match (local_snap, entry_exists(remote_entry)) {
                 (Some(ls), Some(re)) => {
                     let remote_bytes = provider.download_file(&rel_path)?;
-                    let remote_sha = sha256_hex(&remote_bytes);
+                    let remote_sha = verify_downloaded_sha256(&rel_path, &remote_bytes, &re.sha256)?;
 
                     // 3A. Three-way structural merge for workspace.json (never fall through to plain-text conflict)
                     if rel_path == "workspace.json" {
@@ -469,67 +541,50 @@ pub fn run_incremental_sync(
                                 )),
                             },
                         )?;
-                        let merged_opt: Option<(WorkspaceIndex, Vec<u8>)> =
-                            with_rel_path_lock(store, &rel_path, || {
-                                if !ls.abs_path.exists() {
-                                    return Ok(None);
-                                }
-                                let latest_local_bytes = fs::read(&ls.abs_path)?;
-                                if sha256_hex(&latest_local_bytes) == remote_sha {
-                                    return Ok(None);
-                                }
-                                let local_ws = read_json_bytes::<WorkspaceIndex>(&latest_local_bytes)
-                                    .map_err(|err| match err {
-                                        PaperkiteError::UnsupportedSchemaVersion { .. } => err,
-                                        other => PaperkiteError::Sync(format!(
-                                            "本地 workspace.json 结构损坏，已中止同步: {other}"
-                                        )),
-                                    })?;
-                                let base_ws = store.read_sync_workspace_base();
-                                let merged_ws =
-                                    merge_workspace_index(&local_ws, base_ws.as_ref(), &remote_ws);
-                                let merged_bytes = serde_json::to_vec_pretty(&merged_ws)?;
-                                atomic_write_bytes(&ls.abs_path, &merged_bytes)?;
-                                Ok(Some((merged_ws, merged_bytes)))
-                            })?;
-                        if let Some((merged_ws, merged_bytes)) = merged_opt {
-                            provider.upload_file(&rel_path, &merged_bytes)?;
-                            pending_bases.stage_workspace(merged_ws);
-                            next_files.insert(
-                                rel_path.clone(),
-                                SyncFileEntry {
-                                    sha256: sha256_hex(&merged_bytes),
-                                    updated_at: Utc::now(),
-                                    size: merged_bytes.len() as u64,
-                                    deleted: false,
-                                },
-                            );
-                            merged += 1;
-                            remote_mutated = true;
-                        } else if ls.abs_path.exists() {
-                            let latest = fs::read(&ls.abs_path)?;
-                            let latest_sha = sha256_hex(&latest);
-                            if latest_sha == remote_sha {
+                        let outcome = with_rel_path_lock(store, &rel_path, || {
+                            let Some(latest_local_bytes) = read_file_if_exists(&ls.abs_path)? else {
+                                return Ok(StructuralMergeOutcome::SkippedLocalChanged);
+                            };
+                            if sha256_hex(&latest_local_bytes) == remote_sha {
+                                return Ok(StructuralMergeOutcome::Converged(latest_local_bytes));
+                            }
+                            let local_ws = read_json_bytes::<WorkspaceIndex>(&latest_local_bytes)
+                                .map_err(|err| match err {
+                                    PaperkiteError::UnsupportedSchemaVersion { .. } => err,
+                                    other => PaperkiteError::Sync(format!(
+                                        "本地 workspace.json 结构损坏，已中止同步: {other}"
+                                    )),
+                                })?;
+                            let base_ws = store.read_sync_workspace_base();
+                            let merged_ws =
+                                merge_workspace_index(&local_ws, base_ws.as_ref(), &remote_ws);
+                            let merged_bytes = serde_json::to_vec_pretty(&merged_ws)?;
+                            atomic_write_bytes(&ls.abs_path, &merged_bytes)?;
+                            Ok(StructuralMergeOutcome::Merged(merged_ws, merged_bytes))
+                        })?;
+                        match outcome {
+                            StructuralMergeOutcome::Merged(merged_ws, merged_bytes) => {
+                                provider.upload_file(&rel_path, &merged_bytes)?;
+                                pending_bases.stage_workspace(merged_ws);
+                                next_files.insert(
+                                    rel_path.clone(),
+                                    SyncFileEntry {
+                                        sha256: sha256_hex(&merged_bytes),
+                                        updated_at: Utc::now(),
+                                        size: merged_bytes.len() as u64,
+                                        deleted: false,
+                                    },
+                                );
+                                merged += 1;
+                                remote_mutated = true;
+                            }
+                            StructuralMergeOutcome::Converged(latest) => {
                                 pending_bases.stage_from_bytes(&rel_path, &latest);
-                                if latest_sha == re.sha256 {
-                                    next_files.insert(rel_path.clone(), re.clone());
-                                } else {
-                                    next_files.insert(
-                                        rel_path.clone(),
-                                        SyncFileEntry {
-                                            sha256: latest_sha,
-                                            updated_at: Utc::now(),
-                                            size: latest.len() as u64,
-                                            deleted: false,
-                                        },
-                                    );
-                                    remote_mutated = true;
-                                }
-                            } else {
+                                next_files.insert(rel_path.clone(), re.clone());
+                            }
+                            StructuralMergeOutcome::SkippedLocalChanged => {
                                 skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                             }
-                        } else {
-                            skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                         }
                         continue;
                     }
@@ -544,70 +599,56 @@ pub fn run_incremental_sync(
                                 )),
                             },
                         )?;
-                        let merged_opt: Option<(BookMeta, Vec<u8>)> =
-                            with_rel_path_lock(store, &rel_path, || {
-                                if !ls.abs_path.exists() {
-                                    return Ok(None);
-                                }
-                                let latest_local_bytes = fs::read(&ls.abs_path)?;
-                                if sha256_hex(&latest_local_bytes) == remote_sha {
-                                    return Ok(None);
-                                }
-                                let local_book = read_json_bytes::<BookMeta>(&latest_local_bytes)
-                                    .map_err(|err| match err {
-                                        PaperkiteError::UnsupportedSchemaVersion { .. } => err,
-                                        other => PaperkiteError::Sync(format!(
-                                            "本地 {rel_path} 结构损坏，已中止同步: {other}"
-                                        )),
-                                    })?;
-                                let base_book = store.read_sync_book_base(&book_id);
-                                let merged_book = merge_book_meta(
-                                    &local_book,
-                                    base_book.as_ref(),
-                                    &remote_book,
+                        if remote_book.id != book_id {
+                            return Err(PaperkiteError::Sync(format!(
+                                "远端 {rel_path} 作品 ID ({}) 与路径 ({book_id}) 不一致，已中止同步",
+                                remote_book.id
+                            )));
+                        }
+                        let outcome = with_rel_path_lock(store, &rel_path, || {
+                            let Some(latest_local_bytes) = read_file_if_exists(&ls.abs_path)? else {
+                                return Ok(StructuralMergeOutcome::SkippedLocalChanged);
+                            };
+                            if sha256_hex(&latest_local_bytes) == remote_sha {
+                                return Ok(StructuralMergeOutcome::Converged(latest_local_bytes));
+                            }
+                            let local_book = read_json_bytes::<BookMeta>(&latest_local_bytes)
+                                .map_err(|err| match err {
+                                    PaperkiteError::UnsupportedSchemaVersion { .. } => err,
+                                    other => PaperkiteError::Sync(format!(
+                                        "本地 {rel_path} 结构损坏，已中止同步: {other}"
+                                    )),
+                                })?;
+                            let base_book = store.read_sync_book_base(&book_id);
+                            let merged_book =
+                                merge_book_meta(&local_book, base_book.as_ref(), &remote_book);
+                            let merged_bytes = serde_json::to_vec_pretty(&merged_book)?;
+                            atomic_write_bytes(&ls.abs_path, &merged_bytes)?;
+                            Ok(StructuralMergeOutcome::Merged(merged_book, merged_bytes))
+                        })?;
+                        match outcome {
+                            StructuralMergeOutcome::Merged(merged_book, merged_bytes) => {
+                                provider.upload_file(&rel_path, &merged_bytes)?;
+                                pending_bases.stage_book(merged_book);
+                                next_files.insert(
+                                    rel_path.clone(),
+                                    SyncFileEntry {
+                                        sha256: sha256_hex(&merged_bytes),
+                                        updated_at: Utc::now(),
+                                        size: merged_bytes.len() as u64,
+                                        deleted: false,
+                                    },
                                 );
-                                let merged_bytes = serde_json::to_vec_pretty(&merged_book)?;
-                                atomic_write_bytes(&ls.abs_path, &merged_bytes)?;
-                                Ok(Some((merged_book, merged_bytes)))
-                            })?;
-                        if let Some((merged_book, merged_bytes)) = merged_opt {
-                            provider.upload_file(&rel_path, &merged_bytes)?;
-                            pending_bases.stage_book(merged_book);
-                            next_files.insert(
-                                rel_path.clone(),
-                                SyncFileEntry {
-                                    sha256: sha256_hex(&merged_bytes),
-                                    updated_at: Utc::now(),
-                                    size: merged_bytes.len() as u64,
-                                    deleted: false,
-                                },
-                            );
-                            merged += 1;
-                            remote_mutated = true;
-                        } else if ls.abs_path.exists() {
-                            let latest = fs::read(&ls.abs_path)?;
-                            let latest_sha = sha256_hex(&latest);
-                            if latest_sha == remote_sha {
+                                merged += 1;
+                                remote_mutated = true;
+                            }
+                            StructuralMergeOutcome::Converged(latest) => {
                                 pending_bases.stage_from_bytes(&rel_path, &latest);
-                                if latest_sha == re.sha256 {
-                                    next_files.insert(rel_path.clone(), re.clone());
-                                } else {
-                                    next_files.insert(
-                                        rel_path.clone(),
-                                        SyncFileEntry {
-                                            sha256: latest_sha,
-                                            updated_at: Utc::now(),
-                                            size: latest.len() as u64,
-                                            deleted: false,
-                                        },
-                                    );
-                                    remote_mutated = true;
-                                }
-                            } else {
+                                next_files.insert(rel_path.clone(), re.clone());
+                            }
+                            StructuralMergeOutcome::SkippedLocalChanged => {
                                 skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                             }
-                        } else {
-                            skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                         }
                         continue;
                     }
@@ -622,84 +663,69 @@ pub fn run_incremental_sync(
                                 )),
                             },
                         )?;
-                        let merged_opt: Option<Vec<u8>> =
-                            with_rel_path_lock(store, &rel_path, || {
-                                if !ls.abs_path.exists() {
-                                    return Ok(None);
-                                }
-                                let latest_local_bytes = fs::read(&ls.abs_path)?;
-                                if sha256_hex(&latest_local_bytes) == remote_sha {
-                                    return Ok(None);
-                                }
-                                let local_stats =
-                                    read_json_bytes::<DailyStatsLog>(&latest_local_bytes).map_err(
-                                        |err| match err {
-                                            PaperkiteError::UnsupportedSchemaVersion { .. } => err,
-                                            other => PaperkiteError::Sync(format!(
-                                                "本地 {rel_path} 结构损坏，已中止同步: {other}"
-                                            )),
-                                        },
-                                    )?;
-                                let merged_stats =
-                                    merge_daily_stats(&local_stats, &remote_stats);
-                                let merged_bytes = serde_json::to_vec_pretty(&merged_stats)?;
-                                atomic_write_bytes(&ls.abs_path, &merged_bytes)?;
-                                Ok(Some(merged_bytes))
-                            })?;
-                        if let Some(merged_bytes) = merged_opt {
-                            provider.upload_file(&rel_path, &merged_bytes)?;
-                            next_files.insert(
-                                rel_path.clone(),
-                                SyncFileEntry {
-                                    sha256: sha256_hex(&merged_bytes),
-                                    updated_at: Utc::now(),
-                                    size: merged_bytes.len() as u64,
-                                    deleted: false,
-                                },
-                            );
-                            merged += 1;
-                            remote_mutated = true;
-                        } else if ls.abs_path.exists() {
-                            let latest = fs::read(&ls.abs_path)?;
-                            let latest_sha = sha256_hex(&latest);
-                            if latest_sha == remote_sha {
-                                if latest_sha == re.sha256 {
-                                    next_files.insert(rel_path.clone(), re.clone());
-                                } else {
-                                    next_files.insert(
-                                        rel_path.clone(),
-                                        SyncFileEntry {
-                                            sha256: latest_sha,
-                                            updated_at: Utc::now(),
-                                            size: latest.len() as u64,
-                                            deleted: false,
-                                        },
-                                    );
-                                    remote_mutated = true;
-                                }
-                            } else {
+                        let outcome = with_rel_path_lock(store, &rel_path, || {
+                            let Some(latest_local_bytes) = read_file_if_exists(&ls.abs_path)? else {
+                                return Ok(StructuralMergeOutcome::SkippedLocalChanged);
+                            };
+                            if sha256_hex(&latest_local_bytes) == remote_sha {
+                                return Ok(StructuralMergeOutcome::Converged(latest_local_bytes));
+                            }
+                            let local_stats =
+                                read_json_bytes::<DailyStatsLog>(&latest_local_bytes).map_err(
+                                    |err| match err {
+                                        PaperkiteError::UnsupportedSchemaVersion { .. } => err,
+                                        other => PaperkiteError::Sync(format!(
+                                            "本地 {rel_path} 结构损坏，已中止同步: {other}"
+                                        )),
+                                    },
+                                )?;
+                            let merged_stats = merge_daily_stats(&local_stats, &remote_stats);
+                            let merged_bytes = serde_json::to_vec_pretty(&merged_stats)?;
+                            atomic_write_bytes(&ls.abs_path, &merged_bytes)?;
+                            Ok(StructuralMergeOutcome::Merged((), merged_bytes))
+                        })?;
+                        match outcome {
+                            StructuralMergeOutcome::Merged(_, merged_bytes) => {
+                                provider.upload_file(&rel_path, &merged_bytes)?;
+                                next_files.insert(
+                                    rel_path.clone(),
+                                    SyncFileEntry {
+                                        sha256: sha256_hex(&merged_bytes),
+                                        updated_at: Utc::now(),
+                                        size: merged_bytes.len() as u64,
+                                        deleted: false,
+                                    },
+                                );
+                                merged += 1;
+                                remote_mutated = true;
+                            }
+                            StructuralMergeOutcome::Converged(_) => {
+                                next_files.insert(rel_path.clone(), re.clone());
+                            }
+                            StructuralMergeOutcome::SkippedLocalChanged => {
                                 skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                             }
-                        } else {
-                            skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                         }
                         continue;
                     }
 
-                    // 3D. Content conflict (chapters, outlines, entities, notes):
+                    // 3D. Content conflict (chapters, outlines, entities, notes, profile, binary assets):
+                    // Binary assets (avatar/cover) resolve via LWW without creating unresolvable text conflict files.
                     // Re-read latest local content inside lock; never overwrite fresher live edits.
                     enum ConflictAction {
                         Skipped,
                         Converged(Vec<u8>),
+                        BinaryRemotePrimary(Vec<u8>),
+                        BinaryLocalPrimary(Vec<u8>, DateTime<Utc>),
                         ResolvedRemotePrimary(Vec<u8>),
                         ResolvedLocalPrimary(Vec<u8>, DateTime<Utc>),
                     }
 
+                    let is_binary_asset = is_binary_asset_rel_path(&rel_path);
                     let action = with_rel_path_lock(store, &rel_path, || {
-                        if !ls.abs_path.exists() {
+                        let Some(latest_local_bytes) = read_file_if_exists(&ls.abs_path)? else {
                             return Ok(ConflictAction::Skipped);
-                        }
-                        let latest_local_bytes = fs::read(&ls.abs_path)?;
+                        };
                         let latest_local_sha = sha256_hex(&latest_local_bytes);
                         if latest_local_sha == remote_sha {
                             return Ok(ConflictAction::Converged(latest_local_bytes));
@@ -713,6 +739,19 @@ pub fn run_incremental_sync(
                         let local_changed_mid_sync = latest_local_sha != ls.sha256;
                         let remote_is_newer =
                             !local_changed_mid_sync && re.updated_at > ls.updated_at;
+
+                        if is_binary_asset {
+                            if remote_is_newer {
+                                atomic_write_bytes(&ls.abs_path, &remote_bytes)?;
+                                return Ok(ConflictAction::BinaryRemotePrimary(
+                                    remote_bytes.clone(),
+                                ));
+                            }
+                            return Ok(ConflictAction::BinaryLocalPrimary(
+                                latest_local_bytes,
+                                latest_local_updated,
+                            ));
+                        }
 
                         snapshot_chapter_if_applicable(store, &rel_path, &latest_local_bytes);
                         let now = Utc::now();
@@ -741,22 +780,34 @@ pub fn run_incremental_sync(
                             skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                         }
                         ConflictAction::Converged(latest_bytes) => {
-                            let actual_sha = sha256_hex(&latest_bytes);
                             pending_bases.stage_from_bytes(&rel_path, &latest_bytes);
-                            if actual_sha == re.sha256 {
-                                next_files.insert(rel_path.clone(), re.clone());
-                            } else {
-                                next_files.insert(
-                                    rel_path.clone(),
-                                    SyncFileEntry {
-                                        sha256: actual_sha,
-                                        updated_at: Utc::now(),
-                                        size: latest_bytes.len() as u64,
-                                        deleted: false,
-                                    },
-                                );
-                                remote_mutated = true;
-                            }
+                            next_files.insert(rel_path.clone(), re.clone());
+                        }
+                        ConflictAction::BinaryRemotePrimary(primary_bytes) => {
+                            next_files.insert(
+                                rel_path.clone(),
+                                SyncFileEntry {
+                                    sha256: sha256_hex(&primary_bytes),
+                                    updated_at: re.updated_at,
+                                    size: primary_bytes.len() as u64,
+                                    deleted: false,
+                                },
+                            );
+                            downloaded += 1;
+                        }
+                        ConflictAction::BinaryLocalPrimary(primary_bytes, updated_at) => {
+                            provider.upload_file(&rel_path, &primary_bytes)?;
+                            next_files.insert(
+                                rel_path.clone(),
+                                SyncFileEntry {
+                                    sha256: sha256_hex(&primary_bytes),
+                                    updated_at,
+                                    size: primary_bytes.len() as u64,
+                                    deleted: false,
+                                },
+                            );
+                            uploaded += 1;
+                            remote_mutated = true;
                         }
                         ConflictAction::ResolvedRemotePrimary(primary_bytes) => {
                             next_files.insert(
@@ -813,6 +864,8 @@ pub fn run_incremental_sync(
                 // Local was deleted, remote was modified -> restore remote copy only if still absent locally.
                 (None, Some(re)) => {
                     let bytes = provider.download_file(&rel_path)?;
+                    let actual_sha = verify_downloaded_sha256(&rel_path, &bytes, &re.sha256)?;
+                    validate_downloaded_json_if_applicable(&rel_path, &bytes)?;
                     let abs = rel_to_abs(store.root(), &rel_path)?;
                     match write_synced_file_if_unchanged(
                         store,
@@ -827,7 +880,7 @@ pub fn run_incremental_sync(
                             next_files.insert(
                                 rel_path.clone(),
                                 SyncFileEntry {
-                                    sha256: sha256_hex(&bytes),
+                                    sha256: actual_sha,
                                     updated_at: re.updated_at,
                                     size: bytes.len() as u64,
                                     deleted: false,

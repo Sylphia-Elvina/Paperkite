@@ -82,9 +82,24 @@ impl WorkspaceStore {
                 let book = match read_json_file::<BookMeta>(&meta_path) {
                     Ok(b) => b,
                     Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => return Err(err),
-                    Err(_) => continue,
+                    Err(err) => {
+                        crate::logging::log_backend_warn(
+                            "storage:workspace",
+                            &format!(
+                                "重建工作区索引时跳过损坏的作品元数据 books/{dir_name}/book.json: {err}"
+                            ),
+                        );
+                        continue;
+                    }
                 };
                 if validate_id(&book.id).is_err() || book.id != dir_name {
+                    crate::logging::log_backend_warn(
+                        "storage:workspace",
+                        &format!(
+                            "重建工作区索引时跳过 ID 不一致的作品目录 books/{dir_name} (book.id={})",
+                            book.id
+                        ),
+                    );
                     continue;
                 }
                 let cover_path = ["png", "jpg", "jpeg", "webp"].iter().find_map(|ext| {
@@ -119,17 +134,26 @@ impl WorkspaceStore {
             extensions: Extensions::new(),
         };
 
-        // Phase 2: Back up the corrupted index with a collision-free suffix, then commit rebuilt.
-        if index_path.exists() {
+        // Phase 2: Copy-backup the corrupted index first (keeping original workspace.json intact),
+        // then atomically write the rebuilt index so write failures never leave workspace.json missing.
+        let backup_path = if index_path.exists() {
             let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
             let suffix = new_prefixed_id("bak");
-            let backup_path = self
+            let backup = self
                 .root()
                 .join(format!("workspace.json.corrupt.{ts}-{suffix}.bak"));
-            fs::rename(&index_path, &backup_path)?;
-        }
+            fs::copy(&index_path, &backup)?;
+            Some(backup)
+        } else {
+            None
+        };
 
-        self.save_workspace_unlocked(&rebuilt)?;
+        if let Err(err) = self.save_workspace_unlocked(&rebuilt) {
+            if let Some(backup) = backup_path {
+                let _ = fs::remove_file(&backup);
+            }
+            return Err(err);
+        }
         Ok(rebuilt)
     }
 
@@ -557,5 +581,60 @@ impl WorkspaceStore {
             books,
             daily_entries,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ulid::Ulid;
+
+    #[test]
+    fn rebuild_workspace_index_preserves_original_index_on_future_schema_and_write_failure() {
+        let root = std::env::temp_dir().join(format!("paperkite_ws_rebuild_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book = store.create_book("测试作品".into(), "".into(), "".into()).unwrap();
+
+        let index_path = root.join("workspace.json");
+        let original = fs::read_to_string(&index_path).unwrap();
+
+        // 1. Future schemaVersion in any book.json must fail without touching workspace.json.
+        let future_dir = root.join("books").join("bk_future");
+        fs::create_dir_all(&future_dir).unwrap();
+        fs::write(
+            future_dir.join("book.json"),
+            r#"{"schemaVersion":999,"id":"bk_future","title":"未来书"}"#,
+        )
+        .unwrap();
+        let schema_err = store.rebuild_workspace_index_from_books().unwrap_err();
+        assert!(matches!(
+            schema_err,
+            PaperkiteError::UnsupportedSchemaVersion { found: 999, .. }
+        ));
+        assert_eq!(fs::read_to_string(&index_path).unwrap(), original);
+        fs::remove_dir_all(&future_dir).unwrap();
+
+        // 2. When replacing workspace.json fails (read-only target on Windows, or unwritable),
+        //    original workspace.json remains intact instead of disappearing.
+        let _ = book;
+        let mut perms = fs::metadata(&index_path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&index_path, perms).unwrap();
+
+        let res = store.rebuild_workspace_index_from_books();
+        // Restore writable permission before assertions & cleanup.
+        let mut writable = fs::metadata(&index_path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        let _ = fs::set_permissions(&index_path, writable);
+
+        assert!(index_path.exists(), "original workspace.json must remain intact");
+        if cfg!(windows) {
+            assert!(res.is_err(), "read-only workspace.json replace must fail on Windows");
+            assert_eq!(fs::read_to_string(&index_path).unwrap(), original);
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

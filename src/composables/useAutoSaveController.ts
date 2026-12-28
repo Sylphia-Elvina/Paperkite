@@ -87,7 +87,7 @@ export function useAutoSaveController<TSnapshot>(
 
   async function saveNow(): Promise<boolean> {
     clearTimer();
-    if (inFlightPromise) {
+    while (inFlightPromise) {
       if (inFlightResetVersion === resetVersion) {
         return inFlightPromise;
       }
@@ -158,7 +158,7 @@ export function useAutoSaveController<TSnapshot>(
 
   async function flush(): Promise<boolean> {
     clearTimer();
-    if (inFlightPromise) {
+    while (inFlightPromise) {
       await inFlightPromise;
     }
     if (editVersion.value > savedVersion.value || lastSaveFailed.value) {

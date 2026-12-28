@@ -98,13 +98,29 @@ async function confirmOverwriteManualEdit(): Promise<boolean> {
   });
 }
 
+async function selectConflictItem(conflictId: string) {
+  if (resolving.value || conflictId === selectedConflict.value?.id) return;
+  if (manualEdited.value) {
+    const ok = await dialog.confirm({
+      title: "切换冲突项",
+      message: "你已在「最终合并结果编辑」中手动修改了当前冲突内容，切换冲突项将丢失未提交的手改内容，是否继续？",
+      confirmText: "放弃并切换",
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  selectedId.value = conflictId;
+}
+
 async function pickBlock(blockId: number, pick: "left" | "right" | "both") {
+  if (resolving.value) return;
   if (!(await confirmOverwriteManualEdit())) return;
   choices.value = { ...choices.value, [blockId]: pick };
   rebuildMergedFromChoices();
 }
 
 async function adoptAll(side: "left" | "right") {
+  if (resolving.value) return;
   if (!(await confirmOverwriteManualEdit())) return;
   const next: Record<number, "left" | "right" | "both"> = {};
   for (const b of blocks.value) {
@@ -119,6 +135,8 @@ async function adoptAll(side: "left" | "right") {
 async function handleResolve() {
   const conflict = selectedConflict.value;
   if (!conflict || resolving.value) return;
+  // Snapshot merged content before any async flush so selection/UI mutations cannot cross-write.
+  const resolvedText = mergedDraft.value;
   resolving.value = true;
   try {
     const flushed = await ws.flushPendingSaves();
@@ -126,7 +144,6 @@ async function handleResolve() {
       ws.setError("当前存在未保存成功的修改，请先重试保存后再合并冲突");
       return;
     }
-    const resolvedText = mergedDraft.value;
     await sync.resolveConflict(conflict.id, resolvedText);
 
     if (
@@ -147,7 +164,10 @@ async function handleResolve() {
         ws.currentBook?.id === conflict.bookId &&
         ws.currentChapterId === chapMatch[1]
       ) {
-        ws.syncChapterOutlineFromTab(chapMatch[1], resolvedText);
+        ws.syncChapterOutlineFromTab(chapMatch[1], resolvedText, {
+          bookId: conflict.bookId,
+          force: true,
+        });
       }
       if (outlineMatch) {
         launcher.notifyOutlineRestored(outlineMatch[1]);
@@ -203,14 +223,14 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="modal-mask" v-backdrop-close="() => emit('close')">
+  <div class="modal-mask" v-backdrop-close="() => { if (!resolving) emit('close'); }">
     <div class="modal-card">
       <div class="modal-head">
         <div class="head-title">
           <GitMerge :size="16" class="warn-icon" />
           <span>冲突副本对比与合并 ({{ sync.conflicts.length }})</span>
         </div>
-        <button class="close-btn" title="关闭" @click="emit('close')">
+        <button class="close-btn" title="关闭" :disabled="resolving" @click="emit('close')">
           <X :size="16" />
         </button>
       </div>
@@ -227,7 +247,8 @@ onMounted(async () => {
             :key="item.id"
             class="conflict-item"
             :class="{ active: selectedConflict?.id === item.id }"
-            @click="selectedId = item.id"
+            :disabled="resolving"
+            @click="void selectConflictItem(item.id)"
           >
             <div class="c-top">
               <span class="c-kind">{{ KIND_LABELS[item.kind] ?? "文件" }}</span>
@@ -249,6 +270,7 @@ onMounted(async () => {
               <button
                 class="seg-btn"
                 :class="{ active: viewMode === 'split' }"
+                :disabled="resolving"
                 @click="viewMode = 'split'"
               >
                 左右差异对比（按段采用）
@@ -256,6 +278,7 @@ onMounted(async () => {
               <button
                 class="seg-btn"
                 :class="{ active: viewMode === 'editor' }"
+                :disabled="resolving"
                 @click="viewMode = 'editor'"
               >
                 最终合并结果编辑{{ manualEdited ? " *" : "" }}
@@ -263,8 +286,12 @@ onMounted(async () => {
             </div>
 
             <div class="quick-adopt">
-              <button class="secondary-btn" @click="adoptAll('left')">全选左侧（当前）</button>
-              <button class="secondary-btn" @click="adoptAll('right')">全选右侧（副本）</button>
+              <button class="secondary-btn" :disabled="resolving" @click="adoptAll('left')">
+                全选左侧（当前）
+              </button>
+              <button class="secondary-btn" :disabled="resolving" @click="adoptAll('right')">
+                全选右侧（副本）
+              </button>
             </div>
           </div>
 
@@ -293,6 +320,7 @@ onMounted(async () => {
                   <button
                     class="pick-btn"
                     :class="{ active: (choices[b.id] ?? 'left') === 'left' }"
+                    :disabled="resolving"
                     @click="pickBlock(b.id, 'left')"
                   >
                     采用左侧
@@ -300,6 +328,7 @@ onMounted(async () => {
                   <button
                     class="pick-btn"
                     :class="{ active: choices[b.id] === 'right' }"
+                    :disabled="resolving"
                     @click="pickBlock(b.id, 'right')"
                   >
                     采用右侧
@@ -307,6 +336,7 @@ onMounted(async () => {
                   <button
                     class="pick-btn"
                     :class="{ active: choices[b.id] === 'both' }"
+                    :disabled="resolving"
                     @click="pickBlock(b.id, 'both')"
                   >
                     两侧保留
@@ -352,6 +382,7 @@ onMounted(async () => {
             <textarea
               v-model="mergedDraft"
               class="final-textarea"
+              :disabled="resolving"
               @input="manualEdited = true"
             />
           </div>

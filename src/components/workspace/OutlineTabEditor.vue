@@ -54,25 +54,30 @@ const canUndo = ref(false);
 const canRedo = ref(false);
 const loadedBookId = ref<string | null>(null);
 const loadedScopeKey = ref<string | null>(null);
-let loadedScope: OutlineScope | null = null;
+const loadedScope = ref<OutlineScope | null>(null);
+const loadedTitle = ref(props.title);
 let loadSeq = 0;
 let switchSeq = 0;
 let isDeleted = false;
 let unregisterFlusher: (() => void) | null = null;
 
+const effectiveScope = computed<OutlineScope>(() => loadedScope.value ?? props.scope);
+
 const saver = useAutoSaveController({
   delayMs: AUTO_SAVE_DELAY_MS,
-  canSave: () => Boolean(loadedBookId.value && loadedScope && !isDeleted),
+  canSave: () => Boolean(loadedBookId.value && loadedScope.value && !isDeleted),
   capture: () => ({
     bookId: loadedBookId.value!,
-    scope: loadedScope!,
+    scope: loadedScope.value!,
     content: content.value,
   }),
   persist: async (snap) => {
     await api.saveOutline(snap.bookId, snap.scope, snap.content);
     if (isDeleted) return;
     if ("chapter" in snap.scope) {
-      ws.syncChapterOutlineFromTab(snap.scope.chapter.chapterId, snap.content);
+      ws.syncChapterOutlineFromTab(snap.scope.chapter.chapterId, snap.content, {
+        bookId: snap.bookId,
+      });
     }
     ws.notifyMutation("typing");
   },
@@ -84,13 +89,23 @@ const saver = useAutoSaveController({
 });
 
 const resolvedTitle = computed(() => {
-  if ("book" in props.scope) {
-    const id = props.scope.book.outlineId;
+  const scope = effectiveScope.value;
+  if ("book" in scope) {
+    const id = scope.book.outlineId;
     const found = ws.orderedBookOutlines.find((o) => o.id === id);
     if (found) return found.title;
   }
-  return props.title;
+  return loadedScopeKey.value ? loadedTitle.value : props.title;
 });
+
+watch(
+  () => props.title,
+  (nextTitle) => {
+    if (!loadedScopeKey.value || loadedScopeKey.value === props.scopeKey) {
+      loadedTitle.value = nextTitle;
+    }
+  },
+);
 
 function emitState() {
   emit("state-change", {
@@ -107,7 +122,7 @@ watch(
   () => launcher.outlineRestoredVersion,
   async () => {
     const bookId = loadedBookId.value;
-    const scope = loadedScope;
+    const scope = loadedScope.value;
     const scopeKey = loadedScopeKey.value;
     if (!bookId || !scope || !scopeKey) return;
     const myTargetId = outlineScopeKeyToSnapshotTargetId(scopeKey);
@@ -117,10 +132,19 @@ watch(
     if (isBroadcast && (saver.saveState.value !== "saved" || saver.hasPending())) {
       return;
     }
+    const editVerBefore = saver.editVersion.value;
     const seq = ++loadSeq;
     try {
       const doc = await api.readOutline(bookId, scope);
       if (seq !== loadSeq) return;
+      if (
+        isBroadcast &&
+        (saver.editVersion.value !== editVerBefore ||
+          saver.saveState.value !== "saved" ||
+          saver.hasPending())
+      ) {
+        return;
+      }
       applyRestoredContent(doc.content);
     } catch (err) {
       if (seq === loadSeq) {
@@ -131,20 +155,22 @@ watch(
 );
 
 const scopeSubtitle = computed(() => {
-  if ("book" in props.scope) {
+  const scope = effectiveScope.value;
+  if ("book" in scope) {
     return "独立总纲，不与卷章绑定，可自由创建多份总纲规划全书主线";
   }
-  if ("volume" in props.scope) {
+  if ("volume" in scope) {
     return "分卷卷纲，用于梳理本卷核心事件、阶段目标与卷末高潮";
   }
   return "单章章纲，与正文顶部的「章纲」实时双向同步";
 });
 
 const scopePlaceholder = computed(() => {
-  if ("book" in props.scope) {
+  const scope = effectiveScope.value;
+  if ("book" in scope) {
     return "在这里规划全书主线、核心冲突、世界观演进与结局走向……";
   }
-  if ("volume" in props.scope) {
+  if ("volume" in scope) {
     return "在这里规划本卷核心事件、阶段目标、伏笔埋设与卷末高潮……";
   }
   return "在这里梳理本章剧情节拍、出场人物、关键对话与场景推进……";
@@ -155,16 +181,16 @@ async function loadDoc() {
   const bookId = ws.currentBook.id;
   const scope = props.scope;
   const scopeKey = props.scopeKey;
+  const nextTitle = props.title;
   const seq = ++loadSeq;
-  isDeleted = false;
-  loadedScope = null;
-  loadedScopeKey.value = null;
   try {
     const doc = await api.readOutline(bookId, scope);
     if (seq !== loadSeq) return;
+    isDeleted = false;
     loadedBookId.value = bookId;
-    loadedScope = scope;
+    loadedScope.value = scope;
     loadedScopeKey.value = scopeKey;
+    loadedTitle.value = nextTitle;
     content.value = doc.content;
     canUndo.value = false;
     canRedo.value = false;
@@ -172,22 +198,25 @@ async function loadDoc() {
     emitState();
   } catch (err) {
     if (seq === loadSeq) {
-      loadedScope = null;
       ws.errorMessage = formatErrorMessage(err);
     }
   }
 }
 
 async function saveNow(): Promise<boolean> {
-  if (isDeleted || !loadedBookId.value || !loadedScope) return true;
+  if (isDeleted || !loadedBookId.value || !loadedScope.value) return true;
   return saver.flush();
 }
 
 function handleInput(val: string) {
-  if (isDeleted || !loadedScope) return;
+  if (isDeleted || !loadedScope.value) return;
   content.value = val;
-  if ("chapter" in loadedScope) {
-    ws.setChapterOutlineContent(loadedScope.chapter.chapterId, val);
+  if ("chapter" in loadedScope.value) {
+    ws.setChapterOutlineContent(
+      loadedScope.value.chapter.chapterId,
+      val,
+      loadedBookId.value ?? undefined,
+    );
   }
   saver.markDirty();
   emitState();
@@ -224,9 +253,12 @@ async function handleRenameBookOutline(outlineId: string) {
 function applyRestoredContent(nextContent: string) {
   saver.reset("saved");
   content.value = nextContent;
-  const scope = loadedScope ?? props.scope;
+  const scope = effectiveScope.value;
   if ("chapter" in scope) {
-    ws.syncChapterOutlineFromTab(scope.chapter.chapterId, nextContent);
+    ws.syncChapterOutlineFromTab(scope.chapter.chapterId, nextContent, {
+      bookId: loadedBookId.value ?? undefined,
+      force: true,
+    });
   }
   emitState();
 }
@@ -234,7 +266,7 @@ function applyRestoredContent(nextContent: string) {
 async function buildSnapshotRequest(): Promise<SnapshotModalRequest | null> {
   const bookId = loadedBookId.value;
   const scopeKey = loadedScopeKey.value;
-  if (!bookId || !loadedScope || !scopeKey) return null;
+  if (!bookId || !loadedScope.value || !scopeKey) return null;
   if (saver.hasPending()) {
     const ok = await saveNow();
     if (!ok) return null;
@@ -267,10 +299,11 @@ async function handleDeleteBookOutline(outlineId: string) {
     danger: true,
   });
   if (!ok) return;
-  saver.reset("saved");
-  isDeleted = true;
+  saver.cancel();
   try {
     await ws.deleteBookOutline(outlineId);
+    isDeleted = true;
+    saver.reset("saved");
     if (
       ui.mobileBookDetail?.kind === "outline" &&
       "book" in ui.mobileBookDetail.scope &&
@@ -286,7 +319,6 @@ async function handleDeleteBookOutline(outlineId: string) {
       ui.mobileLeftDetail = null;
     }
   } catch (err) {
-    isDeleted = false;
     ws.errorMessage = formatErrorMessage(err);
   }
 }
@@ -301,9 +333,13 @@ async function handleClearOutline() {
   });
   if (!ok) return;
   content.value = "";
-  const scope = loadedScope ?? props.scope;
+  const scope = effectiveScope.value;
   if ("chapter" in scope) {
-    ws.setChapterOutlineContent(scope.chapter.chapterId, "");
+    ws.setChapterOutlineContent(
+      scope.chapter.chapterId,
+      "",
+      loadedBookId.value ?? undefined,
+    );
   }
   saver.markDirty(false);
   await saveNow();
@@ -317,12 +353,13 @@ function openMoreMenu(
   },
 ) {
   const el = event.currentTarget as HTMLElement | null;
+  const activeScope = effectiveScope.value;
   const items: ContextMenuEntry[] = [];
   if (options?.extraLeadingItems?.length) {
     items.push(...options.extraLeadingItems, { type: "divider" });
   }
-  if ("book" in props.scope) {
-    const outlineId = props.scope.book.outlineId;
+  if ("book" in activeScope) {
+    const outlineId = activeScope.book.outlineId;
     items.push({
       id: "outline-rename-book",
       label: "重命名总纲",
@@ -347,14 +384,14 @@ function openMoreMenu(
         mode: "export-outlines",
         bookId,
         bookTitle: ws.currentBook.title,
-        scopes: [props.scope],
+        scopes: [activeScope],
         scopeLabel: resolvedTitle.value,
       });
     },
   });
   items.push({ type: "divider" });
-  if ("book" in props.scope) {
-    const outlineId = props.scope.book.outlineId;
+  if ("book" in activeScope) {
+    const outlineId = activeScope.book.outlineId;
     items.push({
       id: "outline-delete-book",
       label: "删除总纲",
@@ -428,7 +465,17 @@ watch(
 );
 
 onMounted(() => {
-  unregisterFlusher = ws.registerPendingSaveFlusher(() => saveNow());
+  unregisterFlusher = ws.registerPendingSaveFlusher(() => saveNow(), {
+    getDocKey: () => (loadedScopeKey.value ? `outline:${loadedScopeKey.value}` : null),
+    isDirty: () => saver.hasPending(),
+    onSuspend: () => {
+      saver.cancel();
+    },
+    onAbandon: () => {
+      isDeleted = true;
+      saver.reset("saved");
+    },
+  });
 });
 
 onBeforeUnmount(() => {

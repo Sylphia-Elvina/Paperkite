@@ -307,17 +307,21 @@ fn load_snapshot_index(dir: &Path, target: &SnapshotTarget) -> PaperkiteResult<S
     }
     let index_path = dir.join(SNAPSHOT_INDEX_FILE);
     if index_path.exists() {
-        if let Ok(mut index) = read_json_file::<SnapshotIndex>(&index_path) {
-            for entry in &mut index.entries {
-                normalize_target_fields(
-                    &mut entry.target_kind,
-                    &mut entry.target_id,
-                    &mut entry.chapter_id,
-                    target,
-                );
+        match read_json_file::<SnapshotIndex>(&index_path) {
+            Ok(mut index) => {
+                for entry in &mut index.entries {
+                    normalize_target_fields(
+                        &mut entry.target_kind,
+                        &mut entry.target_id,
+                        &mut entry.chapter_id,
+                        target,
+                    );
+                }
+                index.entries.sort_by(cmp_entries_desc);
+                return Ok(index);
             }
-            index.entries.sort_by(cmp_entries_desc);
-            return Ok(index);
+            Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => return Err(err),
+            Err(_) => {}
         }
     }
     rebuild_snapshot_index(dir, target)

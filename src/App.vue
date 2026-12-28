@@ -125,6 +125,11 @@ async function handleStatusSyncClick() {
   }
   if (sync.syncing || sync.manualCooldownActive) return;
   try {
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      ws.setError("当前存在未保存成功的修改，请先重试保存后再同步");
+      return;
+    }
     const report = await sync.triggerSync(true);
     if (report) ws.showToast(report.message);
   } catch (err) {
@@ -134,31 +139,35 @@ async function handleStatusSyncClick() {
 
 async function handleGlobalSearchNavigate(match: WorkspaceSearchMatch) {
   showGlobalSearch.value = false;
-  await ws.openBookInTab(match.bookId);
+  try {
+    await ws.openBookInTab(match.bookId);
 
-  if (ui.isMobileViewport) {
+    if (ui.isMobileViewport) {
+      if (match.scope === "chapters") {
+        await ws.openMobileChapter(match.targetId);
+      } else if (match.scope === "entities") {
+        ui.openMobileDetailPage({ kind: "entity", id: match.targetId });
+      } else if (match.scope === "notes") {
+        ui.openMobileDetailPage({ kind: "note", id: match.targetId });
+      } else if (match.scope === "outlines") {
+        const target = resolveOutlineTarget(match.targetId, ws.currentBook);
+        if (target) ui.openMobileDetailPage({ kind: "outline", ...target });
+      }
+      return;
+    }
+
     if (match.scope === "chapters") {
-      await ws.openMobileChapter(match.targetId);
+      await ws.openChapterTab(match.targetId);
     } else if (match.scope === "entities") {
-      ui.openMobileDetailPage({ kind: "entity", id: match.targetId });
+      await ws.openEntityTab(match.targetId);
     } else if (match.scope === "notes") {
-      ui.openMobileDetailPage({ kind: "note", id: match.targetId });
+      await ws.openNoteTab(match.targetId);
     } else if (match.scope === "outlines") {
       const target = resolveOutlineTarget(match.targetId, ws.currentBook);
-      if (target) ui.openMobileDetailPage({ kind: "outline", ...target });
+      if (target) await ws.openOutlineTab(target.scope, target.title);
     }
-    return;
-  }
-
-  if (match.scope === "chapters") {
-    await ws.openChapterTab(match.targetId);
-  } else if (match.scope === "entities") {
-    await ws.openEntityTab(match.targetId);
-  } else if (match.scope === "notes") {
-    await ws.openNoteTab(match.targetId);
-  } else if (match.scope === "outlines") {
-    const target = resolveOutlineTarget(match.targetId, ws.currentBook);
-    if (target) await ws.openOutlineTab(target.scope, target.title);
+  } catch (err) {
+    ws.setError(err);
   }
 }
 
@@ -287,7 +296,8 @@ async function handleVisibilityChange() {
   const isMobilePlatform =
     appInfo.value?.platform === "android" ||
     appInfo.value?.platform === "ios" ||
-    (!appInfo.value && ui.isMobileViewport);
+    (!appInfo.value &&
+      (ui.isMobileViewport || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)));
   if (!isMobilePlatform) return;
   if (document.visibilityState === "hidden") {
     await ws.flushPendingSaves();
@@ -404,10 +414,12 @@ onMounted(async () => {
     try {
       const win = getCurrentWindow();
       unlistenCloseRequested = await win.onCloseRequested(async (event) => {
-        if (isClosingWindow) return;
+        // Prevent immediate destruction before re-entrancy guard so repeated close clicks
+        // during confirm dialog or exit sync can never bypass protection and kill the window.
         event.preventDefault();
+        if (isClosingWindow) return;
         isClosingWindow = true;
-        let shouldDestroy = true;
+        let shouldDestroy = false;
         try {
           const flushedOk = await ws.flushPendingSaves();
           if (!flushedOk) {
@@ -419,14 +431,20 @@ onMounted(async () => {
               danger: true,
             });
             if (!forceExit) {
-              shouldDestroy = false;
               return;
             }
           }
+          shouldDestroy = true;
           if (sync.isConfigured && sync.config?.autoSync && sync.dirtySinceLastSync) {
             ws.showToast("正在退出前同步最新稿件…");
-            await sync.syncBeforeLeave(5000);
+            try {
+              await sync.syncBeforeLeave(5000);
+            } catch {
+              // Exit sync error must not block user-confirmed window destruction
+            }
           }
+        } catch (err) {
+          ws.setError(err);
         } finally {
           if (shouldDestroy) {
             await win.destroy();

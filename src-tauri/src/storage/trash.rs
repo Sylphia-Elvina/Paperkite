@@ -275,7 +275,10 @@ impl WorkspaceStore {
             let _ = fs::remove_dir_all(&item_dir);
             return Err(err);
         }
-        let _ = fs::remove_file(&entity_path);
+        if let Err(err) = fs::remove_file(&entity_path) {
+            let _ = fs::remove_dir_all(&item_dir);
+            return Err(PaperkiteError::Io(err));
+        }
         Ok(item)
     }
 
@@ -323,7 +326,10 @@ impl WorkspaceStore {
             let _ = fs::remove_dir_all(&item_dir);
             return Err(err);
         }
-        let _ = fs::remove_file(&path);
+        if let Err(err) = fs::remove_file(&path) {
+            let _ = fs::remove_dir_all(&item_dir);
+            return Err(PaperkiteError::Io(err));
+        }
         Ok(item)
     }
 
@@ -334,6 +340,7 @@ impl WorkspaceStore {
         }
         match read_json_file::<TrashConfig>(&path) {
             Ok(cfg) => Ok(cfg),
+            Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => Err(err),
             Err(_) => Ok(TrashConfig::default()),
         }
     }
@@ -360,7 +367,12 @@ impl WorkspaceStore {
         if !item_dir.exists() {
             return Ok(false);
         }
-        let meta = read_json_file::<TrashItem>(&item_dir.join("meta.json")).ok();
+        let meta_path = item_dir.join("meta.json");
+        // Protect orphaned rollback-preserved book directories that lack finalized meta.json.
+        if !meta_path.exists() && item_dir.join("book").exists() {
+            return Ok(false);
+        }
+        let meta = read_json_file::<TrashItem>(&meta_path).ok();
         let note_ref = meta
             .as_ref()
             .and_then(|item| read_trash_note_ref(item_dir, item));
@@ -542,6 +554,11 @@ impl WorkspaceStore {
                 let _ = self.get_book_tree(bid)?;
                 let card: EntityCard = read_json_file(&item_dir.join("entity.json"))?;
                 let dst = self.entity_path(bid, &card.id)?;
+                if dst.exists() {
+                    return Err(PaperkiteError::InvalidInput(
+                        "该设定已存在，无法直接覆盖恢复".into(),
+                    ));
+                }
                 atomic_write_json(&dst, &card)?;
             }
             TrashItemKind::Note => {
@@ -549,6 +566,11 @@ impl WorkspaceStore {
                 let _ = self.get_book_tree(bid)?;
                 let note: NoteItem = read_json_file(&item_dir.join("note.json"))?;
                 let dst = self.book_note_path(bid, &note.id)?;
+                if dst.exists() {
+                    return Err(PaperkiteError::InvalidInput(
+                        "该笔记已存在，无法直接覆盖恢复".into(),
+                    ));
+                }
                 atomic_write_json(&dst, &note)?;
             }
         }
@@ -770,6 +792,106 @@ mod tests {
         let purged = store.purge_expired_trash().unwrap();
         assert_eq!(purged, 1);
         assert!(!book2_snap_dir.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_trash_entity_and_note_refuse_overwrite_and_empty_trash_protects_orphan_book() {
+        let root = std::env::temp_dir().join(format!("paperkite_trash_guard_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+
+        // 1. Entity restore refuses to overwrite an existing live entity with the same ID.
+        let ent = store
+            .save_entity(
+                &book.id,
+                crate::storage::entity::SaveEntityInput {
+                    id: None,
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "旧设定".into(),
+                    tags: vec![],
+                    extensions: crate::models::Extensions::new(),
+                },
+            )
+            .unwrap();
+        let tr_ent = store.move_entity_to_trash(&book.id, &ent.id).unwrap();
+        store
+            .save_entity(
+                &book.id,
+                crate::storage::entity::SaveEntityInput {
+                    id: Some(ent.id.clone()),
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "线上新设定".into(),
+                    tags: vec![],
+                    extensions: crate::models::Extensions::new(),
+                },
+            )
+            .unwrap();
+        let ent_err = store.restore_trash_item(&tr_ent.id).unwrap_err();
+        assert!(matches!(ent_err, PaperkiteError::InvalidInput(_)));
+        assert_eq!(
+            store.list_entities(&book.id).unwrap()[0].detail_markdown,
+            "线上新设定"
+        );
+        assert!(store.trash_dir().join(&tr_ent.id).exists());
+
+        // 2. Note restore refuses to overwrite an existing live note with the same ID.
+        let note = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "旧笔记".into(),
+                extensions: crate::models::Extensions::new(),
+            })
+            .unwrap();
+        let tr_note = store
+            .move_note_to_trash(&NoteScope::Book, Some(&book.id), &note.id)
+            .unwrap();
+        store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: Some(note.id.clone()),
+                scope: NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "线上新笔记".into(),
+                extensions: crate::models::Extensions::new(),
+            })
+            .unwrap();
+        let note_err = store.restore_trash_item(&tr_note.id).unwrap_err();
+        assert!(matches!(note_err, PaperkiteError::InvalidInput(_)));
+        assert_eq!(
+            store.list_notes(NoteScope::Book, Some(&book.id)).unwrap()[0].content,
+            "线上新笔记"
+        );
+        assert!(store.trash_dir().join(&tr_note.id).exists());
+
+        // 3. empty_trash skips an orphaned rollback-preserved book directory lacking meta.json.
+        let orphan_book_dir = store.trash_dir().join("tr_orphan_book").join("book");
+        fs::create_dir_all(&orphan_book_dir).unwrap();
+        fs::write(orphan_book_dir.join("book.json"), b"{}").unwrap();
+        store.empty_trash().unwrap();
+        assert!(
+            orphan_book_dir.join("book.json").exists(),
+            "orphaned book directory without meta.json must be protected"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

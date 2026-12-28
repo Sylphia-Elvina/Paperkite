@@ -60,29 +60,47 @@ export function useBatchFormatting() {
       }
       const rule = ui.typography.docFormatting.chapter;
       let changedCount = 0;
-      let currentChapterNext: { chapterId: string; content: string } | null = null;
+      let currentChapterNext: {
+        chapterId: string;
+        content: string;
+        editVersion: number;
+      } | null = null;
 
       for (const ch of chapters) {
         if (ws.currentBook?.id !== bookId) break;
-        if (ws.currentChapterId === ch.id && ws.saveState !== "saved") {
+        const isCurrent = ws.currentChapterId === ch.id;
+        const editVerBefore = isCurrent ? ws.chapterEditVersion : null;
+        if (isCurrent && ws.saveState !== "saved") {
           continue;
         }
         const doc = await api.readChapter(bookId, ch.id);
         if (ws.currentBook?.id !== bookId) break;
-        if (ws.currentChapterId === ch.id && ws.saveState !== "saved") {
+        if (
+          ws.currentChapterId === ch.id &&
+          (ws.saveState !== "saved" ||
+            (editVerBefore !== null && ws.chapterEditVersion !== editVerBefore))
+        ) {
           continue;
         }
         const next = formatDocumentContent(doc.content, rule);
         if (next === doc.content) continue;
         await api.createSystemSnapshot(bookId, ch.id, SYSTEM_SNAPSHOT_REASON, "chapter");
         if (ws.currentBook?.id !== bookId) break;
-        if (ws.currentChapterId === ch.id && ws.saveState !== "saved") {
+        if (
+          ws.currentChapterId === ch.id &&
+          (ws.saveState !== "saved" ||
+            (editVerBefore !== null && ws.chapterEditVersion !== editVerBefore))
+        ) {
           continue;
         }
         await api.saveChapter(bookId, ch.id, next, 0);
         changedCount += 1;
         if (ws.currentChapterId === ch.id) {
-          currentChapterNext = { chapterId: ch.id, content: next };
+          currentChapterNext = {
+            chapterId: ch.id,
+            content: next,
+            editVersion: editVerBefore ?? ws.chapterEditVersion,
+          };
         }
       }
 
@@ -90,7 +108,8 @@ export function useBatchFormatting() {
         currentChapterNext !== null &&
         ws.currentBook?.id === bookId &&
         ws.currentChapterId === currentChapterNext.chapterId &&
-        ws.saveState === "saved"
+        ws.saveState === "saved" &&
+        ws.chapterEditVersion === currentChapterNext.editVersion
       ) {
         ws.applyRestoredChapterContent(currentChapterNext.content);
       }
@@ -140,15 +159,18 @@ export function useBatchFormatting() {
       }
       const rule = ui.typography.docFormatting.outline;
       let changedCount = 0;
-      let currentChapterOutlineNext: { chapterId: string; content: string } | null = null;
+      let currentChapterOutlineNext: {
+        chapterId: string;
+        content: string;
+        editVersion: number;
+      } | null = null;
 
       for (const scope of scopes) {
         if (ws.currentBook?.id !== bookId) break;
-        if (
-          "chapter" in scope &&
-          ws.currentChapterId === scope.chapter.chapterId &&
-          ws.outlineSaveState !== "saved"
-        ) {
+        const isCurrentChapterOutline =
+          "chapter" in scope && ws.currentChapterId === scope.chapter.chapterId;
+        const editVerBefore = isCurrentChapterOutline ? ws.outlineEditVersion : null;
+        if (isCurrentChapterOutline && ws.outlineSaveState !== "saved") {
           continue;
         }
         const doc = await api.readOutline(bookId, scope);
@@ -156,7 +178,8 @@ export function useBatchFormatting() {
         if (
           "chapter" in scope &&
           ws.currentChapterId === scope.chapter.chapterId &&
-          ws.outlineSaveState !== "saved"
+          (ws.outlineSaveState !== "saved" ||
+            (editVerBefore !== null && ws.outlineEditVersion !== editVerBefore))
         ) {
           continue;
         }
@@ -169,7 +192,8 @@ export function useBatchFormatting() {
         if (
           "chapter" in scope &&
           ws.currentChapterId === scope.chapter.chapterId &&
-          ws.outlineSaveState !== "saved"
+          (ws.outlineSaveState !== "saved" ||
+            (editVerBefore !== null && ws.outlineEditVersion !== editVerBefore))
         ) {
           continue;
         }
@@ -179,6 +203,7 @@ export function useBatchFormatting() {
           currentChapterOutlineNext = {
             chapterId: scope.chapter.chapterId,
             content: next,
+            editVersion: editVerBefore ?? ws.outlineEditVersion,
           };
         }
       }
@@ -187,11 +212,13 @@ export function useBatchFormatting() {
         currentChapterOutlineNext !== null &&
         ws.currentBook?.id === bookId &&
         ws.currentChapterId === currentChapterOutlineNext.chapterId &&
-        ws.outlineSaveState === "saved"
+        ws.outlineSaveState === "saved" &&
+        ws.outlineEditVersion === currentChapterOutlineNext.editVersion
       ) {
         ws.syncChapterOutlineFromTab(
           currentChapterOutlineNext.chapterId,
           currentChapterOutlineNext.content,
+          { bookId },
         );
       }
       if (changedCount > 0) {
@@ -231,15 +258,19 @@ export function useBatchFormatting() {
         throw new Error("当前文档保存失败，已中止批量排版以防覆盖最新修改");
       }
       const freshNotes = await api.listNotes("book", bookId);
+      if (ws.currentBook?.id !== bookId) return;
       const rule = ui.typography.docFormatting.note;
       let changedCount = 0;
 
       for (const note of freshNotes) {
         if (ws.currentBook?.id !== bookId) break;
+        if (ws.isDocPendingSave(`note:${note.id}`)) continue;
         if (!note.content) continue;
         const next = formatDocumentContent(note.content, rule);
         if (next === note.content) continue;
         await api.createSystemSnapshot(bookId, note.id, SYSTEM_SNAPSHOT_REASON, "note");
+        if (ws.currentBook?.id !== bookId) break;
+        if (ws.isDocPendingSave(`note:${note.id}`)) continue;
         await api.saveNote({
           id: note.id,
           scope: "book",

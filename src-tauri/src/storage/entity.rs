@@ -83,7 +83,13 @@ impl WorkspaceStore {
             Some(existing_id) if !existing_id.trim().is_empty() => {
                 let path = self.entity_path(book_id, &existing_id)?;
                 if path.exists() {
-                    let existing = read_json_file::<EntityCard>(&path).ok();
+                    let existing = match read_json_file::<EntityCard>(&path) {
+                        Ok(card) => Some(card),
+                        Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => {
+                            return Err(err);
+                        }
+                        Err(_) => None,
+                    };
                     let created = existing.as_ref().map(|c| c.created_at).unwrap_or(now);
                     let ord = existing.and_then(|c| c.order);
                     (existing_id, created, ord)

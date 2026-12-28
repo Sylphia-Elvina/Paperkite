@@ -24,13 +24,15 @@ export interface UseBookContentActionsDeps {
   snapshots: Ref<SnapshotMeta[]>;
   trashItems: Ref<TrashItem[]>;
   trashConfig: Ref<TrashConfig>;
-  flushPendingSaves: () => Promise<boolean>;
+  flushPendingSaves: (options?: { excludeDocKeys?: Iterable<string> }) => Promise<boolean>;
+  suspendPendingSaves?: (docKeys: Iterable<string>) => void;
+  abandonPendingSaves?: (docKeys: Iterable<string>) => void;
   applyRestoredChapterContent?: (content: string) => void;
   refreshCurrentBookTree: () => Promise<void>;
   refreshBookCovers: () => Promise<void>;
   replaceTabKey: (oldKey: string, nextTab: EditorTabInput) => void;
   updateTabTitle: (tabKey: string, title: string) => void;
-  closeTab: (tabKey: string) => Promise<void>;
+  closeTab: (tabKey: string, options?: { skipFlush?: boolean }) => Promise<void>;
   showToast: (msg: string) => void;
   notifyMutation: (kind?: "typing" | "leave" | "other") => void;
 }
@@ -65,18 +67,24 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     options?: { silent?: boolean },
   ): Promise<EntityCard | null> {
     if (!deps.currentBook.value) return null;
+    const bookId = deps.currentBook.value.id;
     const wasNew = !input.id;
-    const saved = await api.saveEntity(deps.currentBook.value.id, input);
-    deps.entities.value = await api.listEntities(deps.currentBook.value.id);
-    if (wasNew) {
-      deps.replaceTabKey("entity:new", {
-        key: `entity:${saved.id}`,
-        kind: "entity",
-        id: saved.id,
-        title: saved.name,
-      });
-    } else {
-      deps.updateTabTitle(`entity:${saved.id}`, saved.name);
+    const saved = await api.saveEntity(bookId, input);
+    if (deps.currentBook.value?.id === bookId) {
+      const freshEntities = await api.listEntities(bookId);
+      if (deps.currentBook.value?.id === bookId) {
+        deps.entities.value = freshEntities;
+        if (wasNew) {
+          deps.replaceTabKey("entity:new", {
+            key: `entity:${saved.id}`,
+            kind: "entity",
+            id: saved.id,
+            title: saved.name,
+          });
+        } else {
+          deps.updateTabTitle(`entity:${saved.id}`, saved.name);
+        }
+      }
     }
     if (!options?.silent) {
       deps.showToast(`已保存设定「${saved.name}」`);
@@ -112,10 +120,21 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
 
   async function deleteEntity(entityId: string) {
     if (!deps.currentBook.value) return;
-    await api.deleteEntity(deps.currentBook.value.id, entityId);
-    deps.entities.value = await api.listEntities(deps.currentBook.value.id);
+    const bookId = deps.currentBook.value.id;
+    const targetKey = `entity:${entityId}`;
+    const flushed = await deps.flushPendingSaves({ excludeDocKeys: [targetKey] });
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再删除");
+    }
+    if (deps.currentBook.value?.id !== bookId) return;
+    deps.suspendPendingSaves?.([targetKey]);
+    await api.deleteEntity(bookId, entityId);
+    deps.abandonPendingSaves?.([targetKey]);
+    if (deps.currentBook.value?.id === bookId) {
+      deps.entities.value = await api.listEntities(bookId);
+    }
     deps.trashItems.value = await api.listTrash();
-    await deps.closeTab(`entity:${entityId}`);
+    await deps.closeTab(targetKey, { skipFlush: true });
     deps.showToast("设定已移入回收站");
     deps.notifyMutation();
   }
@@ -123,11 +142,22 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
   async function batchDeleteEntities(entityIds: string[]) {
     if (!deps.currentBook.value || entityIds.length === 0) return;
     const bookId = deps.currentBook.value.id;
-    for (const id of entityIds) {
-      await api.deleteEntity(bookId, id);
-      await deps.closeTab(`entity:${id}`);
+    const targetKeys = entityIds.map((id) => `entity:${id}`);
+    const flushed = await deps.flushPendingSaves({ excludeDocKeys: targetKeys });
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再删除");
     }
-    deps.entities.value = await api.listEntities(bookId);
+    if (deps.currentBook.value?.id !== bookId) return;
+    deps.suspendPendingSaves?.(targetKeys);
+    for (const id of entityIds) {
+      const targetKey = `entity:${id}`;
+      await api.deleteEntity(bookId, id);
+      deps.abandonPendingSaves?.([targetKey]);
+      await deps.closeTab(targetKey, { skipFlush: true });
+    }
+    if (deps.currentBook.value?.id === bookId) {
+      deps.entities.value = await api.listEntities(bookId);
+    }
     deps.trashItems.value = await api.listTrash();
     deps.showToast(`已将 ${entityIds.length} 条设定移入回收站`);
     deps.notifyMutation();
@@ -140,10 +170,17 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
   ) {
     if (!deps.currentBook.value || entityIds.length === 0) return;
     const bookId = deps.currentBook.value.id;
+    const flushed = await deps.flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再批量修改标签");
+    }
+    if (deps.currentBook.value?.id !== bookId) return;
+    const freshEntities = await api.listEntities(bookId);
+    if (deps.currentBook.value?.id !== bookId) return;
     const cleanTags = tags.map((t) => t.trim()).filter(Boolean);
     const idSet = new Set(entityIds);
     let updated = 0;
-    for (const card of deps.entities.value) {
+    for (const card of freshEntities) {
       if (!idSet.has(card.id)) continue;
       let nextTags: string[];
       if (mode === "replace") {
@@ -170,30 +207,36 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
       });
       updated += 1;
     }
-    deps.entities.value = await api.listEntities(bookId);
+    if (deps.currentBook.value?.id === bookId) {
+      deps.entities.value = await api.listEntities(bookId);
+    }
     deps.showToast(`已更新 ${updated} 条设定的标签`);
     deps.notifyMutation();
   }
 
   async function saveNote(input: SaveNoteInput): Promise<NoteItem> {
+    const bookId = input.bookId ?? deps.currentBook.value?.id ?? null;
     const wasNew = !input.id;
     const saved = await api.saveNote({
       ...input,
       scope: "book",
-      bookId: input.bookId ?? deps.currentBook.value?.id ?? null,
+      bookId,
     });
-    if (deps.currentBook.value) {
-      deps.bookNotes.value = await api.listNotes("book", deps.currentBook.value.id);
-    }
-    if (wasNew) {
-      deps.replaceTabKey("note:new", {
-        key: `note:${saved.id}`,
-        kind: "note",
-        id: saved.id,
-        title: saved.title || "无标题笔记",
-      });
-    } else {
-      deps.updateTabTitle(`note:${saved.id}`, saved.title || "无标题笔记");
+    if (bookId && deps.currentBook.value?.id === bookId) {
+      const freshNotes = await api.listNotes("book", bookId);
+      if (deps.currentBook.value?.id === bookId) {
+        deps.bookNotes.value = freshNotes;
+        if (wasNew) {
+          deps.replaceTabKey("note:new", {
+            key: `note:${saved.id}`,
+            kind: "note",
+            id: saved.id,
+            title: saved.title || "无标题笔记",
+          });
+        } else {
+          deps.updateTabTitle(`note:${saved.id}`, saved.title || "无标题笔记");
+        }
+      }
     }
     deps.notifyMutation();
     return saved;
@@ -201,10 +244,21 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
 
   async function deleteNote(noteId: string) {
     if (!deps.currentBook.value) return;
-    await api.deleteNote("book", deps.currentBook.value.id, noteId);
-    deps.bookNotes.value = await api.listNotes("book", deps.currentBook.value.id);
+    const bookId = deps.currentBook.value.id;
+    const targetKey = `note:${noteId}`;
+    const flushed = await deps.flushPendingSaves({ excludeDocKeys: [targetKey] });
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再删除");
+    }
+    if (deps.currentBook.value?.id !== bookId) return;
+    deps.suspendPendingSaves?.([targetKey]);
+    await api.deleteNote("book", bookId, noteId);
+    deps.abandonPendingSaves?.([targetKey]);
+    if (deps.currentBook.value?.id === bookId) {
+      deps.bookNotes.value = await api.listNotes("book", bookId);
+    }
     deps.trashItems.value = await api.listTrash();
-    await deps.closeTab(`note:${noteId}`);
+    await deps.closeTab(targetKey, { skipFlush: true });
     deps.showToast("笔记已移入回收站");
     deps.notifyMutation();
   }
@@ -212,11 +266,22 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
   async function batchDeleteNotes(noteIds: string[]) {
     if (!deps.currentBook.value || noteIds.length === 0) return;
     const bookId = deps.currentBook.value.id;
-    for (const id of noteIds) {
-      await api.deleteNote("book", bookId, id);
-      await deps.closeTab(`note:${id}`);
+    const targetKeys = noteIds.map((id) => `note:${id}`);
+    const flushed = await deps.flushPendingSaves({ excludeDocKeys: targetKeys });
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再删除");
     }
-    deps.bookNotes.value = await api.listNotes("book", bookId);
+    if (deps.currentBook.value?.id !== bookId) return;
+    deps.suspendPendingSaves?.(targetKeys);
+    for (const id of noteIds) {
+      const targetKey = `note:${id}`;
+      await api.deleteNote("book", bookId, id);
+      deps.abandonPendingSaves?.([targetKey]);
+      await deps.closeTab(targetKey, { skipFlush: true });
+    }
+    if (deps.currentBook.value?.id === bookId) {
+      deps.bookNotes.value = await api.listNotes("book", bookId);
+    }
     deps.trashItems.value = await api.listTrash();
     deps.showToast(`已将 ${noteIds.length} 条笔记移入回收站`);
     deps.notifyMutation();
@@ -229,10 +294,17 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
   ) {
     if (!deps.currentBook.value || noteIds.length === 0) return;
     const bookId = deps.currentBook.value.id;
+    const flushed = await deps.flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再批量修改标签");
+    }
+    if (deps.currentBook.value?.id !== bookId) return;
+    const freshNotes = await api.listNotes("book", bookId);
+    if (deps.currentBook.value?.id !== bookId) return;
     const cleanTags = tags.map((t) => t.trim()).filter(Boolean);
     const idSet = new Set(noteIds);
     let updated = 0;
-    for (const note of deps.bookNotes.value) {
+    for (const note of freshNotes) {
       if (!idSet.has(note.id)) continue;
       let nextTags: string[];
       if (mode === "replace") {
@@ -256,7 +328,9 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
       });
       updated += 1;
     }
-    deps.bookNotes.value = await api.listNotes("book", bookId);
+    if (deps.currentBook.value?.id === bookId) {
+      deps.bookNotes.value = await api.listNotes("book", bookId);
+    }
     deps.showToast(`已更新 ${updated} 条笔记的标签`);
     deps.notifyMutation();
   }

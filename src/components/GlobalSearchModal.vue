@@ -397,12 +397,12 @@ onMounted(() => {
 }
 
 @media (max-width: 767px) {
-  .search-mask {
+  .modal-mask {
     padding: 0;
     align-items: stretch;
   }
 
-  .search-dialog {
+  .modal-card {
     width: 100%;
     height: 100%;
     max-height: 100%;
@@ -410,7 +410,7 @@ onMounted(() => {
     border: none;
   }
 
-  .scope-bar {
+  .filter-bar {
     flex-wrap: wrap;
     gap: 8px;
   }

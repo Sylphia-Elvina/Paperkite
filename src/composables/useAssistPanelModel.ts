@@ -194,7 +194,11 @@ export function useAssistPanelModel(options: UseAssistPanelModelOptions) {
       ws.showToast("请先打开一个章节再复制");
       return;
     }
-    await ws.flushPendingSaves();
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      ws.setError("当前章节保存失败，已中止复制以防复制到旧内容");
+      return;
+    }
     try {
       const out = await api.exportBook({
         bookId: ws.currentBook.id,

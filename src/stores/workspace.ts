@@ -27,6 +27,17 @@ import type {
   WorkspaceStatsOverview,
 } from "@/types/models";
 
+export interface PendingSaveFlusherOptions {
+  getDocKey?: () => string | null;
+  isDirty?: () => boolean;
+  onSuspend?: () => void;
+  onAbandon?: () => void;
+}
+
+interface PendingSaveFlusherEntry extends PendingSaveFlusherOptions {
+  flusher: () => Promise<boolean>;
+}
+
 export { outlineScopeToKey, type EditorTab };
 
 export const useWorkspaceStore = defineStore("workspace", () => {
@@ -64,12 +75,47 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   let bookLoadSeq = 0;
   let reloadSeq = 0;
   const mutationListeners = new Set<(kind: "typing" | "leave" | "other") => void>();
-  const pendingSaveFlushers = new Set<() => Promise<boolean>>();
+  const pendingSaveFlushers = new Set<PendingSaveFlusherEntry>();
   const inFlightBackgroundSaves = new Set<Promise<boolean>>();
 
-  function registerPendingSaveFlusher(flusher: () => Promise<boolean>): () => void {
-    pendingSaveFlushers.add(flusher);
-    return () => pendingSaveFlushers.delete(flusher);
+  function registerPendingSaveFlusher(
+    flusher: () => Promise<boolean>,
+    options?: PendingSaveFlusherOptions,
+  ): () => void {
+    const entry: PendingSaveFlusherEntry = { flusher, ...options };
+    pendingSaveFlushers.add(entry);
+    return () => pendingSaveFlushers.delete(entry);
+  }
+
+  function suspendPendingSaves(docKeys: Iterable<string>) {
+    const keySet = new Set(docKeys);
+    if (keySet.size === 0) return;
+    for (const entry of pendingSaveFlushers) {
+      const key = entry.getDocKey?.();
+      if (key && keySet.has(key)) {
+        entry.onSuspend?.();
+      }
+    }
+  }
+
+  function abandonPendingSaves(docKeys: Iterable<string>) {
+    const keySet = new Set(docKeys);
+    if (keySet.size === 0) return;
+    for (const entry of pendingSaveFlushers) {
+      const key = entry.getDocKey?.();
+      if (key && keySet.has(key)) {
+        entry.onAbandon?.();
+      }
+    }
+  }
+
+  function isDocPendingSave(docKey: string): boolean {
+    for (const entry of pendingSaveFlushers) {
+      if (entry.getDocKey?.() === docKey && entry.isDirty?.()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function trackPendingBackgroundSave(promise: Promise<boolean>): Promise<boolean> {
@@ -193,14 +239,24 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     notifyMutation,
   });
 
-  async function flushPendingSaves(): Promise<boolean> {
+  async function flushPendingSaves(options?: {
+    excludeDocKeys?: Iterable<string>;
+  }): Promise<boolean> {
+    const excludeSet = options?.excludeDocKeys ? new Set(options.excludeDocKeys) : null;
+    const flusherTasks = Array.from(pendingSaveFlushers)
+      .filter((entry) => {
+        if (!excludeSet) return true;
+        const key = entry.getDocKey?.();
+        return !key || !excludeSet.has(key);
+      })
+      .map((entry) =>
+        Promise.resolve()
+          .then(() => entry.flusher())
+          .catch(() => false),
+      );
     const tasks: Array<Promise<boolean>> = [
       draft.flushPendingSaves().catch(() => false),
-      ...Array.from(pendingSaveFlushers).map((fn) =>
-        Promise.resolve()
-          .then(() => fn())
-          .catch(() => false),
-      ),
+      ...flusherTasks,
       ...Array.from(inFlightBackgroundSaves),
     ];
     const results = await Promise.all(tasks);
@@ -210,9 +266,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   async function flushAllAndNotifyLeaveIfDirty(): Promise<boolean> {
     const tasks: Array<Promise<boolean>> = [
       draft.flushAndNotifyLeaveIfDirty().catch(() => false),
-      ...Array.from(pendingSaveFlushers).map((fn) =>
+      ...Array.from(pendingSaveFlushers).map((entry) =>
         Promise.resolve()
-          .then(() => fn())
+          .then(() => entry.flusher())
           .catch(() => false),
       ),
       ...Array.from(inFlightBackgroundSaves),
@@ -234,12 +290,14 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     trashItems,
     trashConfig,
     flushPendingSaves,
+    suspendPendingSaves,
+    abandonPendingSaves,
     applyRestoredChapterContent: draft.applyRestoredChapterContent,
     refreshCurrentBookTree,
     refreshBookCovers,
     replaceTabKey: (oldKey, nextTab) => tabs.replaceTabKey(oldKey, nextTab),
     updateTabTitle: (tabKey, title) => tabs.updateTabTitle(tabKey, title),
-    closeTab: (tabKey) => tabs.closeTab(tabKey),
+    closeTab: (tabKey, options) => tabs.closeTab(tabKey, options),
     showToast,
     notifyMutation,
   });
@@ -276,6 +334,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     bookNotes,
     currentChapterId: draft.currentChapterId,
     flushPendingSaves,
+    suspendPendingSaves,
+    abandonPendingSaves,
     syncChapterOutlineFromTab: draft.syncChapterOutlineFromTab,
     onOutlinesCleared: () => useModalLauncherStore().notifyAllOutlinesUpdated(),
     refreshCurrentBookTree,
@@ -575,6 +635,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function selectBook(bookId: string, restoreDesktopTabs = !ui.isMobileViewport) {
+    const seq = ++bookLoadSeq;
     const leavingBook = currentBook.value !== null && currentBook.value.id !== bookId;
     const ok = leavingBook
       ? await flushAllAndNotifyLeaveIfDirty()
@@ -582,8 +643,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (!ok) {
       throw new Error("当前文档保存失败，已中止切换作品以防丢稿");
     }
+    if (seq !== bookLoadSeq) return;
 
-    const seq = ++bookLoadSeq;
     const [book, ents, notes, stats] = await Promise.all([
       api.getBookTree(bookId),
       api.listEntities(bookId),
@@ -606,7 +667,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function createBook(title: string, summary = "", openImmediately = false) {
-    await flushPendingSaves();
+    const flushed = await flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前文档保存失败，已中止创建作品以防丢稿");
+    }
     const book = await api.createBook(title, "", summary);
     workspace.value = await api.getWorkspace();
     if (openImmediately) {
@@ -645,7 +709,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function deleteBook(bookId: string) {
-    await flushPendingSaves();
+    const flushed = await flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前文档保存失败，已中止删除作品以防丢稿");
+    }
     await api.deleteBook(bookId);
     workspace.value = await api.getWorkspace();
     trashItems.value = await api.listTrash();
@@ -676,6 +743,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     chapterOutline: draft.chapterOutline,
     saveState: draft.saveState,
     outlineSaveState: draft.outlineSaveState,
+    chapterEditVersion: draft.chapterEditVersion,
+    outlineEditVersion: draft.outlineEditVersion,
     dailyStats: draft.dailyStats,
     todayNetWords: draft.todayNetWords,
     todayActiveSeconds: draft.todayActiveSeconds,
@@ -711,6 +780,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     showToast,
     triggerToastAction,
     registerPendingSaveFlusher,
+    suspendPendingSaves,
+    abandonPendingSaves,
+    isDocPendingSave,
     trackPendingBackgroundSave,
     registerMutationListener,
     notifyMutation,

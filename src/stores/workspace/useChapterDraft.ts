@@ -244,6 +244,8 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     ) {
       return;
     }
+    const seq = ++chapterLoadSeq;
+    const bookId = deps.currentBook.value.id;
     const leavingChapter =
       currentChapterId.value !== null && currentChapterId.value !== chapterId;
     const flushed = leavingChapter
@@ -252,9 +254,10 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     if (!flushed) {
       throw new Error("当前章节保存失败，已中止切换以防丢稿，请重试保存");
     }
+    if (seq !== chapterLoadSeq || deps.currentBook.value?.id !== bookId) {
+      return;
+    }
 
-    const seq = ++chapterLoadSeq;
-    const bookId = deps.currentBook.value.id;
     const [chDoc, outlineDoc] = await Promise.all([
       api.readChapter(bookId, chapterId),
       api.readOutline(bookId, { chapter: { chapterId } }),
@@ -298,15 +301,22 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     outlineSaver.markDirty();
   }
 
-  function syncChapterOutlineFromTab(chapterId: string, content: string) {
+  function syncChapterOutlineFromTab(
+    chapterId: string,
+    content: string,
+    options?: { bookId?: string; force?: boolean },
+  ) {
+    if (options?.bookId && deps.currentBook.value?.id !== options.bookId) return;
     if (currentChapterId.value === chapterId) {
+      if (!options?.force && outlineSaver.hasPending()) return;
       outlineSaver.reset("saved");
       chapterOutline.value = content;
     }
   }
 
-  function setChapterOutlineContent(chapterId: string, content: string) {
-    if (currentChapterId.value === chapterId) {
+  function setChapterOutlineContent(chapterId: string, content: string, bookId?: string) {
+    if (bookId && deps.currentBook.value?.id !== bookId) return;
+    if (currentChapterId.value === chapterId && !outlineSaver.hasPending()) {
       chapterOutline.value = content;
     }
   }

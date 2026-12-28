@@ -78,10 +78,14 @@ impl WorkspaceStore {
             _ => (new_prefixed_id("nt"), None),
         };
 
-        let existing_note = existing_path
-            .as_ref()
-            .filter(|p| p.exists())
-            .and_then(|p| read_json_file::<NoteItem>(p).ok());
+        let existing_note = match existing_path.as_ref().filter(|p| p.exists()) {
+            Some(p) => match read_json_file::<NoteItem>(p) {
+                Ok(note) => Some(note),
+                Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => return Err(err),
+                Err(_) => None,
+            },
+            None => None,
+        };
 
         let (created_at, order) = match existing_note {
             Some(existing) => (existing.created_at, existing.order),

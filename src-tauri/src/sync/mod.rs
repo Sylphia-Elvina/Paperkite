@@ -1146,4 +1146,247 @@ mod tests {
         let _ = fs::remove_dir_all(&root_a);
         let _ = fs::remove_dir_all(&root_b);
     }
+
+    #[test]
+    fn download_hash_mismatch_aborts_sync_without_overwriting_local() {
+        let root_a = std::env::temp_dir().join(format!("paperkite_hash_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_hash_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+
+        let cloud = MockCloud::default();
+        let book = store_a.create_book("测试作品".into(), "".into(), "".into()).unwrap();
+        let ch = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("初稿".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Device A updates chapter and syncs cleanly to cloud.
+        store_a.save_chapter(&book.id, &ch.id, "远端清单记录的版本".into()).unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+
+        // Simulate concurrent overwrite of the remote object without updating manifest yet.
+        let ch_rel = format!("books/{}/chapters/{}.txt", book.id, ch.id);
+        cloud
+            .files
+            .lock()
+            .unwrap()
+            .insert(ch_rel, "已被并发改写但未更新清单的内容".as_bytes().to_vec());
+
+        // Device B also edits locally -> Case 3 downloads mismatched bytes -> must abort with SyncPreconditionFailed.
+        store_b.save_chapter(&book.id, &ch.id, "本地待保留新稿".into()).unwrap();
+        let err = run_incremental_sync(&store_b, &cloud, "dev_b").unwrap_err();
+        assert!(
+            matches!(err, PaperkiteError::SyncPreconditionFailed(_)),
+            "expected SyncPreconditionFailed, got {err:?}"
+        );
+        assert_eq!(
+            store_b.read_chapter(&book.id, &ch.id).unwrap().content,
+            "本地待保留新稿"
+        );
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn case1_corrupt_or_future_schema_json_aborts_sync_without_overwriting() {
+        let root_a = std::env::temp_dir().join(format!("paperkite_case1_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_case1_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+
+        let cloud = MockCloud::default();
+        let book = store_a.create_book("测试作品".into(), "".into(), "".into()).unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        let original_book_json =
+            fs::read_to_string(store_b.root().join("books").join(&book.id).join("book.json"))
+                .unwrap();
+
+        // Inject a corrupt book.json into cloud AND update manifest sha256 so hash check passes.
+        let book_rel = format!("books/{}/book.json", book.id);
+        let corrupt_bytes = b"{not-valid-json".to_vec();
+        let corrupt_sha = crate::util::sha256_hex(&corrupt_bytes);
+        cloud
+            .files
+            .lock()
+            .unwrap()
+            .insert(book_rel.clone(), corrupt_bytes.clone());
+        {
+            let mut m = cloud.manifest.lock().unwrap();
+            let (ref mut manifest, _) = m.as_mut().unwrap();
+            manifest.rev += 1;
+            manifest.files.insert(
+                book_rel.clone(),
+                crate::models::sync::SyncFileEntry {
+                    sha256: corrupt_sha,
+                    updated_at: chrono::Utc::now(),
+                    size: corrupt_bytes.len() as u64,
+                    deleted: false,
+                },
+            );
+        }
+
+        let err = run_incremental_sync(&store_b, &cloud, "dev_b").unwrap_err();
+        assert!(matches!(err, PaperkiteError::Sync(_)), "got {err:?}");
+        assert_eq!(
+            fs::read_to_string(store_b.root().join("books").join(&book.id).join("book.json"))
+                .unwrap(),
+            original_book_json
+        );
+
+        // Inject a future schemaVersion workspace.json -> must propagate UnsupportedSchemaVersion.
+        let future_ws = br#"{"schemaVersion":999,"books":[]}"#.to_vec();
+        let future_sha = crate::util::sha256_hex(&future_ws);
+        // Restore valid book.json on cloud first.
+        cloud
+            .files
+            .lock()
+            .unwrap()
+            .insert(book_rel.clone(), original_book_json.as_bytes().to_vec());
+        cloud
+            .files
+            .lock()
+            .unwrap()
+            .insert("workspace.json".to_string(), future_ws.clone());
+        {
+            let mut m = cloud.manifest.lock().unwrap();
+            let (ref mut manifest, _) = m.as_mut().unwrap();
+            manifest.rev += 1;
+            manifest.files.insert(
+                book_rel,
+                crate::models::sync::SyncFileEntry {
+                    sha256: crate::util::sha256_hex(original_book_json.as_bytes()),
+                    updated_at: chrono::Utc::now(),
+                    size: original_book_json.len() as u64,
+                    deleted: false,
+                },
+            );
+            manifest.files.insert(
+                "workspace.json".to_string(),
+                crate::models::sync::SyncFileEntry {
+                    sha256: future_sha,
+                    updated_at: chrono::Utc::now(),
+                    size: future_ws.len() as u64,
+                    deleted: false,
+                },
+            );
+        }
+
+        let err2 = run_incremental_sync(&store_b, &cloud, "dev_b").unwrap_err();
+        assert!(
+            matches!(err2, PaperkiteError::UnsupportedSchemaVersion { found: 999, .. }),
+            "got {err2:?}"
+        );
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn binary_asset_conflict_resolves_lww_without_text_conflict_file() {
+        let root_a = std::env::temp_dir().join(format!("paperkite_bin_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_bin_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+
+        let cloud = MockCloud::default();
+        let book = store_a.create_book("测试作品".into(), "".into(), "".into()).unwrap();
+        let cover_rel = format!("books/{}/cover.png", book.id);
+        fs::write(store_a.root().join(&cover_rel), b"png-v1").unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Both devices modify binary cover offline.
+        fs::write(store_a.root().join(&cover_rel), b"png-a-v2").unwrap();
+        fs::write(store_b.root().join(&cover_rel), b"png-b-v2").unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        let rep_b = run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        assert_eq!(rep_b.conflicts_created, 0);
+        assert!(conflict::list_conflicts(&store_b, None).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn conflict_resolve_rejects_mismatched_json_id_and_supports_profile_json() {
+        let root = std::env::temp_dir().join(format!("paperkite_cresolve_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book_a = store.create_book("测试作品甲".into(), "".into(), "".into()).unwrap();
+        let book_b = store.create_book("测试作品乙".into(), "".into(), "".into()).unwrap();
+
+        // 1. book.json conflict with mismatched book.id must be rejected without mutating book_b.
+        let book_conflict_rel = format!("books/{}/book.conflict.remote.20261228T000000Z.json", book_a.id);
+        let book_conflict_abs = root.join(&book_conflict_rel);
+        let mut wrong_book = store.get_book_tree(&book_b.id).unwrap();
+        wrong_book.title = "篡改标题".into();
+        let wrong_book_json = serde_json::to_string_pretty(&wrong_book).unwrap();
+        fs::write(&book_conflict_abs, &wrong_book_json).unwrap();
+
+        let err = conflict::resolve_conflict(&store, &book_conflict_rel, wrong_book_json).unwrap_err();
+        assert!(matches!(err, PaperkiteError::InvalidInput(_)), "got {err:?}");
+        assert!(book_conflict_abs.exists());
+        assert_eq!(store.get_book_tree(&book_b.id).unwrap().title, "测试作品乙");
+
+        // 2. entity conflict with mismatched card.id must be rejected.
+        let ent = store
+            .save_entity(
+                &book_a.id,
+                crate::storage::entity::SaveEntityInput {
+                    id: None,
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "".into(),
+                    tags: vec![],
+                    extensions: crate::models::Extensions::new(),
+                },
+            )
+            .unwrap();
+        let ent_conflict_rel = format!(
+            "books/{}/entities/{}.conflict.remote.20261228T000000Z.json",
+            book_a.id, ent.id
+        );
+        let mut bad_ent = ent.clone();
+        bad_ent.id = "ent_other".into();
+        let bad_ent_json = serde_json::to_string_pretty(&bad_ent).unwrap();
+        fs::write(root.join(&ent_conflict_rel), &bad_ent_json).unwrap();
+        assert!(matches!(
+            conflict::resolve_conflict(&store, &ent_conflict_rel, bad_ent_json),
+            Err(PaperkiteError::InvalidInput(_))
+        ));
+
+        // 3. profile.json conflict resolves cleanly and deletes the conflict copy.
+        let profile = crate::models::workspace::AuthorProfile {
+            schema_version: crate::models::SCHEMA_VERSION,
+            nickname: "测试作者".into(),
+            bio: "简介文本".into(),
+            avatar_path: None,
+            updated_at: chrono::Utc::now(),
+            extensions: crate::models::Extensions::new(),
+        };
+        let profile_json = serde_json::to_string_pretty(&profile).unwrap();
+        let prof_conflict_rel = "profile.conflict.remote.20261228T000000Z.json";
+        fs::write(root.join(prof_conflict_rel), &profile_json).unwrap();
+        conflict::resolve_conflict(&store, prof_conflict_rel, profile_json).unwrap();
+        assert!(!root.join(prof_conflict_rel).exists());
+        assert_eq!(store.get_author_profile().unwrap().nickname, "测试作者");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -7,12 +7,18 @@ export interface UseOutlineAndTagActionsDeps {
   entities: Ref<EntityCard[]>;
   bookNotes: Ref<NoteItem[]>;
   currentChapterId: Ref<string | null>;
-  flushPendingSaves?: () => Promise<boolean>;
-  syncChapterOutlineFromTab: (chapterId: string, content: string) => void;
+  flushPendingSaves?: (options?: { excludeDocKeys?: Iterable<string> }) => Promise<boolean>;
+  suspendPendingSaves?: (docKeys: Iterable<string>) => void;
+  abandonPendingSaves?: (docKeys: Iterable<string>) => void;
+  syncChapterOutlineFromTab: (
+    chapterId: string,
+    content: string,
+    options?: { bookId?: string; force?: boolean },
+  ) => void;
   onOutlinesCleared?: () => void;
   refreshCurrentBookTree: () => Promise<void>;
   updateTabTitle: (tabKey: string, title: string) => void;
-  closeTab: (tabKey: string) => Promise<void>;
+  closeTab: (tabKey: string, options?: { skipFlush?: boolean }) => Promise<void>;
   showToast: (msg: string) => void;
   notifyMutation: (kind?: "typing" | "leave" | "other") => void;
 }
@@ -45,9 +51,11 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
     return updated;
   }
 
-  async function ensureFlushed() {
+  async function ensureFlushed(excludeDocKeys?: Iterable<string>) {
     if (!deps.flushPendingSaves) return;
-    const flushed = await deps.flushPendingSaves();
+    const flushed = await deps.flushPendingSaves(
+      excludeDocKeys ? { excludeDocKeys } : undefined,
+    );
     if (!flushed) {
       throw new Error("当前存在未保存成功的修改，请先保存后再执行操作");
     }
@@ -55,23 +63,33 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
 
   async function deleteBookOutline(outlineId: string) {
     if (!deps.currentBook.value) return;
-    await ensureFlushed();
-    deps.currentBook.value = await api.deleteBookOutline(deps.currentBook.value.id, outlineId);
-    await deps.closeTab(`outline:book:${outlineId}`);
+    const bookId = deps.currentBook.value.id;
+    const targetKey = `outline:book:${outlineId}`;
+    await ensureFlushed([targetKey]);
+    if (deps.currentBook.value?.id !== bookId) return;
+    deps.suspendPendingSaves?.([targetKey]);
+    deps.currentBook.value = await api.deleteBookOutline(bookId, outlineId);
+    deps.abandonPendingSaves?.([targetKey]);
+    await deps.closeTab(targetKey, { skipFlush: true });
     deps.showToast("已删除总纲");
     deps.notifyMutation();
   }
 
   async function batchDeleteBookOutlines(outlineIds: string[]) {
     if (!deps.currentBook.value || outlineIds.length === 0) return;
-    await ensureFlushed();
     const bookId = deps.currentBook.value.id;
+    const targetKeys = outlineIds.map((id) => `outline:book:${id}`);
+    await ensureFlushed(targetKeys);
+    if (deps.currentBook.value?.id !== bookId) return;
+    deps.suspendPendingSaves?.(targetKeys);
     let deletedCount = 0;
     let firstError: unknown = null;
     for (const id of outlineIds) {
+      const targetKey = `outline:book:${id}`;
       try {
         deps.currentBook.value = await api.deleteBookOutline(bookId, id);
-        await deps.closeTab(`outline:book:${id}`);
+        deps.abandonPendingSaves?.([targetKey]);
+        await deps.closeTab(targetKey, { skipFlush: true });
         deletedCount += 1;
       } catch (err) {
         if (!firstError) firstError = err;

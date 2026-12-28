@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   ArrowLeft,
   ExternalLink,
@@ -51,6 +51,74 @@ const drawerOutlineEditorRef = ref<InstanceType<typeof OutlineTabEditor> | null>
 const drawerNoteEditorRef = ref<InstanceType<typeof NoteTabEditor> | null>(null);
 const moveVolumeChapter = ref<ChapterMeta | null>(null);
 
+// Stable instance keys preserve editor state across `"new" -> savedId` promotion
+// while isolating distinct entity/note documents in the drawer.
+const entityEditorInstanceKey = ref(0);
+const noteEditorInstanceKey = ref(0);
+let lastPromotedEntityId: string | null = null;
+let lastPromotedNoteId: string | null = null;
+
+watch(
+  () => (ui.mobileLeftDetail?.kind === "entity" ? ui.mobileLeftDetail.id : null),
+  (nextId, prevId) => {
+    if (!nextId || !prevId || nextId === prevId) return;
+    if (prevId === "new" && nextId === lastPromotedEntityId) {
+      lastPromotedEntityId = null;
+      return;
+    }
+    entityEditorInstanceKey.value += 1;
+  },
+);
+
+watch(
+  () => (ui.mobileLeftDetail?.kind === "note" ? ui.mobileLeftDetail.id : null),
+  (nextId, prevId) => {
+    if (!nextId || !prevId || nextId === prevId) return;
+    if (prevId === "new" && nextId === lastPromotedNoteId) {
+      lastPromotedNoteId = null;
+      return;
+    }
+    noteEditorInstanceKey.value += 1;
+  },
+);
+
+async function flushCurrentDrawerDetail(): Promise<boolean> {
+  const detail = ui.mobileLeftDetail;
+  if (!detail) return true;
+  if (detail.kind === "outline" && drawerOutlineEditorRef.value) {
+    return await drawerOutlineEditorRef.value.flushSave();
+  }
+  if (detail.kind === "note" && drawerNoteEditorRef.value) {
+    return await drawerNoteEditorRef.value.flushSave();
+  }
+  if (detail.kind === "entity" && drawerEntityEditorRef.value) {
+    return await drawerEntityEditorRef.value.flushSave();
+  }
+  return true;
+}
+
+function handleDrawerEntitySaved(id: string) {
+  lastPromotedEntityId = id;
+  ui.openMobileLeftDetail({ kind: "entity", id });
+}
+
+function handleDrawerNoteSaved(id: string) {
+  lastPromotedNoteId = id;
+  ui.openMobileLeftDetail({ kind: "note", id });
+}
+
+async function handleBackFromDrawerDetail() {
+  const ok = await flushCurrentDrawerDetail();
+  if (!ok) return;
+  ui.backFromMobileLeftDetail();
+}
+
+async function handleCloseDrawer() {
+  const ok = await flushCurrentDrawerDetail();
+  if (!ok) return;
+  ui.closeMobileLeftDrawer();
+}
+
 const leftTools: Array<{ id: BookLeftTool; label: string; icon: typeof FileText }> = [
   { id: "catalog", label: "章节", icon: FileText },
   { id: "entities", label: "设定", icon: Users },
@@ -99,18 +167,23 @@ async function openCurrentDetailInMainEditor() {
     return;
   }
   if (detail.kind === "outline") {
-    await drawerOutlineEditorRef.value?.flushSave();
+    const ok = await drawerOutlineEditorRef.value?.flushSave();
+    if (ok === false) return;
     ui.pushMobilePage({ page: "detail", detail: { ...detail, title: mobileLeftDetailTitle.value } });
     return;
   }
   if (detail.kind === "note") {
-    await drawerNoteEditorRef.value?.flushSave();
+    const ok = await drawerNoteEditorRef.value?.flushSave();
+    if (ok === false) return;
     const updatedDetail = ui.mobileLeftDetail ?? detail;
     ui.pushMobilePage({ page: "detail", detail: updatedDetail });
     return;
   }
   if (detail.kind === "entity") {
-    ui.pushMobilePage({ page: "detail", detail });
+    const ok = await drawerEntityEditorRef.value?.flushSave();
+    if (ok === false) return;
+    const updatedDetail = ui.mobileLeftDetail ?? detail;
+    ui.pushMobilePage({ page: "detail", detail: updatedDetail });
   }
 }
 
@@ -281,7 +354,7 @@ function onDrawerTouchMove(e: TouchEvent) {
   }
   if (dx < -54 && Math.abs(dx) > Math.abs(dy) * 1.5) {
     drawerTouchActive = false;
-    ui.closeMobileLeftDrawer();
+    void handleCloseDrawer();
   }
 }
 
@@ -289,7 +362,9 @@ function onDrawerTouchEnd() {
   drawerTouchActive = false;
 }
 
-function handleMobileLeftToolClick(tool: BookLeftTool) {
+async function handleMobileLeftToolClick(tool: BookLeftTool) {
+  const ok = await flushCurrentDrawerDetail();
+  if (!ok) return;
   ui.bookLeftTool = tool;
   ui.mobileLeftDetail = null;
 }
@@ -305,7 +380,7 @@ function handleMobileConflictFromCatalog(chapterId: string) {
     <div
       v-if="ui.mobileLeftDrawerOpen"
       class="mobile-drawer-mask"
-      v-backdrop-close="() => ui.closeMobileLeftDrawer()"
+      v-backdrop-close="() => void handleCloseDrawer()"
     >
       <aside
         class="mobile-left-drawer"
@@ -345,7 +420,7 @@ function handleMobileConflictFromCatalog(chapterId: string) {
           <Transition name="pk-drawer-detail">
             <div v-if="ui.mobileLeftDetail" class="drawer-detail-overlay">
               <div class="drawer-detail-head">
-                <button class="drawer-back-btn" @click="ui.backFromMobileLeftDetail()">
+                <button class="drawer-back-btn" @click="void handleBackFromDrawerDetail()">
                   <ArrowLeft :size="17" />
                   <span>
                     {{ ui.mobileLeftDetail.kind === "entity-appearances" ? "返回设定" : "返回列表" }}
@@ -370,9 +445,10 @@ function handleMobileConflictFromCatalog(chapterId: string) {
                 />
                 <EntityTabEditor
                   v-else-if="ui.mobileLeftDetail.kind === 'entity'"
+                  :key="`drawer-ent-${entityEditorInstanceKey}`"
                   ref="drawerEntityEditorRef"
                   :entity-id="ui.mobileLeftDetail.id"
-                  @saved="(id) => ui.openMobileLeftDetail({ kind: 'entity', id })"
+                  @saved="handleDrawerEntitySaved"
                   @deleted="ui.mobileLeftDetail = null"
                   @open-appearances="
                     (p) =>
@@ -392,6 +468,7 @@ function handleMobileConflictFromCatalog(chapterId: string) {
                 />
                 <OutlineTabEditor
                   v-else-if="ui.mobileLeftDetail.kind === 'outline'"
+                  :key="`drawer-out-${ui.mobileLeftDetail.scopeKey}`"
                   ref="drawerOutlineEditorRef"
                   :scope-key="ui.mobileLeftDetail.scopeKey"
                   :scope="ui.mobileLeftDetail.scope"
@@ -400,9 +477,10 @@ function handleMobileConflictFromCatalog(chapterId: string) {
                 />
                 <NoteTabEditor
                   v-else-if="ui.mobileLeftDetail.kind === 'note'"
+                  :key="`drawer-note-${noteEditorInstanceKey}`"
                   ref="drawerNoteEditorRef"
                   :note-id="ui.mobileLeftDetail.id"
-                  @saved="(id) => ui.openMobileLeftDetail({ kind: 'note', id })"
+                  @saved="handleDrawerNoteSaved"
                   @deleted="ui.mobileLeftDetail = null"
                   @open-snapshots="(req) => emit('open-snapshots', req)"
                 />

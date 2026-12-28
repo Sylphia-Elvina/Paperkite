@@ -258,7 +258,10 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     options?: { openTab?: boolean },
   ): Promise<ChapterMeta | null> {
     if (!deps.currentBook.value) return null;
-    await deps.flushPendingSaves();
+    const flushed = await deps.flushPendingSaves();
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先重试保存后再新建章节");
+    }
     const ch = await api.createChapter(deps.currentBook.value.id, volumeId, title);
     await deps.refreshCurrentBookTree();
     if (options?.openTab !== false) {

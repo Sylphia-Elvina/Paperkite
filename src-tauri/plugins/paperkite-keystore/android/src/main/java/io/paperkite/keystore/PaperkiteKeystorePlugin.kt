@@ -72,7 +72,14 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
             file.copyTo(backup, overwrite = true)
             true
         }.getOrDefault(false)
-        return if (copied) backup.name else null
+        if (!copied) {
+            return null
+        }
+        if (file.delete()) {
+            return backup.name
+        }
+        backup.delete()
+        return null
     }
 
     private fun readVaultLocked(): JSONObject {
@@ -172,12 +179,22 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
         return String(plainBytes, StandardCharsets.UTF_8)
     }
 
+    private fun removeLegacyKeyLocked(key: String) {
+        val prefs = legacyPrefs()
+        if (!prefs.contains(key)) {
+            return
+        }
+        if (!prefs.edit().remove(key).commit()) {
+            throw IOException("无法清理旧版凭证存储项")
+        }
+    }
+
     private fun purgeInvalidatedEntryLocked(vault: JSONObject, key: String) {
         if (vault.has(key)) {
             vault.remove(key)
             writeVaultLocked(vault)
         }
-        legacyPrefs().edit().remove(key).commit()
+        removeLegacyKeyLocked(key)
     }
 
     @Command
@@ -194,7 +211,7 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
                 val vault = readVaultLocked()
                 vault.put(key, cipherText)
                 writeVaultLocked(vault)
-                legacyPrefs().edit().remove(key).commit()
+                removeLegacyKeyLocked(key)
             }
             val ret = JSObject()
             ret.put("ok", true)
@@ -229,7 +246,7 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
                         if (fromLegacy) {
                             vault.put(key, encoded)
                             writeVaultLocked(vault)
-                            legacyPrefs().edit().remove(key).commit()
+                            removeLegacyKeyLocked(key)
                         }
                     } catch (_: KeyPermanentlyInvalidatedException) {
                         purgeInvalidatedEntryLocked(vault, key)
@@ -258,7 +275,7 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
                         vault.remove(key)
                         writeVaultLocked(vault)
                     }
-                    legacyPrefs().edit().remove(key).commit()
+                    removeLegacyKeyLocked(key)
                 }
             }
             val ret = JSObject()

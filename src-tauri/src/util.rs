@@ -14,6 +14,35 @@ pub fn normalize_line_endings(input: &str) -> String {
     input.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn safe_resolve_rel_path(root: &Path, rel_posix: &str) -> PaperkiteResult<PathBuf> {
     if rel_posix.is_empty()
         || rel_posix.starts_with('/')
@@ -25,8 +54,19 @@ pub fn safe_resolve_rel_path(root: &Path, rel_posix: &str) -> PaperkiteResult<Pa
     }
     let mut rel_path = PathBuf::new();
     for seg in rel_posix.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.ends_with('.')
+            || seg.ends_with(' ')
+        {
             return Err(PaperkiteError::InvalidInput(format!("非法路径片段: {rel_posix}")));
+        }
+        let stem = seg.split('.').next().unwrap_or(seg);
+        if is_windows_reserved_device_name(stem) {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "非法保留路径名: {rel_posix}"
+            )));
         }
         rel_path.push(seg);
     }
@@ -114,5 +154,11 @@ mod tests {
         assert!(safe_resolve_rel_path(root, "books/D:foo/book.json").is_err());
         assert!(safe_resolve_rel_path(root, "books/bk_1/chapters/ch_1.txt:ads").is_err());
         assert!(safe_resolve_rel_path(root, "books/bk_1/chapters/ch_1\0.txt").is_err());
+        assert!(safe_resolve_rel_path(root, "books/bk_1/chapters/ch_1.txt.").is_err());
+        assert!(safe_resolve_rel_path(root, "books/bk_1/chapters/ch_1.txt ").is_err());
+        assert!(safe_resolve_rel_path(root, "books/bk_1/CON.txt").is_err());
+        assert!(safe_resolve_rel_path(root, "books/bk_1/nul").is_err());
+        assert!(safe_resolve_rel_path(root, "books/bk_1/com1.json").is_err());
+        assert!(safe_resolve_rel_path(root, "books/bk_1/lpt9.md").is_err());
     }
 }

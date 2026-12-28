@@ -189,4 +189,53 @@ describe("useAutoSaveController", () => {
     expect(ctrl.saveState.value).toBe("saved");
     expect(ctrl.isDirty.value).toBe(false);
   });
+
+  it("serializes concurrent saveNow() and flush() callers after reset() without double-persisting", async () => {
+    let draft = "文档A初稿";
+    const savedPayloads: string[] = [];
+    const oldGate = createDeferred<void>();
+    const newGate = createDeferred<void>();
+    let callIdx = 0;
+
+    const ctrl = useAutoSaveController({
+      delayMs: 2000,
+      capture: () => draft,
+      persist: async (snap) => {
+        savedPayloads.push(snap);
+        callIdx += 1;
+        if (callIdx === 1) {
+          await oldGate.promise;
+        } else {
+          await newGate.promise;
+        }
+      },
+    });
+
+    ctrl.markDirty();
+    const oldSave = ctrl.saveNow();
+
+    // Switch epoch while old save is still in-flight, then mark new doc dirty.
+    ctrl.reset("saved");
+    draft = "新建笔记正文";
+    ctrl.markDirty();
+
+    // Two concurrent callers (e.g. timer/shortcut + tab switch flush) wait on oldGate.
+    const callerA = ctrl.saveNow();
+    const callerB = ctrl.flush();
+
+    oldGate.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Exactly one new-epoch persist call must be launched (no duplicate note creation).
+    expect(savedPayloads).toEqual(["文档A初稿", "新建笔记正文"]);
+
+    newGate.resolve();
+    const [okOld, okA, okB] = await Promise.all([oldSave, callerA, callerB]);
+    expect(okOld).toBe(true);
+    expect(okA).toBe(true);
+    expect(okB).toBe(true);
+    expect(savedPayloads).toEqual(["文档A初稿", "新建笔记正文"]);
+  });
 });

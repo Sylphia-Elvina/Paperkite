@@ -4,6 +4,7 @@ import { ChevronRight, Eye, Pencil, Search, Trash2, Upload } from "@lucide/vue";
 import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
 import EntityArchivePreview from "@/components/workspace/entity/EntityArchivePreview.vue";
 import EntityEditForm from "@/components/workspace/entity/EntityEditForm.vue";
+import { useAutoSaveController } from "@/composables/useAutoSaveController";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
@@ -33,7 +34,6 @@ const launcher = useModalLauncherStore();
 
 const activeEntityId = ref<string | null>(null);
 const isEditing = ref(false);
-const dirty = ref(false);
 
 const name = ref("");
 const icon = ref("sparkles");
@@ -47,25 +47,63 @@ const detailMarkdown = ref("");
 const showInlineAppearances = ref(false);
 const editFormRef = ref<InstanceType<typeof EntityEditForm> | null>(null);
 
-let saveTimer: number | null = null;
-let inFlightSave: Promise<void> | null = null;
-let queuedSave = false;
 let lastHydratedUpdatedAt = "";
 let hasHydratedCurrent = false;
 let isDeleted = false;
 let switchSeq = 0;
+let suppressEmitSavedDepth = 0;
 let unregisterFlusher: (() => void) | null = null;
 
 const availableBookTags = computed(() =>
   computeOrderedTags(ws.entities, ws.currentBook?.entityTagOrder ?? []).map((t) => t.name),
 );
 
-function clearSaveTimer() {
-  if (saveTimer !== null) {
-    window.clearTimeout(saveTimer);
-    saveTimer = null;
+function hasSubstantialContent(): boolean {
+  if (name.value.trim()) return true;
+  if (aliases.value.some((a) => a.trim().length > 0)) return true;
+  if (tags.value.some((t) => t.trim().length > 0)) return true;
+  if (summaryFields.value.some((f) => f.label.trim().length > 0 || f.value.trim().length > 0)) {
+    return true;
   }
+  if (detailMarkdown.value.trim().length > 0) return true;
+  return false;
 }
+
+const saver = useAutoSaveController({
+  delayMs: AUTO_SAVE_DELAY_MS,
+  canSave: () => Boolean(ws.currentBook && !isDeleted && name.value.trim()),
+  capture: () => ({
+    wasNew: activeEntityId.value === null,
+    payload: {
+      id: activeEntityId.value,
+      name: name.value.trim(),
+      icon: icon.value || "sparkles",
+      aliases: [...aliases.value],
+      highlightEnabled: highlightEnabled.value,
+      colorToken: colorToken.value,
+      summaryFields: summaryFields.value
+        .map((f) => ({ label: f.label.trim(), value: f.value.trim() }))
+        .filter((f) => f.label || f.value),
+      detailMarkdown: detailMarkdown.value,
+      tags: [...tags.value],
+    },
+  }),
+  persist: async (snap) => {
+    const saved = await ws.saveEntity(snap.payload, { silent: true });
+    if (isDeleted) return;
+    if (saved) {
+      activeEntityId.value = saved.id;
+      lastHydratedUpdatedAt = saved.updatedAt;
+      hasHydratedCurrent = true;
+      if (suppressEmitSavedDepth === 0 && (snap.wasNew || props.entityId === "new")) {
+        emit("saved", saved.id);
+      }
+    }
+  },
+  onError: (err) => {
+    ws.errorMessage = formatErrorMessage(err);
+  },
+});
 
 function applyCardToForm(card: EntityCard) {
   name.value = card.name;
@@ -90,7 +128,7 @@ function hydrateForTargetId(targetId: string) {
 
   activeEntityId.value = targetId === "new" ? null : targetId;
   isEditing.value = targetId === "new" || ui.consumePendingEditEntity(targetId);
-  dirty.value = false;
+  saver.reset("saved");
   hasHydratedCurrent = false;
   lastHydratedUpdatedAt = "";
 
@@ -114,95 +152,36 @@ function hydrateForTargetId(targetId: string) {
   }
 }
 
-async function saveNow(options?: { suppressEmitSaved?: boolean }): Promise<boolean> {
-  clearSaveTimer();
-  if (isDeleted) return true;
-
-  if (inFlightSave) {
-    if (dirty.value && name.value.trim()) {
-      queuedSave = true;
-    }
-    await inFlightSave;
-    return isDeleted || !dirty.value || !name.value.trim();
-  }
-
-  if (!dirty.value) {
-    return true;
-  }
+async function saveNow(options?: {
+  suppressEmitSaved?: boolean;
+  notifyEmptyName?: boolean;
+}): Promise<boolean> {
+  if (!ws.currentBook || isDeleted) return true;
+  if (!saver.hasPending()) return true;
 
   if (!name.value.trim()) {
+    if (activeEntityId.value === null && !hasSubstantialContent()) {
+      saver.reset("saved");
+      return true;
+    }
+    if (options?.notifyEmptyName !== false) {
+      ws.showToast("设定名称不能为空");
+      editFormRef.value?.focusNameInput();
+    }
     return false;
   }
 
-  const run = async () => {
-    do {
-      queuedSave = false;
-      if (isDeleted) return;
-
-      const trimmedName = name.value.trim();
-      if (!trimmedName) {
-        return;
-      }
-
-      const targetId = activeEntityId.value;
-      const wasNew = targetId === null;
-      const payload = {
-        id: targetId,
-        name: trimmedName,
-        icon: icon.value || "sparkles",
-        aliases: [...aliases.value],
-        highlightEnabled: highlightEnabled.value,
-        colorToken: colorToken.value,
-        summaryFields: summaryFields.value
-          .map((f) => ({ label: f.label.trim(), value: f.value.trim() }))
-          .filter((f) => f.label || f.value),
-        detailMarkdown: detailMarkdown.value,
-        tags: [...tags.value],
-      };
-
-      dirty.value = false;
-
-      try {
-        const saved = await ws.saveEntity(payload, { silent: true });
-        if (isDeleted) return;
-        if (saved) {
-          activeEntityId.value = saved.id;
-          lastHydratedUpdatedAt = saved.updatedAt;
-          hasHydratedCurrent = true;
-          if (!options?.suppressEmitSaved && (wasNew || props.entityId === "new")) {
-            emit("saved", saved.id);
-          }
-        }
-      } catch (err) {
-        dirty.value = true;
-        ws.errorMessage = formatErrorMessage(err);
-        return;
-      }
-    } while (queuedSave);
-  };
-
-  inFlightSave = run();
+  if (options?.suppressEmitSaved) suppressEmitSavedDepth += 1;
   try {
-    await inFlightSave;
+    return await saver.flush();
   } finally {
-    inFlightSave = null;
+    if (options?.suppressEmitSaved) suppressEmitSavedDepth -= 1;
   }
-
-  return !dirty.value;
 }
 
 function scheduleSave() {
   if (isDeleted) return;
-  dirty.value = true;
-  clearSaveTimer();
-
-  if (!name.value.trim()) {
-    return;
-  }
-
-  saveTimer = window.setTimeout(() => {
-    void saveNow();
-  }, AUTO_SAVE_DELAY_MS);
+  saver.markDirty();
 }
 
 watch(
@@ -218,13 +197,13 @@ watch(
     }
 
     const seq = ++switchSeq;
-    if (inFlightSave || ((dirty.value || saveTimer !== null) && name.value.trim())) {
+    if (!isDeleted && saver.hasPending()) {
       const ok = await saveNow({ suppressEmitSaved: true });
       if (seq !== switchSeq) return;
       if (newId === activeEntityId.value) return;
       if (!ok) return;
     } else {
-      clearSaveTimer();
+      saver.cancel();
     }
 
     hydrateForTargetId(newId);
@@ -239,11 +218,10 @@ watch(
     const isTargeted = launcher.lastRestoredEntityId === activeEntityId.value;
     const isBroadcast = launcher.lastRestoredEntityId === "*";
     if (!isTargeted && !isBroadcast) return;
-    if (isBroadcast && (dirty.value || inFlightSave || saveTimer !== null)) return;
+    if (isBroadcast && (saver.saveState.value !== "saved" || saver.hasPending())) return;
     const card = ws.entityById.get(activeEntityId.value);
     if (!card) return;
-    clearSaveTimer();
-    dirty.value = false;
+    saver.reset("saved");
     applyCardToForm(card);
   },
 );
@@ -257,7 +235,7 @@ watch(
   (updatedAt) => {
     if (!updatedAt || !activeEntityId.value) return;
     if (activeEntityId.value !== props.entityId) return;
-    if (dirty.value || inFlightSave || saveTimer !== null) return;
+    if (saver.saveState.value !== "saved" || saver.hasPending()) return;
     if (hasHydratedCurrent && updatedAt === lastHydratedUpdatedAt) return;
     const card = ws.entityById.get(activeEntityId.value);
     if (card) {
@@ -296,7 +274,7 @@ async function enterPreviewMode() {
     editFormRef.value?.focusNameInput();
     return;
   }
-  if (dirty.value || saveTimer !== null || inFlightSave) {
+  if (saver.hasPending()) {
     const ok = await saveNow();
     if (!ok) return;
   }
@@ -360,6 +338,7 @@ function openMoreMenu(
 
 defineExpose({
   openMoreMenu,
+  flushSave: () => saveNow(),
 });
 
 async function handleDelete() {
@@ -372,14 +351,13 @@ async function handleDelete() {
     danger: true,
   });
   if (!ok) return;
-  clearSaveTimer();
-  isDeleted = true;
-  dirty.value = false;
+  saver.cancel();
   try {
     await ws.deleteEntity(targetId);
+    isDeleted = true;
+    saver.reset("saved");
     emit("deleted");
   } catch (err) {
-    isDeleted = false;
     ws.errorMessage = formatErrorMessage(err);
   }
 }
@@ -404,24 +382,31 @@ async function handleOpenAppearanceChapter(chapterId: string) {
 }
 
 onMounted(() => {
-  unregisterFlusher = ws.registerPendingSaveFlusher(() => {
-    if (isDeleted || (!dirty.value && saveTimer === null && !inFlightSave)) {
-      return Promise.resolve(true);
-    }
-    if (!inFlightSave && !name.value.trim()) {
-      return Promise.resolve(true);
-    }
-    return saveNow({ suppressEmitSaved: true });
-  });
+  unregisterFlusher = ws.registerPendingSaveFlusher(
+    () => saveNow({ suppressEmitSaved: true }),
+    {
+      getDocKey: () => (activeEntityId.value ? `entity:${activeEntityId.value}` : "entity:new"),
+      isDirty: () => saver.hasPending(),
+      onSuspend: () => {
+        saver.cancel();
+      },
+      onAbandon: () => {
+        isDeleted = true;
+        saver.reset("saved");
+      },
+    },
+  );
 });
 
 onBeforeUnmount(() => {
   unregisterFlusher?.();
   unregisterFlusher = null;
-  if (!isDeleted && (inFlightSave || ((dirty.value || saveTimer !== null) && name.value.trim()))) {
-    void ws.trackPendingBackgroundSave(saveNow({ suppressEmitSaved: true }));
+  if (!isDeleted && saver.hasPending() && name.value.trim()) {
+    void ws.trackPendingBackgroundSave(
+      saveNow({ suppressEmitSaved: true, notifyEmptyName: false }),
+    );
   } else {
-    clearSaveTimer();
+    saver.cancel();
   }
 });
 </script>

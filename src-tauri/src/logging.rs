@@ -274,6 +274,13 @@ pub fn log_backend_error(code: &str, message: &str) {
     logger.log_entry(level, &format!("backend:{code}"), message, None);
 }
 
+pub fn log_backend_warn(source: &str, message: &str) {
+    let Some(logger) = GLOBAL_LOGGER.get() else {
+        return;
+    };
+    logger.log_entry("WARN", source, message, None);
+}
+
 fn normalize_level(raw: &str) -> &'static str {
     match raw.trim().to_ascii_uppercase().as_str() {
         "ERROR" | "ERR" => "ERROR",

@@ -120,7 +120,11 @@ async function handleSyncNow() {
   syncingNow.value = true;
   actionError.value = null;
   try {
-    await ws.flushPendingSaves();
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      actionError.value = "当前存在未保存成功的修改，请先重试保存后再同步";
+      return;
+    }
     const report = await sync.triggerSync(true);
     if (report) {
       ws.showToast(report.message);
