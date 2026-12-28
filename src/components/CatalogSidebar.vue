@@ -1164,6 +1164,10 @@ defineExpose({
   border-radius: var(--radius-md);
 }
 
+.catalog-root.is-embedded .catalog-item {
+  contain-intrinsic-size: auto 40px;
+}
+
 .catalog-root.is-embedded .catalog-item.indented {
   padding-left: 26px;
 }
@@ -1331,6 +1335,11 @@ defineExpose({
   transition: background-color 120ms ease;
 }
 
+.catalog-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}
+
 .volume-row {
   color: var(--text-primary);
   font-weight: 500;
@@ -1364,6 +1373,12 @@ defineExpose({
 .volume-row.dragging,
 .catalog-item.dragging {
   opacity: 0.42;
+  content-visibility: visible;
+}
+
+.catalog-item.drop-before,
+.catalog-item.drop-after {
+  content-visibility: visible;
 }
 
 .volume-row.drop-before::before,

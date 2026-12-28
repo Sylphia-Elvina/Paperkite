@@ -192,6 +192,8 @@
   cursor: pointer;
   user-select: none;
   -webkit-touch-callout: none;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
   transition: background-color 120ms ease;
 }
 
@@ -220,6 +222,12 @@
 .list-row.dragging {
   opacity: 0.42;
   touch-action: none;
+  content-visibility: visible;
+}
+
+.list-row.drop-before,
+.list-row.drop-after {
+  content-visibility: visible;
 }
 
 .list-row.drop-before::before,

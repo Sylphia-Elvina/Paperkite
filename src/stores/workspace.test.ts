@@ -307,4 +307,41 @@ describe("useWorkspaceStore race & state invariants", () => {
     expect(controller.resume).toHaveBeenCalledTimes(1);
     unregister();
   });
+
+  it("drains registered editor input buffers synchronously before running pending save flushers", async () => {
+    const ws = useWorkspaceStore();
+    const order: string[] = [];
+
+    const unregisterInput1 = ws.registerEditorInputFlusher(
+      () => {
+        order.push("editor:ch_1");
+      },
+      { getDocKey: () => "chapter:ch_1" },
+    );
+    const unregisterInput2 = ws.registerEditorInputFlusher(
+      () => {
+        order.push("editor:ch_2");
+      },
+      { getDocKey: () => "chapter:ch_2" },
+    );
+    const unregisterSave = ws.registerPendingSaveFlusher(
+      async () => {
+        order.push("save:flush");
+        return true;
+      },
+      { getDocKey: () => "chapter:ch_1" },
+    );
+
+    // Excluded docKey skips both editor input buffer and save flusher for that doc
+    await ws.flushPendingSaves({ excludeDocKeys: ["chapter:ch_2"] });
+    expect(order).toEqual(["editor:ch_1", "save:flush"]);
+
+    order.length = 0;
+    await ws.flushAllAndNotifyLeaveIfDirty();
+    expect(order).toEqual(["editor:ch_1", "editor:ch_2", "save:flush"]);
+
+    unregisterInput1();
+    unregisterInput2();
+    unregisterSave();
+  });
 });

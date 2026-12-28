@@ -68,6 +68,7 @@ const currentFontLabel = computed(
 const syncStatusSummary = computed(() => {
   if (!sync.isConfigured) return "尚未配置";
   if (sync.uiState === "syncing") return "正在同步…";
+  if (sync.uiState === "pending_pull") return `有 ${sync.pendingPullCount} 项云端更新待确认`;
   if (sync.uiState === "conflict") return `发现 ${sync.conflictCount} 处冲突`;
   if (sync.lastError) return "同步异常";
   if (sync.lastSyncedAt) {
@@ -103,8 +104,12 @@ const subpageTitle = computed(() => {
 });
 
 async function handleManualSync() {
+  if (sync.hasPendingPull) {
+    sync.openPendingPreview();
+    return;
+  }
   try {
-    const report = await sync.triggerSync(true);
+    const report = await sync.triggerSync(true, "manual");
     if (report) ws.showToast(report.message);
   } catch (err) {
     ws.errorMessage = formatErrorMessage(err);
@@ -161,11 +166,24 @@ async function handleManualSync() {
             </div>
             <div class="entry-main">
               <div class="entry-title">WebDAV 云同步</div>
-              <div class="entry-sub" :class="{ danger: sync.uiState === 'conflict' }">
+              <div
+                class="entry-sub"
+                :class="{
+                  danger: sync.uiState === 'conflict',
+                  accent: sync.uiState === 'pending_pull',
+                }"
+              >
                 {{ syncStatusSummary }}
               </div>
             </div>
             <div class="entry-extra" @click.stop>
+              <button
+                v-if="sync.hasPendingPull"
+                class="pill-accent"
+                @click="sync.openPendingPreview()"
+              >
+                <span>待确认 ({{ sync.pendingPullCount }})</span>
+              </button>
               <button
                 v-if="sync.conflictCount > 0"
                 class="pill-danger"
@@ -505,6 +523,11 @@ async function handleManualSync() {
   color: var(--status-danger);
 }
 
+.entry-sub.accent {
+  color: var(--accent);
+  font-weight: 500;
+}
+
 .entry-extra {
   display: flex;
   align-items: center;
@@ -536,6 +559,18 @@ async function handleManualSync() {
   border-radius: 999px;
   background: rgba(220, 38, 38, 0.12);
   color: var(--status-danger);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pill-accent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
   font-size: 11.5px;
   font-weight: 600;
 }

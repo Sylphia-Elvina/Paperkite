@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { getActivePinia } from "pinia";
+import { useWorkspaceStore } from "@/stores/workspace";
 import {
   createNovelEditor,
   type NovelEditorHandle,
@@ -48,6 +50,7 @@ const emit = defineEmits<{
 
 const containerRef = ref<HTMLElement | null>(null);
 let handle: NovelEditorHandle | null = null;
+let unregisterInputFlusher: (() => void) | null = null;
 
 onMounted(() => {
   if (!containerRef.value) return;
@@ -68,6 +71,17 @@ onMounted(() => {
     onEntityHover: (payload) => emit("entityHover", payload),
     onEntityCursorHit: (payload) => emit("entityCursorHit", payload),
   });
+  if (getActivePinia()) {
+    const ws = useWorkspaceStore();
+    unregisterInputFlusher = ws.registerEditorInputFlusher(
+      () => {
+        handle?.flushPendingChange();
+      },
+      {
+        getDocKey: () => props.docKey ?? null,
+      },
+    );
+  }
 });
 
 watch(
@@ -146,6 +160,9 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  handle?.flushPendingChange();
+  unregisterInputFlusher?.();
+  unregisterInputFlusher = null;
   handle?.destroy();
   handle = null;
 });
@@ -185,9 +202,14 @@ function focus() {
   handle?.focus();
 }
 
+function flushPendingChange() {
+  handle?.flushPendingChange();
+}
+
 defineExpose({
   insertSnippet,
   formatContent,
+  flushPendingChange,
   undo,
   redo,
   focus,

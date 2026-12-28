@@ -268,35 +268,45 @@ describe("transferHelpers", () => {
     ).toBe("未导入新的笔记");
   });
 
-  it("triggers a browser blob download and cleans up resources", () => {
-    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test-url");
-    const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    const anchor = {
-      href: "",
-      download: "",
-      click: vi.fn(),
-    };
-    const appendChild = vi.fn();
-    const removeChild = vi.fn();
-    vi.stubGlobal("document", {
-      createElement: vi.fn(() => anchor),
-      body: {
-        appendChild,
-        removeChild,
-      },
-    });
+  it("triggers a browser blob download and revokes object URL after 1000ms", () => {
+    vi.useFakeTimers();
+    try {
+      const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test-url");
+      const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+      const anchor = {
+        href: "",
+        download: "",
+        click: vi.fn(),
+      };
+      const appendChild = vi.fn();
+      const removeChild = vi.fn();
+      vi.stubGlobal("document", {
+        createElement: vi.fn(() => anchor),
+        body: {
+          appendChild,
+          removeChild,
+        },
+      });
 
-    triggerBrowserDownload("测试作品.txt", "正文内容");
+      triggerBrowserDownload("测试作品.txt", "正文内容");
 
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
-    const blobArg = createObjectURL.mock.calls[0][0] as Blob;
-    expect(blobArg).toBeInstanceOf(Blob);
-    expect(blobArg.type).toBe("text/plain;charset=utf-8");
-    expect(anchor.href).toBe("blob:test-url");
-    expect(anchor.download).toBe("测试作品.txt");
-    expect(appendChild).toHaveBeenCalledWith(anchor);
-    expect(anchor.click).toHaveBeenCalledTimes(1);
-    expect(removeChild).toHaveBeenCalledWith(anchor);
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:test-url");
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      const blobArg = createObjectURL.mock.calls[0][0] as Blob;
+      expect(blobArg).toBeInstanceOf(Blob);
+      expect(blobArg.type).toBe("text/plain;charset=utf-8");
+      expect(anchor.href).toBe("blob:test-url");
+      expect(anchor.download).toBe("测试作品.txt");
+      expect(appendChild).toHaveBeenCalledWith(anchor);
+      expect(anchor.click).toHaveBeenCalledTimes(1);
+      expect(removeChild).toHaveBeenCalledWith(anchor);
+
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(999);
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:test-url");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

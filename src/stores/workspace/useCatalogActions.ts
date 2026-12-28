@@ -38,12 +38,28 @@ export interface UseCatalogActionsDeps {
  * ordinal sorting, and batch renumbering.
  */
 export function useCatalogActions(deps: UseCatalogActionsDeps) {
-  const rootChapters = computed(() => {
-    if (!deps.currentBook.value) return [];
-    return [...deps.currentBook.value.chapters]
-      .filter((c) => c.volumeId === null)
-      .sort((a, b) => a.order - b.order);
+  const EMPTY_CHAPTERS: ChapterMeta[] = [];
+
+  const chaptersByVolumeMap = computed<Map<string | null, ChapterMeta[]>>(() => {
+    const map = new Map<string | null, ChapterMeta[]>();
+    const book = deps.currentBook.value;
+    if (!book) return map;
+    for (const ch of book.chapters) {
+      const key = ch.volumeId ?? null;
+      let list = map.get(key);
+      if (!list) {
+        list = [];
+        map.set(key, list);
+      }
+      list.push(ch);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.order - b.order);
+    }
+    return map;
   });
+
+  const rootChapters = computed(() => chaptersByVolumeMap.value.get(null) ?? EMPTY_CHAPTERS);
 
   const orderedVolumes = computed(() => {
     if (!deps.currentBook.value) return [];
@@ -51,10 +67,7 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
   });
 
   function chaptersInVolume(volumeId: string): ChapterMeta[] {
-    if (!deps.currentBook.value) return [];
-    return [...deps.currentBook.value.chapters]
-      .filter((c) => c.volumeId === volumeId)
-      .sort((a, b) => a.order - b.order);
+    return chaptersByVolumeMap.value.get(volumeId) ?? EMPTY_CHAPTERS;
   }
 
   const currentBookNumberingOverride = computed<BookNumberingOverride>(() =>
@@ -148,7 +161,7 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
       chapterUpdates.push({ id: c.id, volumeId: null, order });
     });
     for (const vol of sortedVols) {
-      const sortedChs = sortItemsByTitleOrdinal(chaptersInVolume(vol.id), "chapter");
+      const sortedChs = sortItemsByTitleOrdinal([...chaptersInVolume(vol.id)], "chapter");
       sortedChs.forEach((c, order) => {
         chapterUpdates.push({ id: c.id, volumeId: vol.id, order });
       });
@@ -158,7 +171,7 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     const rootChanged = sortedRoot.some((c, idx) => c.id !== rootChapters.value[idx]?.id);
     const volChChanged = sortedVols.some((vol) => {
       const orig = chaptersInVolume(vol.id);
-      const next = sortItemsByTitleOrdinal(orig, "chapter");
+      const next = sortItemsByTitleOrdinal([...orig], "chapter");
       return next.some((c, idx) => c.id !== orig[idx]?.id);
     });
 
@@ -179,7 +192,7 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     return buildCatalogRenumberPlan(
       orderedVolumes.value,
       rootChapters.value,
-      (vid) => chaptersInVolume(vid),
+      (vid) => [...chaptersInVolume(vid)],
       effectiveNumberingConfig.value,
     );
   }

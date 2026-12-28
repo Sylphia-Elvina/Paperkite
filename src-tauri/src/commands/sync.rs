@@ -1,16 +1,30 @@
-use tauri::State;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
 
+use crate::commands::transfer::save_export_artifact_native;
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::storage::WorkspaceStore;
 use crate::sync::config::{SaveSyncConfigInput, SyncConfigView, TestSyncConnectionInput};
 use crate::sync::conflict::ConflictItem;
 use crate::sync::engine::SyncReport;
+use crate::sync::preview::{PendingSyncItemDetail, SyncPrepareOutcome};
 use crate::sync::{
     ClearRemoteSyncResult, PruneRemoteBlobsReport, SyncConnectionTestResult, SyncManager,
     SyncStatusSnapshot,
 };
 
 use super::log_cmd_result;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportPendingSyncZipResult {
+    pub saved: bool,
+    pub cancelled: bool,
+    pub saved_path: Option<String>,
+    pub suggested_filename: String,
+    pub item_count: usize,
+    pub config: SyncConfigView,
+}
 
 #[tauri::command]
 pub fn get_sync_config(
@@ -165,6 +179,112 @@ pub async fn clear_remote_sync_data(
     })
     .await
     .map_err(|e| PaperkiteError::Sync(format!("清空云端同步数据任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
+}
+
+#[tauri::command]
+pub async fn prepare_sync_plan(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    force: Option<bool>,
+    skip_pull_if_pending: Option<bool>,
+) -> PaperkiteResult<SyncPrepareOutcome> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let is_force = force.unwrap_or(false);
+    let skip_pull = skip_pull_if_pending.unwrap_or(false);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        sync_arc.prepare_sync_plan(&store_owned, is_force, skip_pull)
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("同步预览准备任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
+}
+
+#[tauri::command]
+pub async fn get_pending_sync_item_detail(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    plan_id: String,
+    rel_path: String,
+) -> PaperkiteResult<PendingSyncItemDetail> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        sync_arc.get_pending_sync_item_detail(&store_owned, &plan_id, &rel_path)
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("读取同步变更详情任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
+}
+
+#[tauri::command]
+pub async fn commit_sync_plan(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    plan_id: String,
+) -> PaperkiteResult<SyncReport> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        sync_arc.commit_sync_plan(&store_owned, &plan_id)
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("应用同步变更任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
+}
+
+#[tauri::command]
+pub async fn export_pending_sync_zip(
+    app: AppHandle,
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    plan_id: String,
+) -> PaperkiteResult<ExportPendingSyncZipResult> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let artifact = sync_arc.build_pending_sync_zip(&store_owned, &plan_id)?;
+        let save_res = save_export_artifact_native(&app, &store_owned, artifact)?;
+        let config = if save_res.saved && !save_res.cancelled {
+            sync_arc.cancel_sync_plan(&store_owned, Some(&plan_id), true)?
+        } else {
+            sync_arc.get_config(&store_owned)?
+        };
+        Ok(ExportPendingSyncZipResult {
+            saved: save_res.saved,
+            cancelled: save_res.cancelled,
+            saved_path: save_res.saved_path,
+            suggested_filename: save_res.suggested_filename,
+            item_count: save_res.item_count,
+            config,
+        })
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("导出云端变更包任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
+}
+
+#[tauri::command]
+pub async fn cancel_sync_plan(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    plan_id: Option<String>,
+    disable_auto_sync: Option<bool>,
+) -> PaperkiteResult<SyncConfigView> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let disable_auto = disable_auto_sync.unwrap_or(true);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        sync_arc.cancel_sync_plan(&store_owned, plan_id.as_deref(), disable_auto)
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("取消同步预览任务异常: {e}")))
     .and_then(|inner| inner);
     log_cmd_result(res)
 }

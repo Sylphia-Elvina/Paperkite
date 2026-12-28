@@ -1,5 +1,8 @@
 use std::collections::HashMap;
-use std::io::{Cursor, Read, Write};
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter, Cursor, Read, Seek, Write};
+use std::path::Path;
+use ulid::Ulid;
 
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
@@ -167,17 +170,23 @@ impl Default for ImportBookBundleOptions {
     }
 }
 
-pub fn export_book_bundle_zip(
+pub struct ExportBundleStreamMeta {
+    pub suggested_filename: String,
+    pub item_count: usize,
+    pub word_count: usize,
+}
+
+fn write_book_bundle_to_writer<W: Write + Seek>(
     store: &WorkspaceStore,
     book_id: &str,
     options: &ExportOptions,
-) -> PaperkiteResult<ExportBundleOutput> {
+    sink: W,
+) -> PaperkiteResult<(ExportBundleStreamMeta, W)> {
     let book = store.get_book_tree(book_id)?;
     let ws = store.get_workspace()?;
     let summary_entry = ws.books.iter().find(|b| b.id == book_id);
 
-    let mut cursor = Cursor::new(Vec::new());
-    let mut writer = ZipWriter::new(&mut cursor);
+    let mut writer = ZipWriter::new(sink);
     let file_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     // 1. Cover (if present) - strictly constrained to this book's allowed cover path & 2 MiB cap
@@ -245,7 +254,7 @@ pub fn export_book_bundle_zip(
     let mut total_words = 0usize;
 
     for (idx, ch) in ordered_chapters.iter().enumerate() {
-        let doc = store.read_chapter(book_id, &ch.id)?;
+        let doc = store.read_chapter_with_meta(book_id, ch)?;
         let content = normalize_line_endings(&doc.content);
         total_words += count_novel_words(&content);
         let safe = sanitize_filename(&ch.title);
@@ -409,17 +418,70 @@ pub fn export_book_bundle_zip(
         .start_file("manifest.json", file_opts)
         .map_err(|e| PaperkiteError::InvalidInput(format!("写入书包清单失败: {e}")))?;
     writer.write_all(&manifest_bytes)?;
-    writer
+    let finished = writer
         .finish()
         .map_err(|e| PaperkiteError::InvalidInput(format!("封装书包压缩文件失败: {e}")))?;
 
     let suggested_filename = format!("{}.paperkite.zip", sanitize_filename(&book.title));
+    Ok((
+        ExportBundleStreamMeta {
+            suggested_filename,
+            item_count: book.chapters.len(),
+            word_count: total_words,
+        },
+        finished,
+    ))
+}
+
+pub fn export_book_bundle_zip(
+    store: &WorkspaceStore,
+    book_id: &str,
+    options: &ExportOptions,
+) -> PaperkiteResult<ExportBundleOutput> {
+    let (meta, cursor) =
+        write_book_bundle_to_writer(store, book_id, options, Cursor::new(Vec::new()))?;
     Ok(ExportBundleOutput {
-        suggested_filename,
+        suggested_filename: meta.suggested_filename,
         bytes: cursor.into_inner(),
-        item_count: book.chapters.len(),
-        word_count: total_words,
+        item_count: meta.item_count,
+        word_count: meta.word_count,
     })
+}
+
+/// Streams the `.paperkite.zip` bundle directly to a temporary file beside `dest_path`,
+/// flushes and syncs to disk, then atomically renames into place to avoid buffering large books in RAM.
+pub fn export_book_bundle_zip_to_path(
+    store: &WorkspaceStore,
+    book_id: &str,
+    options: &ExportOptions,
+    dest_path: &Path,
+) -> PaperkiteResult<ExportBundleStreamMeta> {
+    let parent = dest_path.parent().ok_or_else(|| {
+        PaperkiteError::InvalidInput("无效的导出暂存路径".into())
+    })?;
+    fs::create_dir_all(parent)?;
+    let tmp_path = parent.join(format!(".bundle_{}.tmp", Ulid::new()));
+    let write_res = (|| -> PaperkiteResult<ExportBundleStreamMeta> {
+        let file = File::create(&tmp_path)?;
+        let buf_writer = BufWriter::with_capacity(64 * 1024, file);
+        let (meta, mut buf_writer) =
+            write_book_bundle_to_writer(store, book_id, options, buf_writer)?;
+        buf_writer.flush()?;
+        let inner_file = buf_writer
+            .into_inner()
+            .map_err(|e| PaperkiteError::Io(e.into_error()))?;
+        inner_file.sync_all()?;
+        drop(inner_file);
+        if dest_path.exists() {
+            let _ = fs::remove_file(dest_path);
+        }
+        fs::rename(&tmp_path, dest_path)?;
+        Ok(meta)
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 fn validate_zip_entry_path(path: &str) -> PaperkiteResult<()> {
@@ -438,8 +500,9 @@ fn validate_zip_entry_path(path: &str) -> PaperkiteResult<()> {
     Ok(())
 }
 
-fn read_zip_entries_safe(zip_bytes: &[u8]) -> PaperkiteResult<HashMap<String, Vec<u8>>> {
-    let reader = Cursor::new(zip_bytes);
+fn read_zip_entries_safe_from_reader<R: Read + Seek>(
+    reader: R,
+) -> PaperkiteResult<HashMap<String, Vec<u8>>> {
     let mut archive = ZipArchive::new(reader)
         .map_err(|e| PaperkiteError::InvalidInput(format!("无法解析压缩包文件: {e}")))?;
 
@@ -472,6 +535,10 @@ fn read_zip_entries_safe(zip_bytes: &[u8]) -> PaperkiteResult<HashMap<String, Ve
     }
 
     Ok(entries)
+}
+
+fn read_zip_entries_safe(zip_bytes: &[u8]) -> PaperkiteResult<HashMap<String, Vec<u8>>> {
+    read_zip_entries_safe_from_reader(Cursor::new(zip_bytes))
 }
 
 fn parse_manifest(entries: &HashMap<String, Vec<u8>>) -> PaperkiteResult<BundleManifest> {
@@ -518,14 +585,13 @@ fn cover_mime_for_bundle_entry(path: &str) -> PaperkiteResult<&'static str> {
     }
 }
 
-fn validate_and_parse_bundle(
-    zip_bytes: &[u8],
+fn validate_and_parse_bundle_from_entries(
+    entries: HashMap<String, Vec<u8>>,
     validate_cover: bool,
     validate_entities: bool,
     validate_notes: bool,
     validate_outlines: bool,
 ) -> PaperkiteResult<ValidatedBundle> {
-    let entries = read_zip_entries_safe(zip_bytes)?;
     let manifest = parse_manifest(&entries)?;
 
     let mut total_words = 0usize;
@@ -639,13 +705,12 @@ fn validate_and_parse_bundle(
     })
 }
 
-pub fn preview_import_book_bundle(zip_bytes: &[u8]) -> PaperkiteResult<ImportBookBundlePreview> {
-    let parsed = validate_and_parse_bundle(zip_bytes, true, true, true, true)?;
+fn preview_from_validated(parsed: ValidatedBundle) -> ImportBookBundlePreview {
     let outline_count = parsed.manifest.book_outlines.len()
         + parsed.manifest.volume_outlines.len()
         + parsed.manifest.chapter_outlines.len();
 
-    Ok(ImportBookBundlePreview {
+    ImportBookBundlePreview {
         title: parsed.manifest.book.title,
         author: parsed.manifest.book.author,
         summary: parsed.manifest.book.summary,
@@ -656,7 +721,23 @@ pub fn preview_import_book_bundle(zip_bytes: &[u8]) -> PaperkiteResult<ImportBoo
         outline_count,
         note_count: parsed.notes.len(),
         has_cover: parsed.cover.is_some(),
-    })
+    }
+}
+
+pub fn preview_import_book_bundle(zip_bytes: &[u8]) -> PaperkiteResult<ImportBookBundlePreview> {
+    let entries = read_zip_entries_safe(zip_bytes)?;
+    let parsed = validate_and_parse_bundle_from_entries(entries, true, true, true, true)?;
+    Ok(preview_from_validated(parsed))
+}
+
+pub fn preview_import_book_bundle_from_path(
+    zip_path: &Path,
+) -> PaperkiteResult<ImportBookBundlePreview> {
+    let file = File::open(zip_path)?;
+    let reader = BufReader::with_capacity(64 * 1024, file);
+    let entries = read_zip_entries_safe_from_reader(reader)?;
+    let parsed = validate_and_parse_bundle_from_entries(entries, true, true, true, true)?;
+    Ok(preview_from_validated(parsed))
 }
 
 pub fn execute_import_book_bundle(
@@ -664,14 +745,40 @@ pub fn execute_import_book_bundle(
     zip_bytes: &[u8],
     options: &ImportBookBundleOptions,
 ) -> PaperkiteResult<BookMeta> {
-    // Stage 1: Validate & parse all ZIP entries strictly in memory before touching disk
-    let parsed = validate_and_parse_bundle(
-        zip_bytes,
+    let entries = read_zip_entries_safe(zip_bytes)?;
+    let parsed = validate_and_parse_bundle_from_entries(
+        entries,
         options.include_cover,
         options.include_entities,
         options.include_notes,
         options.include_outlines,
     )?;
+    execute_import_validated_bundle(store, parsed, options)
+}
+
+pub fn execute_import_book_bundle_from_path(
+    store: &WorkspaceStore,
+    zip_path: &Path,
+    options: &ImportBookBundleOptions,
+) -> PaperkiteResult<BookMeta> {
+    let file = File::open(zip_path)?;
+    let reader = BufReader::with_capacity(64 * 1024, file);
+    let entries = read_zip_entries_safe_from_reader(reader)?;
+    let parsed = validate_and_parse_bundle_from_entries(
+        entries,
+        options.include_cover,
+        options.include_entities,
+        options.include_notes,
+        options.include_outlines,
+    )?;
+    execute_import_validated_bundle(store, parsed, options)
+}
+
+fn execute_import_validated_bundle(
+    store: &WorkspaceStore,
+    parsed: ValidatedBundle,
+    options: &ImportBookBundleOptions,
+) -> PaperkiteResult<BookMeta> {
 
     let final_title = options
         .title_override
@@ -1010,6 +1117,56 @@ mod tests {
             .map(|rd| rd.count())
             .unwrap_or(0);
         assert_eq!(books_dir_count, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_bundle_export_and_path_import_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("pk_bundle_stream_{}", ulid::Ulid::new()));
+        let store = WorkspaceStore::new(dir.join("ws"));
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("流式书包测试".into(), "作者甲".into(), "简介".into())
+            .unwrap();
+        store
+            .create_chapter(&book.id, None, "第一章".into(), Some("正文内容甲。".into()))
+            .unwrap();
+        store
+            .create_chapter(&book.id, None, "第二章".into(), Some("正文内容乙。".into()))
+            .unwrap();
+
+        let zip_path = dir.join("out.paperkite.zip");
+        let meta = export_book_bundle_zip_to_path(
+            &store,
+            &book.id,
+            &ExportOptions {
+                include_entities: true,
+                include_outlines: true,
+                include_notes: true,
+                ..ExportOptions::default()
+            },
+            &zip_path,
+        )
+        .unwrap();
+        assert_eq!(meta.item_count, 2);
+        assert!(zip_path.exists());
+
+        let preview = preview_import_book_bundle_from_path(&zip_path).unwrap();
+        assert_eq!(preview.title, "流式书包测试");
+        assert_eq!(preview.chapter_count, 2);
+
+        let imported = execute_import_book_bundle_from_path(
+            &store,
+            &zip_path,
+            &ImportBookBundleOptions {
+                title_override: Some("流式导入副本".into()),
+                ..ImportBookBundleOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(imported.title, "流式导入副本");
+        assert_eq!(imported.chapters.len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

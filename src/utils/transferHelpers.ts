@@ -184,5 +184,6 @@ export function triggerBrowserDownload(
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const timerHost = typeof window !== "undefined" ? window : globalThis;
+  timerHost.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

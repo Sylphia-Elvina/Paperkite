@@ -185,11 +185,15 @@ defineExpose({
         <button
           class="icon-btn sync-btn"
           :class="`state-${sync.uiState}`"
-          title="同步"
+          :title="sync.uiState === 'pending_pull' ? '有云端更新待确认' : '同步'"
           @click="emit('trigger-sync')"
         >
           <RefreshCw :size="17" :class="{ spin: sync.uiState === 'syncing' }" />
-          <span v-if="sync.uiState === 'conflict'" class="sync-dot" />
+          <span
+            v-if="sync.uiState === 'conflict' || sync.uiState === 'pending_pull'"
+            class="sync-dot"
+            :class="{ pending: sync.uiState === 'pending_pull' }"
+          />
         </button>
         <div class="more-wrap" @click.stop>
           <button
@@ -550,6 +554,10 @@ defineExpose({
   color: var(--status-warn);
 }
 
+.sync-btn.state-pending_pull {
+  color: var(--accent);
+}
+
 .sync-dot {
   position: absolute;
   top: 7px;
@@ -558,6 +566,10 @@ defineExpose({
   height: 7px;
   border-radius: 50%;
   background: var(--status-danger);
+}
+
+.sync-dot.pending {
+  background: var(--accent);
 }
 
 .more-wrap {

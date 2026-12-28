@@ -90,7 +90,7 @@ pub fn export_text_common(
                 .iter()
                 .find(|c| &c.id == chapter_id)
                 .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
-            let doc = store.read_chapter(book_id, &ch.id)?;
+            let doc = store.read_chapter_with_meta(book_id, ch)?;
             let body = format_paragraphs(
                 &doc.content,
                 options.indent_paragraphs,
@@ -130,7 +130,7 @@ pub fn export_text_common(
             chs.sort_by_key(|c| c.order);
 
             for ch in chs {
-                let doc = store.read_chapter(book_id, &ch.id)?;
+                let doc = store.read_chapter_with_meta(book_id, ch)?;
                 let body = format_paragraphs(
                     &doc.content,
                     options.indent_paragraphs,
@@ -161,7 +161,7 @@ pub fn export_text_common(
                 if !selected_set.contains(ch.id.as_str()) {
                     continue;
                 }
-                let doc = store.read_chapter(book_id, &ch.id)?;
+                let doc = store.read_chapter_with_meta(book_id, ch)?;
                 let body = format_paragraphs(
                     &doc.content,
                     options.indent_paragraphs,
@@ -358,7 +358,7 @@ fn append_book_chapters(
             }
         }
         for ch in chs {
-            let doc = store.read_chapter(&book.id, &ch.id)?;
+            let doc = store.read_chapter_with_meta(&book.id, ch)?;
             let body = format_paragraphs(
                 &doc.content,
                 options.indent_paragraphs,
@@ -484,6 +484,56 @@ pub fn execute_import_txt(
         }
     }
     Ok(created)
+}
+
+/// Atomically creates a new book and populates split TXT chapters; rolls back the created book
+/// cleanly on any failure so partial/empty books are never left behind.
+pub fn import_txt_as_new_book(
+    store: &WorkspaceStore,
+    title: String,
+    author: String,
+    summary: String,
+    raw_text: &str,
+    pattern: Option<&str>,
+    fallback_title: Option<String>,
+) -> PaperkiteResult<(BookMeta, Vec<ChapterMeta>)> {
+    let trimmed_title = title.trim();
+    if trimmed_title.is_empty() {
+        return Err(PaperkiteError::InvalidInput("书名不能为空".into()));
+    }
+    let fallback = fallback_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("导入章节");
+    // Stage 1: Pre-validate & split before touching disk.
+    let chunks = split_chapters(raw_text, pattern, fallback)?;
+
+    // Stage 2: Create book and populate chapters; roll back book completely on any error.
+    let created_book = store.create_book(trimmed_title.to_string(), author, summary)?;
+    let book_id = created_book.id.clone();
+
+    let populate_res = (|| -> PaperkiteResult<(BookMeta, Vec<ChapterMeta>)> {
+        let mut created = Vec::with_capacity(chunks.len());
+        for (ch_title, body) in chunks {
+            let ch = store.create_chapter(&book_id, None, ch_title, Some(body))?;
+            created.push(ch);
+        }
+        let book = store.get_book_tree(&book_id)?;
+        Ok((book, created))
+    })();
+
+    if let Err(err) = populate_res {
+        if let Err(rb_err) = store.rollback_created_book(&book_id) {
+            crate::logging::log_backend_warn(
+                "transfer",
+                &format!("TXT 建书失败回滚新建作品出错 ({book_id}): {rb_err}"),
+            );
+        }
+        return Err(err);
+    }
+
+    populate_res
 }
 
 fn trim_chapter_edge_blank_lines(raw: &str) -> String {
@@ -650,6 +700,55 @@ mod tests {
         assert_eq!(stats.entries[0].total_words, 0);
         assert!(!store.chapter_path(&book.id, &ch1.id).unwrap().exists());
         assert!(!store.chapter_path(&book.id, &ch2.id).unwrap().exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_txt_as_new_book_succeeds_and_leaves_no_empty_book_on_invalid_input() {
+        let dir = std::env::temp_dir().join(format!("pk_txt_new_book_{}", ulid::Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        store.ensure_initialized().unwrap();
+
+        // Negative test: empty text or invalid regex must not leave an empty book behind
+        assert!(import_txt_as_new_book(
+            &store,
+            "不应残留的作品".into(),
+            "".into(),
+            "".into(),
+            "   ",
+            None,
+            None,
+        )
+        .is_err());
+        assert!(store.get_workspace().unwrap().books.is_empty());
+
+        assert!(import_txt_as_new_book(
+            &store,
+            "坏正则作品".into(),
+            "".into(),
+            "".into(),
+            "第一章 开始\n正文",
+            Some("[invalid"),
+            None,
+        )
+        .is_err());
+        assert!(store.get_workspace().unwrap().books.is_empty());
+
+        // Positive test: valid split creates book & chapters atomically
+        let (book, chapters) = import_txt_as_new_book(
+            &store,
+            "测试新书".into(),
+            "作者甲".into(),
+            "测试简介".into(),
+            "第一章 启程\n第一段正文。\n\n第二章 抵达\n第二段正文。",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(book.title, "测试新书");
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(store.get_workspace().unwrap().books.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

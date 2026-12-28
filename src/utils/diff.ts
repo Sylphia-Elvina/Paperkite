@@ -181,13 +181,16 @@ function appendMyersDiff(
 
   let reachedD = -1;
   for (let d = 0; d <= maxD; d += 1) {
-    if (budget.ops + (d + 1) > MYERS_MAX_TOTAL_OPS) {
+    if (budget.ops >= MYERS_MAX_TOTAL_OPS) {
       return false;
     }
-    budget.ops += d + 1;
     trace.push(v.slice(offset - d, offset + d + 1));
 
     for (let k = -d; k <= d; k += 2) {
+      budget.ops += 1;
+      if (budget.ops > MYERS_MAX_TOTAL_OPS) {
+        return false;
+      }
       let x: number;
       if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
         x = v[offset + k + 1];
@@ -196,6 +199,10 @@ function appendMyersDiff(
       }
       let y = x - k;
       while (x >= 0 && y >= 0 && x < n && y < m && a[aStart + x] === b[bStart + y]) {
+        budget.ops += 1;
+        if (budget.ops > MYERS_MAX_TOTAL_OPS) {
+          return false;
+        }
         x += 1;
         y += 1;
       }

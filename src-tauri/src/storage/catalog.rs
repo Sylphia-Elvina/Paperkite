@@ -403,14 +403,12 @@ impl WorkspaceStore {
         Ok(book)
     }
 
-    pub fn read_chapter(&self, book_id: &str, chapter_id: &str) -> PaperkiteResult<ChapterContent> {
-        let book = self.get_book_tree(book_id)?;
-        let ch = book
-            .chapters
-            .iter()
-            .find(|c| c.id == chapter_id)
-            .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
-        let path = self.chapter_path(book_id, chapter_id)?;
+    pub(crate) fn read_chapter_with_meta(
+        &self,
+        book_id: &str,
+        ch: &ChapterMeta,
+    ) -> PaperkiteResult<ChapterContent> {
+        let path = self.chapter_path(book_id, &ch.id)?;
         if !path.exists() {
             return Err(PaperkiteError::NotFound(format!(
                 "章节正文文件缺失：{}",
@@ -421,11 +419,21 @@ impl WorkspaceStore {
         let word_count = count_novel_words(&content);
         Ok(ChapterContent {
             book_id: book_id.to_string(),
-            chapter_id: chapter_id.to_string(),
+            chapter_id: ch.id.clone(),
             content,
             word_count,
             updated_at: ch.updated_at,
         })
+    }
+
+    pub fn read_chapter(&self, book_id: &str, chapter_id: &str) -> PaperkiteResult<ChapterContent> {
+        let book = self.get_book_tree(book_id)?;
+        let ch = book
+            .chapters
+            .iter()
+            .find(|c| c.id == chapter_id)
+            .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
+        self.read_chapter_with_meta(book_id, ch)
     }
 
     pub fn save_chapter(
@@ -489,6 +497,60 @@ impl WorkspaceStore {
             today_net_words,
             normalized,
         ))
+    }
+
+    /// Batch-saves chapter title and/or content updates under an existing book lock,
+    /// writing `book.json` and `daily-stats.json` at most once across all updated chapters.
+    pub(crate) fn apply_chapter_batch_updates_locked(
+        &self,
+        _book_guard: &MutexGuard<'_, ()>,
+        book_id: &str,
+        book: &mut BookMeta,
+        title_updates: &[(String, String)],
+        content_updates: &[(String, String)],
+    ) -> PaperkiteResult<Option<usize>> {
+        if title_updates.is_empty() && content_updates.is_empty() {
+            return Ok(None);
+        }
+
+        let now = Utc::now();
+        let mut total_delta: i64 = 0;
+        let mut touched_content = false;
+
+        for (chapter_id, new_title) in title_updates {
+            if let Some(ch) = book.chapters.iter_mut().find(|c| &c.id == chapter_id) {
+                ch.title = new_title.clone();
+                ch.updated_at = now;
+            }
+        }
+
+        for (chapter_id, content) in content_updates {
+            let normalized = normalize_line_endings(content);
+            let new_words = count_novel_words(&normalized);
+            let ch_index = book
+                .chapters
+                .iter()
+                .position(|c| &c.id == chapter_id)
+                .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
+            let old_words = book.chapters[ch_index].word_count;
+            let path = self.chapter_path(book_id, chapter_id)?;
+            atomic_write_bytes(&path, normalized.as_bytes())?;
+            book.chapters[ch_index].word_count = new_words;
+            book.chapters[ch_index].updated_at = now;
+            total_delta += new_words as i64 - old_words as i64;
+            touched_content = true;
+        }
+
+        book.updated_at = now;
+        self.save_book_tree_unlocked(book)?;
+
+        if touched_content {
+            let total_book_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+            self.record_daily_delta_unlocked(book_id, total_delta, total_book_words, 0)?;
+            Ok(Some(total_book_words))
+        } else {
+            Ok(None)
+        }
     }
 
     pub(crate) fn save_chapter_internal(

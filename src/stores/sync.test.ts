@@ -1,12 +1,23 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SyncConfigView, SyncReport, SyncStatusSnapshot } from "@/types/models";
+import type {
+  PendingSyncSummary,
+  SyncConfigView,
+  SyncPrepareOutcome,
+  SyncReport,
+  SyncStatusSnapshot,
+} from "@/types/models";
 
 const apiMocks = vi.hoisted(() => ({
   getSyncConfig: vi.fn(),
   getSyncStatus: vi.fn(),
   listConflicts: vi.fn(),
   triggerSync: vi.fn(),
+  prepareSyncPlan: vi.fn(),
+  getPendingSyncItemDetail: vi.fn(),
+  commitSyncPlan: vi.fn(),
+  exportPendingSyncZip: vi.fn(),
+  cancelSyncPlan: vi.fn(),
   resolveConflict: vi.fn(),
   saveSyncConfig: vi.fn(),
   testSyncConnection: vi.fn(),
@@ -40,6 +51,7 @@ function makeConfig(): SyncConfigView {
     hasPassword: true,
     autoSync: true,
     syncOnTyping: true,
+    confirmBeforePull: true,
     debounceSecs: 15,
     minIntervalSecs: 60,
     device: {
@@ -63,6 +75,8 @@ function makeStatus(): SyncStatusSnapshot {
     conflictCount: 0,
     consecutiveFailures: 0,
     nextRetryAfter: null,
+    hasPendingPull: false,
+    pendingPullCount: 0,
   };
 }
 
@@ -81,7 +95,66 @@ function makeReport(rev: number): SyncReport {
   };
 }
 
-describe("useSyncStore version tracking & syncBeforeLeave", () => {
+function makeCompletedOutcome(rev: number): SyncPrepareOutcome {
+  return {
+    outcome: "completed",
+    report: makeReport(rev),
+  };
+}
+
+function makePendingSummary(planId = "sp_01"): PendingSyncSummary {
+  return {
+    planId,
+    createdAt: "2026-12-28T00:02:00Z",
+    remoteRev: 5,
+    lightweightMode: false,
+    degradedReason: null,
+    totalRemoteBytes: 1200,
+    addCount: 1,
+    modifyCount: 1,
+    deleteCount: 0,
+    mergeCount: 0,
+    conflictCount: 0,
+    localUploadCount: 0,
+    localDeleteRemoteCount: 0,
+    items: [
+      {
+        relPath: "books/bk_1/chapters/ch_1.txt",
+        action: "modify",
+        kind: "chapter",
+        bookId: "bk_1",
+        bookTitle: "测试作品",
+        title: "第一章",
+        subtitle: "正文",
+        addedLines: 4,
+        deletedLines: 1,
+        summaryText: null,
+        localSizeBytes: 500,
+        remoteSizeBytes: 620,
+        contentCached: true,
+        isBinary: false,
+      },
+      {
+        relPath: "books/bk_1/chapters/ch_2.txt",
+        action: "add",
+        kind: "chapter",
+        bookId: "bk_1",
+        bookTitle: "测试作品",
+        title: "第二章",
+        subtitle: "正文",
+        addedLines: 12,
+        deletedLines: 0,
+        summaryText: null,
+        localSizeBytes: 0,
+        remoteSizeBytes: 580,
+        contentCached: true,
+        isBinary: false,
+      },
+    ],
+  };
+}
+
+describe("useSyncStore version tracking, preview confirmation & syncBeforeLeave", () => {
   const originalWindow = globalThis.window;
 
   beforeEach(() => {
@@ -113,8 +186,8 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     const sync = useSyncStore();
     sync.config = makeConfig();
 
-    const firstSync = createDeferred<SyncReport>();
-    apiMocks.triggerSync.mockReturnValueOnce(firstSync.promise);
+    const firstSync = createDeferred<SyncPrepareOutcome>();
+    apiMocks.prepareSyncPlan.mockReturnValueOnce(firstSync.promise);
 
     sync.notifyLocalChange("other");
     expect(sync.dirtySinceLastSync).toBe(true);
@@ -125,7 +198,7 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     // User saves a new edit while sync #1 is still running.
     sync.notifyLocalChange("typing");
 
-    firstSync.resolve(makeReport(2));
+    firstSync.resolve(makeCompletedOutcome(2));
     await runPromise;
 
     // Because localChangeVersion incremented during sync #1, dirtySinceLastSync MUST stay true!
@@ -133,14 +206,14 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     sync.clearScheduledSync();
   });
 
-  it("syncBeforeLeave waits for in-flight sync, pushes remaining edits, and cleans up timers", async () => {
+  it("syncBeforeLeave waits for in-flight sync, pushes remaining edits with skipPullIfPending, and cleans up timers", async () => {
     const clearSpy = vi.spyOn(globalThis.window, "clearTimeout");
     const sync = useSyncStore();
     sync.config = makeConfig();
 
-    const firstSync = createDeferred<SyncReport>();
-    const secondSync = createDeferred<SyncReport>();
-    apiMocks.triggerSync
+    const firstSync = createDeferred<SyncPrepareOutcome>();
+    const secondSync = createDeferred<SyncPrepareOutcome>();
+    apiMocks.prepareSyncPlan
       .mockReturnValueOnce(firstSync.promise)
       .mockReturnValueOnce(secondSync.promise);
 
@@ -151,14 +224,15 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     sync.notifyLocalChange("leave");
     const leavePromise = sync.syncBeforeLeave(5000);
 
-    // First sync completes -> syncBeforeLeave should immediately trigger second sync for the remaining edit.
-    firstSync.resolve(makeReport(2));
+    // First sync completes -> syncBeforeLeave should immediately trigger second sync with skipPullIfPending=true.
+    firstSync.resolve(makeCompletedOutcome(2));
     await inFlight;
     await vi.waitFor(() => {
-      expect(apiMocks.triggerSync).toHaveBeenCalledTimes(2);
+      expect(apiMocks.prepareSyncPlan).toHaveBeenCalledTimes(2);
     });
+    expect(apiMocks.prepareSyncPlan).toHaveBeenLastCalledWith(false, true);
 
-    secondSync.resolve(makeReport(3));
+    secondSync.resolve(makeCompletedOutcome(3));
     await leavePromise;
 
     expect(sync.dirtySinceLastSync).toBe(false);
@@ -169,7 +243,7 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
   it("does not advance syncedVersion when sync fails", async () => {
     const sync = useSyncStore();
     sync.config = makeConfig();
-    apiMocks.triggerSync.mockRejectedValueOnce(new Error("网络异常"));
+    apiMocks.prepareSyncPlan.mockRejectedValueOnce(new Error("网络异常"));
 
     sync.notifyLocalChange("other");
     expect(sync.dirtySinceLastSync).toBe(true);
@@ -185,8 +259,8 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     const sync = useSyncStore();
     sync.config = makeConfig();
 
-    const firstSync = createDeferred<SyncReport>();
-    apiMocks.triggerSync.mockReturnValueOnce(firstSync.promise);
+    const firstSync = createDeferred<SyncPrepareOutcome>();
+    apiMocks.prepareSyncPlan.mockReturnValueOnce(firstSync.promise);
 
     sync.notifyLocalChange("other");
     const inFlight = sync.triggerSync(false);
@@ -196,7 +270,7 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     await inFlight;
     await leavePromise;
 
-    expect(apiMocks.triggerSync).toHaveBeenCalledTimes(1);
+    expect(apiMocks.prepareSyncPlan).toHaveBeenCalledTimes(1);
     expect(sync.dirtySinceLastSync).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -206,8 +280,8 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     const sync = useSyncStore();
     sync.config = makeConfig();
 
-    const hangingSync = createDeferred<SyncReport>();
-    apiMocks.triggerSync.mockReturnValueOnce(hangingSync.promise);
+    const hangingSync = createDeferred<SyncPrepareOutcome>();
+    apiMocks.prepareSyncPlan.mockReturnValueOnce(hangingSync.promise);
 
     sync.notifyLocalChange("other");
     void sync.triggerSync(false);
@@ -216,18 +290,18 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     await vi.advanceTimersByTimeAsync(500);
     await leavePromise;
 
-    expect(apiMocks.triggerSync).toHaveBeenCalledTimes(1);
+    expect(apiMocks.prepareSyncPlan).toHaveBeenCalledTimes(1);
     expect(clearSpy).toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
 
-    hangingSync.resolve(makeReport(2));
+    hangingSync.resolve(makeCompletedOutcome(2));
     await Promise.resolve();
   });
 
   it("pauses background auto-sync scheduling while paused and resumes when still dirty", async () => {
     const sync = useSyncStore();
     sync.config = makeConfig();
-    apiMocks.triggerSync.mockResolvedValue(makeReport(2));
+    apiMocks.prepareSyncPlan.mockResolvedValue(makeCompletedOutcome(2));
 
     sync.pauseAutoSync();
     expect(sync.autoSyncPaused).toBe(true);
@@ -237,14 +311,157 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     expect(vi.getTimerCount()).toBe(0);
 
     await vi.advanceTimersByTimeAsync(120_000);
-    expect(apiMocks.triggerSync).not.toHaveBeenCalled();
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
 
     sync.resumeAutoSync();
     expect(sync.autoSyncPaused).toBe(false);
     expect(vi.getTimerCount()).toBe(1);
 
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(apiMocks.triggerSync).toHaveBeenCalledTimes(1);
+    expect(apiMocks.prepareSyncPlan).toHaveBeenCalledTimes(1);
+    sync.clearScheduledSync();
+  });
+
+  it("routes pending remote pull by trigger origin: manual/startup open modal, auto holds badge without interrupting", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    const summary = makePendingSummary("sp_auto");
+
+    // 1. Background auto-sync while writing -> holds pendingPlan & pending_pull badge, does NOT open modal
+    apiMocks.prepareSyncPlan.mockResolvedValueOnce({
+      outcome: "pending",
+      summary,
+    });
+    const autoRes = await sync.triggerSync(false, "auto");
+    expect(autoRes).toBeNull();
+    expect(sync.hasPendingPull).toBe(true);
+    expect(sync.pendingPullCount).toBe(2);
+    expect(sync.uiState).toBe("pending_pull");
+    expect(sync.showPreviewModal).toBe(false);
+
+    // Further edits while pending_pull is held do not schedule looping background syncs
+    sync.notifyLocalChange("typing");
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Clicking the status badge opens the modal
+    sync.openPendingPreview();
+    expect(sync.showPreviewModal).toBe(true);
+
+    // 2. Manual sync opens modal automatically
+    sync.showPreviewModal = false;
+    sync.pendingPlan = null;
+    apiMocks.prepareSyncPlan.mockResolvedValueOnce({
+      outcome: "pending",
+      summary: makePendingSummary("sp_manual"),
+    });
+    await sync.triggerSync(true, "manual");
+    expect(sync.showPreviewModal).toBe(true);
+    const updatedPlan = sync.pendingPlan as PendingSyncSummary | null;
+    expect(updatedPlan?.planId).toBe("sp_manual");
+    sync.clearScheduledSync();
+  });
+
+  it("handles commitPendingPlan success and SYNC_PLAN_STALE error cleanly", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    const reloadSpy = vi.fn().mockResolvedValue(undefined);
+    sync.setAfterRemoteChangeCallback(reloadSpy);
+
+    // 1. Stale remote manifest -> preserves current plan until refreshed so modal does not unmount
+    sync.pendingPlan = makePendingSummary("sp_stale");
+    sync.showPreviewModal = true;
+    apiMocks.commitSyncPlan.mockRejectedValueOnce({
+      code: "SYNC_PLAN_STALE",
+      message: "Sync plan stale: 云端内容已更新",
+    });
+
+    const staleRes = await sync.commitPendingPlan();
+    expect(staleRes.status).toBe("stale");
+    expect(sync.pendingPlan?.planId).toBe("sp_stale");
+    expect(sync.showPreviewModal).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Refresh after stale -> seamlessly swaps in new plan without closing modal
+    apiMocks.prepareSyncPlan.mockResolvedValueOnce({
+      outcome: "pending",
+      summary: makePendingSummary("sp_refreshed"),
+    });
+    const refreshedRes = await sync.refreshPendingPlanAfterStale();
+    expect(refreshedRes.status).toBe("refreshed");
+    expect(sync.pendingPlan?.planId).toBe("sp_refreshed");
+    expect(sync.showPreviewModal).toBe(true);
+
+    // Refresh failure -> propagates error while preserving modal & plan for user retry
+    apiMocks.prepareSyncPlan.mockRejectedValueOnce(new Error("刷新网络失败"));
+    await expect(sync.refreshPendingPlanAfterStale()).rejects.toThrow("刷新网络失败");
+    expect(sync.pendingPlan?.planId).toBe("sp_refreshed");
+    expect(sync.showPreviewModal).toBe(true);
+
+    // 2. Successful commit -> clears plan, closes modal, triggers workspace reload
+    sync.pendingPlan = makePendingSummary("sp_ok");
+    sync.showPreviewModal = true;
+    apiMocks.commitSyncPlan.mockResolvedValueOnce({
+      ...makeReport(6),
+      downloaded: 2,
+    });
+
+    const okRes = await sync.commitPendingPlan();
+    expect(okRes.status).toBe("committed");
+    expect(sync.pendingPlan).toBeNull();
+    expect(sync.showPreviewModal).toBe(false);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    sync.clearScheduledSync();
+  });
+
+  it("handles exportPendingPlanZip cancel vs saved and cancelPendingPlan manual-mode downgrade", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.pendingPlan = makePendingSummary("sp_zip");
+    sync.showPreviewModal = true;
+
+    // Cancelled save dialog -> keeps modal open, plan intact, autoSync unchanged
+    apiMocks.exportPendingSyncZip.mockResolvedValueOnce({
+      saved: false,
+      cancelled: true,
+      savedPath: null,
+      suggestedFilename: "Paperkite云端变更.zip",
+      itemCount: 2,
+      config: makeConfig(),
+    });
+    const cancelledRes = await sync.exportPendingPlanZip();
+    expect(cancelledRes.cancelled).toBe(true);
+    expect(sync.pendingPlan?.planId).toBe("sp_zip");
+    expect(sync.showPreviewModal).toBe(true);
+    expect(sync.config?.autoSync).toBe(true);
+
+    // Saved ZIP -> clears plan, closes modal, switches to manual-only mode
+    apiMocks.exportPendingSyncZip.mockResolvedValueOnce({
+      saved: true,
+      cancelled: false,
+      savedPath: "D:/Exports/Paperkite云端变更.zip",
+      suggestedFilename: "Paperkite云端变更.zip",
+      itemCount: 2,
+      config: { ...makeConfig(), autoSync: false },
+    });
+    const savedRes = await sync.exportPendingPlanZip();
+    expect(savedRes.saved).toBe(true);
+    expect(sync.pendingPlan).toBeNull();
+    expect(sync.showPreviewModal).toBe(false);
+    expect(sync.config?.enabled).toBe(true);
+    expect(sync.config?.autoSync).toBe(false);
+
+    // Cancel plan -> clears plan and switches to manual-only mode
+    sync.config = makeConfig();
+    sync.pendingPlan = makePendingSummary("sp_cancel");
+    sync.showPreviewModal = true;
+    apiMocks.cancelSyncPlan.mockResolvedValueOnce({ ...makeConfig(), autoSync: false });
+
+    await sync.cancelPendingPlan(true);
+    expect(apiMocks.cancelSyncPlan).toHaveBeenCalledWith("sp_cancel", true);
+    expect(sync.pendingPlan).toBeNull();
+    expect(sync.showPreviewModal).toBe(false);
+    expect(sync.config?.autoSync).toBe(false);
+    expect(sync.config?.enabled).toBe(true);
     sync.clearScheduledSync();
   });
 
@@ -269,16 +486,7 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     expect(vi.getTimerCount()).toBe(1);
 
     // Enter manual cooldown to confirm clearRemoteSyncData resets cooldown state as well
-    apiMocks.triggerSync.mockResolvedValueOnce({
-      pushed: 0,
-      pulled: 0,
-      deletedLocal: 0,
-      deletedRemote: 0,
-      conflicts: 0,
-      newRev: 1,
-      syncedAt: "2026-12-28T00:00:01Z",
-      message: "ok",
-    });
+    apiMocks.prepareSyncPlan.mockResolvedValueOnce(makeCompletedOutcome(1));
     apiMocks.getSyncStatus.mockResolvedValueOnce(makeStatus());
     apiMocks.listConflicts.mockResolvedValueOnce([]);
     await sync.triggerSync(true);

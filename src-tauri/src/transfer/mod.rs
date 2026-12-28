@@ -10,16 +10,19 @@ use crate::models::book::OutlineScope;
 use crate::storage::WorkspaceStore;
 
 pub use bundle::{
-    execute_import_book_bundle, export_book_bundle_zip, preview_import_book_bundle,
-    ExportBundleOutput, ImportBookBundleOptions, ImportBookBundlePreview,
+    execute_import_book_bundle, execute_import_book_bundle_from_path, export_book_bundle_zip,
+    export_book_bundle_zip_to_path, preview_import_book_bundle,
+    preview_import_book_bundle_from_path, ExportBundleOutput, ExportBundleStreamMeta,
+    ImportBookBundleOptions, ImportBookBundlePreview,
 };
 pub use chapters::{
-    execute_import_txt, format_paragraphs, split_chapters, MarkdownExporter, TextImporter,
-    TxtExporter,
+    execute_import_txt, format_paragraphs, import_txt_as_new_book, split_chapters,
+    MarkdownExporter, TextImporter, TxtExporter,
 };
 pub use staging::{
-    build_export_artifact, copy_staged_to_destination, load_last_export_dir, remove_staging_file,
-    save_last_export_dir, ExportSaveResult, StagedExportArtifact,
+    build_export_artifact, cleanup_stale_staging_files, copy_staged_to_destination,
+    is_controlled_staging_file, load_last_export_dir, remove_staging_file, save_last_export_dir,
+    staging_dir, ExportSaveResult, StagedExportArtifact,
 };
 pub use structured::{
     execute_import_entities, execute_import_notes, execute_import_outlines,

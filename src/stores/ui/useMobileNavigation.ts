@@ -89,6 +89,7 @@ export function useMobileNavigation(deps: UseMobileNavigationDeps) {
   const mobileBottomSheetSubpage = ref<MobileBottomSheetSubpage>("root");
   const mobileBottomSheetHeightVh = ref(54);
   const mobileEntityPreview = ref<MobileEntityPreview | null>(null);
+  const mobilePunctuationCustomizeOpen = ref(false);
 
   function syncMobilePageFromStack() {
     const top = mobileBookPageStack.value[mobileBookPageStack.value.length - 1];
@@ -107,6 +108,7 @@ export function useMobileNavigation(deps: UseMobileNavigationDeps) {
     mobileBottomSheetOpen.value = false;
     mobileBottomSheetSubpage.value = "root";
     mobileEntityPreview.value = null;
+    mobilePunctuationCustomizeOpen.value = false;
   }
 
   function pushMobilePage(frame: MobileBookPageFrame) {
@@ -311,6 +313,7 @@ export function useMobileNavigation(deps: UseMobileNavigationDeps) {
     mobileBottomSheetSubpage,
     mobileBottomSheetHeightVh,
     mobileEntityPreview,
+    mobilePunctuationCustomizeOpen,
     enterMobileBookHub,
     leaveMobileBookToLobby,
     pushMobilePage,

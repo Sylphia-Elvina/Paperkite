@@ -52,6 +52,8 @@ pub struct SyncConfig {
     pub auto_sync: bool,
     #[serde(default = "default_true")]
     pub sync_on_typing: bool,
+    #[serde(default = "default_true")]
+    pub confirm_before_pull: bool,
     #[serde(default = "default_debounce_secs")]
     pub debounce_secs: u64,
     #[serde(default = "default_min_interval_secs")]
@@ -71,6 +73,7 @@ impl Default for SyncConfig {
             username: String::new(),
             auto_sync: true,
             sync_on_typing: true,
+            confirm_before_pull: true,
             debounce_secs: default_debounce_secs(),
             min_interval_secs: default_min_interval_secs(),
             extensions: Extensions::new(),
@@ -102,6 +105,7 @@ pub struct SyncConfigView {
     pub has_password: bool,
     pub auto_sync: bool,
     pub sync_on_typing: bool,
+    pub confirm_before_pull: bool,
     pub debounce_secs: u64,
     pub min_interval_secs: u64,
     pub device: DeviceInfo,
@@ -126,6 +130,8 @@ pub struct SaveSyncConfigInput {
     pub auto_sync: bool,
     #[serde(default = "default_true")]
     pub sync_on_typing: bool,
+    #[serde(default = "default_true")]
+    pub confirm_before_pull: bool,
     #[serde(default = "default_debounce_secs")]
     pub debounce_secs: u64,
     #[serde(default = "default_min_interval_secs")]
@@ -358,6 +364,7 @@ impl WorkspaceStore {
             username,
             auto_sync: input.auto_sync,
             sync_on_typing: input.sync_on_typing,
+            confirm_before_pull: input.confirm_before_pull,
             debounce_secs: input.debounce_secs.clamp(5, 120),
             min_interval_secs: input.min_interval_secs.clamp(15, 600),
             extensions: prev.extensions.clone(),
@@ -435,6 +442,16 @@ impl WorkspaceStore {
         Ok(())
     }
 
+    pub fn disable_auto_sync(&self) -> PaperkiteResult<()> {
+        let _ws_guard = self.lock_workspace();
+        let mut cfg = self.load_sync_config()?;
+        if cfg.auto_sync {
+            cfg.auto_sync = false;
+            atomic_write_json(&self.sync_config_path(), &cfg)?;
+        }
+        Ok(())
+    }
+
     pub fn get_sync_config_view(&self, creds: &dyn CredentialStore) -> PaperkiteResult<SyncConfigView> {
         let cfg = self.load_sync_config()?;
         let device = self.get_or_create_device_info()?;
@@ -453,6 +470,7 @@ impl WorkspaceStore {
             has_password,
             auto_sync: cfg.auto_sync,
             sync_on_typing: cfg.sync_on_typing,
+            confirm_before_pull: cfg.confirm_before_pull,
             debounce_secs: cfg.debounce_secs,
             min_interval_secs: cfg.min_interval_secs,
             device,
@@ -471,5 +489,31 @@ impl WorkspaceStore {
 
     pub fn save_sync_state(&self, state: &LocalSyncState) -> PaperkiteResult<()> {
         atomic_write_json(&self.sync_state_path(), state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_sync_config_without_confirm_before_pull_defaults_to_true() {
+        let legacy_json = r#"{
+            "schemaVersion": 1,
+            "enabled": true,
+            "provider": "webdav",
+            "endpoint": "https://dav.example.com/dav",
+            "remoteBasePath": "Paperkite",
+            "username": "tester",
+            "autoSync": true,
+            "syncOnStartup": true,
+            "syncOnTyping": true,
+            "debounceSecs": 15,
+            "minIntervalSecs": 60
+        }"#;
+        let parsed: SyncConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.confirm_before_pull);
+        assert!(parsed.enabled);
+        assert!(parsed.auto_sync);
     }
 }

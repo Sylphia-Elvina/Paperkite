@@ -1,4 +1,5 @@
 export interface PrimaryPointerEventLike {
+  isPrimary?: boolean;
   pointerType?: string;
   button?: number;
 }
@@ -22,6 +23,7 @@ export interface ClickSuppressor {
  * Allows non-mouse pointers (touch/pen) and primary mouse button (button === 0 or omitted).
  */
 export function isPrimaryPointerEvent(event: PrimaryPointerEventLike): boolean {
+  if (event.isPrimary === false) return false;
   if (event.pointerType !== "mouse") return true;
   return (event.button ?? 0) === 0;
 }
@@ -68,7 +70,7 @@ export function exceedsScrollThreshold(
  */
 export function createClickSuppressor(
   mode: ClickSuppressMode,
-  timeoutMs = 50,
+  timeoutMs = 180,
 ): ClickSuppressor {
   let suppressed = false;
   let clearTimer: ReturnType<typeof setTimeout> | null = null;

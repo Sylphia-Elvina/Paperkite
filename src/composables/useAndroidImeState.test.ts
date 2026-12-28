@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { createRenderer, defineComponent, h } from "vue";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   attachAndroidImeBridge,
   computeKeyboardOffsetPx,
   isEditableElement,
   readNativeImeOpenFromDocument,
+  useGlobalImeDomSync,
 } from "./useAndroidImeState";
 
 describe("computeKeyboardOffsetPx", () => {
@@ -108,5 +110,106 @@ describe("isEditableElement", () => {
         editContext: {},
       } as unknown as Element),
     ).toBe(true);
+  });
+});
+
+describe("useGlobalImeDomSync viewport orientation reset", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("resets baselineHeight when viewport width shifts > 40px so rotation/split-screen is not misread as IME open", async () => {
+    const winListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    const vvListeners = new Map<string, Set<() => void>>();
+
+    const add = (map: Map<string, Set<() => void>>, type: string, cb: () => void) => {
+      let set = map.get(type);
+      if (!set) {
+        set = new Set();
+        map.set(type, set);
+      }
+      set.add(cb);
+    };
+    const remove = (map: Map<string, Set<() => void>>, type: string, cb: () => void) => {
+      map.get(type)?.delete(cb);
+    };
+    const emit = (map: Map<string, Set<() => void>>, type: string) => {
+      for (const cb of map.get(type) ?? []) cb();
+    };
+
+    const fakeVisualViewport = {
+      width: 390,
+      height: 844,
+      offsetTop: 0,
+      addEventListener: (t: string, cb: () => void) => add(vvListeners, t, cb),
+      removeEventListener: (t: string, cb: () => void) => remove(vvListeners, t, cb),
+    };
+    const fakeWindow = {
+      innerWidth: 390,
+      innerHeight: 844,
+      visualViewport: fakeVisualViewport,
+      addEventListener: (t: string, cb: () => void) => add(winListeners, t, cb),
+      removeEventListener: (t: string, cb: () => void) => remove(winListeners, t, cb),
+    };
+    const dataset: Record<string, string | undefined> = {};
+    const fakeDocument = {
+      documentElement: { dataset },
+      activeElement: { tagName: "TEXTAREA" } as Element,
+      addEventListener: (t: string, cb: () => void) => add(docListeners, t, cb),
+      removeEventListener: (t: string, cb: () => void) => remove(docListeners, t, cb),
+    };
+
+    vi.stubGlobal("window", fakeWindow);
+    vi.stubGlobal("document", fakeDocument);
+
+    const renderer = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+      createElement: () => ({}),
+      createText: () => ({}),
+      createComment: () => ({}),
+      setText: () => {},
+      setElementText: () => {},
+      insert: () => {},
+      remove: () => {},
+      parentNode: () => null,
+      nextSibling: () => null,
+      patchProp: () => {},
+    });
+
+    const Comp = defineComponent({
+      setup() {
+        useGlobalImeDomSync();
+        return () => h("div");
+      },
+    });
+
+    const app = renderer.createApp(Comp);
+    app.mount({});
+    try {
+      expect(dataset.paperkiteImeVisible).toBe("0");
+
+      // Split-screen / orientation change: width shifts > 40px while height drops > 120px.
+      fakeWindow.innerWidth = 520;
+      fakeWindow.innerHeight = 420;
+      fakeVisualViewport.width = 520;
+      fakeVisualViewport.height = 420;
+      emit(vvListeners, "resize");
+      expect(dataset.paperkiteImeVisible).toBe("0");
+
+      // Subsequent real keyboard shrink at the same width MUST still detect IME visible.
+      fakeVisualViewport.height = 240;
+      emit(vvListeners, "resize");
+      expect(dataset.paperkiteImeVisible).toBe("1");
+
+      // Rotating to landscape (>= 768px) resets baseline and clears IME visible flag.
+      fakeWindow.innerWidth = 844;
+      fakeWindow.innerHeight = 390;
+      fakeVisualViewport.width = 844;
+      fakeVisualViewport.height = 390;
+      emit(winListeners, "resize");
+      expect(dataset.paperkiteImeVisible).toBe("0");
+    } finally {
+      app.unmount();
+    }
   });
 });

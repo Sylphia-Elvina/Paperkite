@@ -344,8 +344,14 @@ impl WorkspaceStore {
         }
         let mut ws: WorkspaceIndex = read_json_file(&self.workspace_index_path())?;
         if let Some(item) = ws.books.iter_mut().find(|b| b.id == book_id) {
+            let now = Utc::now();
+            if item.total_words == total_words
+                && (now - item.updated_at).num_seconds().abs() < 60
+            {
+                return Ok(());
+            }
             item.total_words = total_words;
-            item.updated_at = Utc::now();
+            item.updated_at = now;
             self.save_workspace_unlocked(&ws)?;
         }
         Ok(())

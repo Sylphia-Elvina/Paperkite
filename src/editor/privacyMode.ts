@@ -287,9 +287,11 @@ function buildPrivacyDecorations(view: EditorView, config: PrivacyEditorConfig):
   const focusRange = dimAll ? null : computePrivacyFocusRange(view, config.focusScope);
 
   // Merge buffered visible ranges and walk covered logical lines in strict ascending order.
+  if (view.visibleRanges.length === 0) {
+    return Decoration.none;
+  }
   const merged: Array<{ from: number; to: number }> = [];
-  const rawRanges =
-    view.visibleRanges.length > 0 ? view.visibleRanges : [{ from: 0, to: docLen }];
+  const rawRanges = view.visibleRanges;
 
   for (const r of rawRanges) {
     const from = Math.max(0, r.from - VIEWPORT_BUFFER_CHARS);

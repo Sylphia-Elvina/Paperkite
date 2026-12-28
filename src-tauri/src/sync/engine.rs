@@ -19,8 +19,8 @@ pub use crate::sync::merge::{merge_book_meta, merge_daily_stats, merge_workspace
 use crate::sync::path_filter::{
     extract_book_id_from_rel_path, is_binary_asset_rel_path, is_book_meta_path,
     is_daily_stats_path, is_syncable_rel_path, is_valid_blob_remote_key, parse_book_entity_rel_path,
-    parse_book_note_rel_path, parse_chapter_rel_path, parse_outline_rel_path, walk_sync_files,
-    LocalFileSnapshot,
+    parse_book_note_rel_path, parse_chapter_rel_path, parse_outline_rel_path,
+    walk_sync_files_with_cache, LocalFileSnapshot, SyncHashCache,
 };
 use crate::sync::SyncProvider;
 use crate::util::{safe_resolve_rel_path as rel_to_abs, sha256_hex};
@@ -39,7 +39,10 @@ enum StructuralMergeOutcome<T> {
     SkippedLocalChanged,
 }
 
-fn resolve_download_remote_key(rel_path: &str, entry: &SyncFileEntry) -> PaperkiteResult<String> {
+pub(crate) fn resolve_download_remote_key(
+    rel_path: &str,
+    entry: &SyncFileEntry,
+) -> PaperkiteResult<String> {
     match entry.remote_key.as_deref() {
         Some(key) => {
             if is_valid_blob_remote_key(key) || is_syncable_rel_path(key) {
@@ -64,14 +67,14 @@ fn upload_immutable_blob(
     Ok((sha, blob_key))
 }
 
-fn is_core_index_rel_path(rel_path: &str) -> bool {
+pub(crate) fn is_core_index_rel_path(rel_path: &str) -> bool {
     rel_path == "workspace.json"
         || rel_path == "profile.json"
         || is_book_meta_path(rel_path).is_some()
         || is_daily_stats_path(rel_path)
 }
 
-fn verify_downloaded_sha256(
+pub(crate) fn verify_downloaded_sha256(
     rel_path: &str,
     bytes: &[u8],
     expected_sha: &str,
@@ -85,7 +88,10 @@ fn verify_downloaded_sha256(
     Ok(actual_sha)
 }
 
-fn validate_downloaded_json_if_applicable(rel_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+pub(crate) fn validate_downloaded_json_if_applicable(
+    rel_path: &str,
+    bytes: &[u8],
+) -> PaperkiteResult<()> {
     if rel_path == "workspace.json" {
         read_json_bytes::<WorkspaceIndex>(bytes).map_err(|err| match err {
             PaperkiteError::UnsupportedSchemaVersion { .. } => err,
@@ -150,7 +156,7 @@ fn validate_downloaded_json_if_applicable(rel_path: &str, bytes: &[u8]) -> Paper
     Ok(())
 }
 
-fn read_file_if_exists(path: &Path) -> PaperkiteResult<Option<Vec<u8>>> {
+pub(crate) fn read_file_if_exists(path: &Path) -> PaperkiteResult<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -173,11 +179,14 @@ pub struct SyncReport {
     pub message: String,
 }
 
-fn entry_exists(entry: Option<&SyncFileEntry>) -> Option<&SyncFileEntry> {
+pub(crate) fn entry_exists(entry: Option<&SyncFileEntry>) -> Option<&SyncFileEntry> {
     entry.filter(|e| !e.deleted)
 }
 
-fn same_as_entry(local: Option<&LocalFileSnapshot>, entry: Option<&SyncFileEntry>) -> bool {
+pub(crate) fn same_as_entry(
+    local: Option<&LocalFileSnapshot>,
+    entry: Option<&SyncFileEntry>,
+) -> bool {
     match (local, entry_exists(entry)) {
         (None, None) => true,
         (Some(l), Some(e)) => l.sha256 == e.sha256,
@@ -185,7 +194,7 @@ fn same_as_entry(local: Option<&LocalFileSnapshot>, entry: Option<&SyncFileEntry
     }
 }
 
-fn entries_same(a: Option<&SyncFileEntry>, b: Option<&SyncFileEntry>) -> bool {
+pub(crate) fn entries_same(a: Option<&SyncFileEntry>, b: Option<&SyncFileEntry>) -> bool {
     match (entry_exists(a), entry_exists(b)) {
         (None, None) => true,
         (Some(ea), Some(eb)) => ea.sha256 == eb.sha256,
@@ -283,7 +292,11 @@ impl PendingSyncBases {
     }
 }
 
-fn with_rel_path_lock<T, F>(store: &WorkspaceStore, rel_path: &str, f: F) -> PaperkiteResult<T>
+pub(crate) fn with_rel_path_lock<T, F>(
+    store: &WorkspaceStore,
+    rel_path: &str,
+    f: F,
+) -> PaperkiteResult<T>
 where
     F: FnOnce() -> PaperkiteResult<T>,
 {
@@ -368,12 +381,75 @@ fn read_bytes_for_upload(
     })
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ExpectedRemoteManifestGuard {
+    pub etag: Option<String>,
+    pub rev: u64,
+    pub manifest_missing: bool,
+    pub file_hashes: BTreeMap<String, Option<String>>,
+}
+
+impl ExpectedRemoteManifestGuard {
+    pub(crate) fn matches(
+        &self,
+        remote_manifest_opt: Option<&SyncManifest>,
+        remote_etag: Option<&str>,
+    ) -> bool {
+        if self.manifest_missing != remote_manifest_opt.is_none() {
+            return false;
+        }
+        if self.etag.as_deref() != remote_etag {
+            return false;
+        }
+        let Some(remote_manifest) = remote_manifest_opt else {
+            return self.rev == 0 && self.file_hashes.is_empty();
+        };
+        if remote_manifest.rev != self.rev {
+            return false;
+        }
+        if remote_manifest.files.len() != self.file_hashes.len() {
+            return false;
+        }
+        for (path, expected_sha) in &self.file_hashes {
+            let actual_sha = remote_manifest
+                .files
+                .get(path)
+                .filter(|entry| !entry.deleted)
+                .map(|entry| entry.sha256.as_str());
+            if actual_sha != expected_sha.as_deref() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Runs one full incremental three-way sync cycle using `SyncProvider`,
 /// retrying up to `MAX_MANIFEST_CAS_RETRIES` times on `412 SyncPreconditionFailed`.
 pub fn run_incremental_sync(
     store: &WorkspaceStore,
     provider: &dyn SyncProvider,
     device_id: &str,
+) -> PaperkiteResult<SyncReport> {
+    run_incremental_sync_with_cache(store, provider, device_id, None)
+}
+
+pub fn run_incremental_sync_with_cache(
+    store: &WorkspaceStore,
+    provider: &dyn SyncProvider,
+    device_id: &str,
+    hash_cache: Option<&mut SyncHashCache>,
+) -> PaperkiteResult<SyncReport> {
+    run_incremental_sync_with_options(store, provider, device_id, hash_cache, None, None)
+}
+
+pub(crate) fn run_incremental_sync_with_options(
+    store: &WorkspaceStore,
+    provider: &dyn SyncProvider,
+    device_id: &str,
+    mut hash_cache: Option<&mut SyncHashCache>,
+    staged_remote_bytes: Option<&BTreeMap<String, Vec<u8>>>,
+    expected_guard: Option<&ExpectedRemoteManifestGuard>,
 ) -> PaperkiteResult<SyncReport> {
     let mut total_downloaded = 0usize;
     let mut total_uploaded = 0usize;
@@ -387,12 +463,24 @@ pub fn run_incremental_sync(
         let base_manifest = local_state.base_manifest.clone();
 
         let mut local_files: BTreeMap<String, LocalFileSnapshot> = BTreeMap::new();
-        walk_sync_files(store.root(), store.root(), &mut local_files)?;
+        walk_sync_files_with_cache(
+            store.root(),
+            store.root(),
+            &mut local_files,
+            hash_cache.as_deref_mut(),
+        )?;
 
         let (remote_manifest_opt, remote_etag) = match provider.fetch_manifest()? {
             Some((m, etag)) => (Some(m), etag),
             None => (None, None),
         };
+        if let Some(guard) = expected_guard {
+            if !guard.matches(remote_manifest_opt.as_ref(), remote_etag.as_deref()) {
+                return Err(PaperkiteError::SyncPlanStale(
+                    "云端内容已更新，正在重新获取最新变更清单".into(),
+                ));
+            }
+        }
         let manifest_missing_remotely = remote_manifest_opt.is_none();
         let remote_manifest_empty = remote_manifest_opt
             .as_ref()
@@ -458,8 +546,20 @@ pub fn run_incremental_sync(
 
         // Pre-fetch and validate core index JSONs slated for download/merge before mutating any local child files.
         let mut prefetched_remote: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        if let Some(staged) = staged_remote_bytes {
+            for (rel_path, bytes) in staged {
+                if let Some(re) = entry_exists(remote_manifest.files.get(rel_path)) {
+                    if sha256_hex(bytes) == re.sha256 {
+                        prefetched_remote.insert(rel_path.clone(), bytes.clone());
+                    }
+                }
+            }
+        }
         for rel_path in &ordered_paths {
             if !is_core_index_rel_path(rel_path) {
+                continue;
+            }
+            if prefetched_remote.contains_key(rel_path) {
                 continue;
             }
             let local_snap = local_files.get(rel_path);

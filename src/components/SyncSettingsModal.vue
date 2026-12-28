@@ -35,6 +35,7 @@ const password = ref("");
 const clearPassword = ref(false);
 const autoSync = ref(true);
 const syncOnTyping = ref(true);
+const confirmBeforePull = ref(true);
 const debounceSecs = ref(15);
 const minIntervalSecs = ref(60);
 
@@ -78,6 +79,7 @@ function hydrateFromStore() {
   username.value = cfg.username;
   autoSync.value = cfg.autoSync;
   syncOnTyping.value = cfg.syncOnTyping;
+  confirmBeforePull.value = cfg.confirmBeforePull;
   debounceSecs.value = cfg.debounceSecs;
   minIntervalSecs.value = cfg.minIntervalSecs;
   password.value = "";
@@ -157,6 +159,7 @@ async function handleSave() {
       clearPassword: clearPassword.value,
       autoSync: autoSync.value,
       syncOnTyping: syncOnTyping.value,
+      confirmBeforePull: confirmBeforePull.value,
       debounceSecs: Number(debounceSecs.value) || 15,
       minIntervalSecs: Number(minIntervalSecs.value) || 60,
     });
@@ -180,9 +183,11 @@ async function handleSyncNow() {
       actionError.value = "当前存在未保存成功的修改，请先重试保存后再同步";
       return;
     }
-    const report = await sync.triggerSync(true);
+    const report = await sync.triggerSync(true, "manual");
     if (report) {
       ws.showToast(report.message);
+    } else if (sync.showPreviewModal) {
+      emit("close");
     }
   } catch (err) {
     actionError.value = extractErr(err);
@@ -196,7 +201,7 @@ async function handleResetBaseline() {
   const ok = await dialog.confirm({
     title: "重置本地同步基线",
     message:
-      "仅删除本机保存的上次同步对账记录，不会删除任何本地作品或稿件，也不会修改云端文件。下次同步将退回首次建链模式，双向补齐独有内容并合并或留存冲突副本，适用于云端清单丢失触发保护报错或重新安全对齐两端数据时使用。确认继续吗？",
+      "作用说明：\n• 仅清除本机保存的上次同步对照记录（sync-state.json 与 sync-bases/），绝不删除任何本地稿件，也不改动云端文件。\n• 下次同步会重新比对本机与云端全部文件：仅本机有的会自动补传云端，仅云端有的会拉回本机（开启预览确认时会先弹窗），两边都有且内容不同的章节会保留较新版并生成冲突副本。\n• 适用于云端清单丢失触发防误删保护，或希望安全重新对齐双端数据时使用。\n\n确认重置本地同步基线吗？",
     confirmText: "确认重置",
     danger: true,
   });
@@ -323,6 +328,17 @@ onMounted(async () => {
             </div>
             <div class="status-actions">
               <button
+                v-if="sync.hasPendingPull"
+                class="pending-pill"
+                :disabled="isBusy"
+                @click="
+                  emit('close');
+                  sync.openPendingPreview();
+                "
+              >
+                {{ sync.pendingPullCount }} 项云端更新待确认
+              </button>
+              <button
                 v-if="sync.conflictCount > 0"
                 class="conflict-pill"
                 :disabled="isBusy"
@@ -385,10 +401,43 @@ onMounted(async () => {
 
         <!-- Form fields -->
         <fieldset class="form-grid" :disabled="isBusy">
-          <label class="switch-row">
-            <input v-model="enabled" type="checkbox" />
-            <span>启用 WebDAV 云同步</span>
-          </label>
+          <div class="toggle-row">
+            <div class="toggle-copy">
+              <span class="toggle-title">启用 WebDAV 云同步</span>
+              <span class="toggle-sub">开启后通过您自己的 WebDAV 网盘跨设备增量同步作品</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="enabled"
+              aria-label="启用 WebDAV 云同步"
+              class="pk-switch"
+              :class="{ on: enabled }"
+              @click="enabled = !enabled"
+            >
+              <span class="pk-switch-thumb" />
+            </button>
+          </div>
+
+          <div class="toggle-row">
+            <div class="toggle-copy">
+              <span class="toggle-title">云端变更落盘前弹窗预览确认</span>
+              <span class="toggle-sub">
+                检测到云端有修改、新增或删除将写入本机时，先展示差异列表确认后再落盘；仅本地上传静默完成，写作中途后台检测仅在状态栏提醒。
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="confirmBeforePull"
+              aria-label="云端变更落盘前弹窗预览确认"
+              class="pk-switch"
+              :class="{ on: confirmBeforePull }"
+              @click="confirmBeforePull = !confirmBeforePull"
+            >
+              <span class="pk-switch-thumb" />
+            </button>
+          </div>
 
           <div class="field">
             <label>同步模式</label>
@@ -420,10 +469,23 @@ onMounted(async () => {
           </div>
 
           <div v-if="autoSync" class="auto-subbox">
-            <label class="switch-row">
-              <input v-model="syncOnTyping" type="checkbox" />
-              <span>打字停笔时自动同步（关闭后仅在切换章节/书籍与退出软件时推送，更省配额）</span>
-            </label>
+            <div class="toggle-row compact">
+              <div class="toggle-copy">
+                <span class="toggle-title">打字停笔时自动同步</span>
+                <span class="toggle-sub">关闭后仅在切换章节/书籍与退出软件时推送，更省请求配额</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="syncOnTyping"
+                aria-label="打字停笔时自动同步"
+                class="pk-switch"
+                :class="{ on: syncOnTyping }"
+                @click="syncOnTyping = !syncOnTyping"
+              >
+                <span class="pk-switch-thumb" />
+              </button>
+            </div>
 
             <div class="field-row">
               <div v-if="syncOnTyping" class="field">
@@ -526,7 +588,9 @@ onMounted(async () => {
             <div class="maintenance-info">
               <div class="maintenance-name">重置同步基线</div>
               <div class="maintenance-desc">
-                仅删除本机保存的上次同步对账记录，不删任何本地作品，也不碰云端文件。下次同步退回首次建链模式，双向补齐独有内容并对差异生成冲突副本；适用于云端清单丢失触发保护报错或重新安全对齐两端数据。
+                <div>· 仅清除本机上次同步对照记录（sync-state.json 与 sync-bases/），绝不删除本地稿件，也不改动云端文件。</div>
+                <div>· 下次同步会重新比对双端全部文件：补齐各自独有内容，双端均改动的章节会保留较新版并生成冲突副本。</div>
+                <div>· 适用于云端清单缺失触发防误删保护，或希望安全重新对齐双端数据时使用。</div>
               </div>
             </div>
             <button
@@ -703,6 +767,15 @@ onMounted(async () => {
   font-weight: 500;
 }
 
+.pending-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .status-err {
   display: flex;
   align-items: center;
@@ -788,12 +861,40 @@ onMounted(async () => {
   opacity: 0.72;
 }
 
-.switch-row {
+.toggle-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+}
+
+.toggle-row.compact {
+  padding: 2px 0;
+  background: transparent;
+  border: none;
+}
+
+.toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.toggle-title {
   font-size: 13px;
-  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.toggle-sub {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 .mode-switch {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Download, FileText, Upload, X } from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
 import type { AppSelectOption } from "@/components/common/AppSelect.vue";
@@ -99,6 +99,8 @@ const notePreviews = ref<ImportNotePreview[]>([]);
 
 // Zip book bundle state (import-book only)
 const zipBase64 = ref<string | null>(null);
+const zipFilePath = ref<string | null>(null);
+const zipFileStaged = ref(false);
 const zipFilename = ref("");
 const bundlePreview = ref<ImportBookBundlePreview | null>(null);
 const bundleIncludeEntities = ref(true);
@@ -106,11 +108,19 @@ const bundleIncludeOutlines = ref(true);
 const bundleIncludeNotes = ref(true);
 const bundleIncludeCover = ref(true);
 
-const isBundleSelected = computed(
-  () => props.request.mode === "import-book" && Boolean(zipBase64.value && bundlePreview.value),
+const supportsNativeBundlePicker = computed(
+  () => props.request.mode === "import-book" && isTauriRuntime(),
 );
 
-const fileAccept = computed(() => getImportFileAccept(props.request.mode));
+const isBundleSelected = computed(
+  () =>
+    props.request.mode === "import-book" &&
+    Boolean((zipFilePath.value || zipBase64.value) && bundlePreview.value),
+);
+
+const fileAccept = computed(() =>
+  supportsNativeBundlePicker.value ? ".txt,.md,.markdown" : getImportFileAccept(props.request.mode),
+);
 
 const volumeOptions = computed<AppSelectOption[]>(() => {
   const opts: AppSelectOption[] = [{ value: "", label: "无卷直属" }];
@@ -145,7 +155,10 @@ watch(
     entityPreviews.value = [];
     outlinePreviews.value = [];
     notePreviews.value = [];
+    cleanupStagedBundle();
     zipBase64.value = null;
+    zipFilePath.value = null;
+    zipFileStaged.value = false;
     zipFilename.value = "";
     bundlePreview.value = null;
     bundleIncludeEntities.value = true;
@@ -164,12 +177,65 @@ watch(exportFormat, (fmt, prev) => {
   }
 });
 
+function cleanupStagedBundle() {
+  if (zipFilePath.value && zipFileStaged.value && isTauriRuntime()) {
+    const stalePath = zipFilePath.value;
+    void api.discardStagedImportFile(stalePath).catch(() => {});
+  }
+}
+
 function clearBundleSelection() {
+  cleanupStagedBundle();
   zipBase64.value = null;
+  zipFilePath.value = null;
+  zipFileStaged.value = false;
   zipFilename.value = "";
   bundlePreview.value = null;
   errorMsg.value = null;
 }
+
+async function handlePickNativeBundle() {
+  if (props.request.mode !== "import-book" || !isTauriRuntime() || isBusy.value) return;
+  errorMsg.value = null;
+  previewing.value = true;
+  let pickedPath: string | null = null;
+  let pickedIsStaged = false;
+  try {
+    const picked = await api.pickImportFile("bundle");
+    if (picked.cancelled || !picked.picked || !picked.path) {
+      return;
+    }
+    pickedPath = picked.path;
+    pickedIsStaged = picked.isStaged;
+    const preview = await api.previewImportBookBundlePath(picked.path);
+    cleanupStagedBundle();
+    zipBase64.value = null;
+    zipFilePath.value = picked.path;
+    zipFileStaged.value = picked.isStaged;
+    zipFilename.value = picked.displayName || "book.paperkite.zip";
+    bundlePreview.value = preview;
+    importTitle.value = preview.title;
+    importRawText.value = "";
+    chapterPreviews.value = [];
+    bundleIncludeEntities.value = preview.entityCount > 0;
+    bundleIncludeOutlines.value = preview.outlineCount > 0;
+    bundleIncludeNotes.value = preview.noteCount > 0;
+    bundleIncludeCover.value = preview.hasCover;
+    pickedPath = null;
+    pickedIsStaged = false;
+  } catch (err) {
+    if (pickedPath && pickedIsStaged) {
+      void api.discardStagedImportFile(pickedPath).catch(() => {});
+    }
+    errorMsg.value = formatErrorMessage(err);
+  } finally {
+    previewing.value = false;
+  }
+}
+
+onBeforeUnmount(() => {
+  cleanupStagedBundle();
+});
 
 async function handleFilePicked(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -181,6 +247,11 @@ async function handleFilePicked(event: Event) {
   const first = files[0];
 
   if (props.request.mode === "import-book" && first.name.toLowerCase().endsWith(".zip")) {
+    clearBundleSelection();
+    if (isTauriRuntime()) {
+      errorMsg.value = "请点击「选择书包文件 (.zip)」按钮导入整书压缩包";
+      return;
+    }
     previewing.value = true;
     try {
       const buf = await first.arrayBuffer();
@@ -347,17 +418,26 @@ async function handleImportSubmit() {
       return;
     }
     if (props.request.mode === "import-book") {
-      if (isBundleSelected.value && zipBase64.value) {
-        const created = await api.executeImportBookBundle({
-          zipBase64: zipBase64.value,
-          options: {
-            titleOverride: importTitle.value.trim() || null,
-            includeEntities: bundleIncludeEntities.value,
-            includeOutlines: bundleIncludeOutlines.value,
-            includeNotes: bundleIncludeNotes.value,
-            includeCover: bundleIncludeCover.value,
-          },
-        });
+      if (isBundleSelected.value && (zipFilePath.value || zipBase64.value)) {
+        const bundleOptions = {
+          titleOverride: importTitle.value.trim() || null,
+          includeEntities: bundleIncludeEntities.value,
+          includeOutlines: bundleIncludeOutlines.value,
+          includeNotes: bundleIncludeNotes.value,
+          includeCover: bundleIncludeCover.value,
+        };
+        const created = zipFilePath.value
+          ? await api.executeImportBookBundlePath({
+              path: zipFilePath.value,
+              options: bundleOptions,
+            })
+          : await api.executeImportBookBundle({
+              zipBase64: zipBase64.value!,
+              options: bundleOptions,
+            });
+        // Staged file is consumed and removed by backend on execute
+        zipFilePath.value = null;
+        zipFileStaged.value = false;
         await ws.refreshWorkspace();
         ws.notifyMutation();
         emit("close");
@@ -367,10 +447,10 @@ async function handleImportSubmit() {
       }
 
       const title = importTitle.value.trim();
-      const created = await api.createBook(title, "", "");
-      const chapters = await api.executeImportTxt({
-        bookId: created.id,
-        volumeId: null,
+      const imported = await api.importTxtAsNewBook({
+        title,
+        author: "",
+        summary: "",
         rawText: importRawText.value,
         pattern: importPattern.value.trim() || null,
         fallbackTitle: title,
@@ -378,8 +458,8 @@ async function handleImportSubmit() {
       await ws.refreshWorkspace();
       ws.notifyMutation();
       emit("close");
-      await ws.openBookInTab(created.id);
-      ws.showToast(`已导入《${created.title}》，共 ${chapters.length} 章`);
+      await ws.openBookInTab(imported.book.id);
+      ws.showToast(`已导入《${imported.book.title}》，共 ${imported.chapters.length} 章`);
       return;
     }
 
@@ -501,6 +581,7 @@ async function handleImportSubmit() {
           v-model:import-raw-text="importRawText"
           :mode="request.mode"
           :file-accept="fileAccept"
+          :supports-native-bundle-picker="supportsNativeBundlePicker"
           :is-bundle-selected="isBundleSelected"
           :zip-filename="zipFilename"
           :import-filename="importFilename"
@@ -512,6 +593,7 @@ async function handleImportSubmit() {
           :outline-previews="outlinePreviews"
           :note-previews="notePreviews"
           @file-picked="handleFilePicked"
+          @pick-native-bundle="handlePickNativeBundle"
           @clear-bundle="clearBundleSelection"
           @run-preview="runPreview"
         />

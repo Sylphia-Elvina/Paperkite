@@ -5,7 +5,30 @@
 
 ---
 
-## 2026-12-28 — 未发布：开源分发前安全防线全量闭环（包 B）、云端同步清空与保存注册表收拢
+## 2026-12-28 — 未发布：云端同步拉取前预览确认、大书性能与双端体验全量闭环（包 C）、开源分发前安全防线（包 B）与云端同步清空
+
+### 云端同步拉取前预览确认与同步设置 UI 升级（里程碑 2）
+- **两阶段拉取暂存与可读变更包导出后端**（`src-tauri/src/error.rs`, `src-tauri/src/sync/{config,engine,preview,mod}.rs`, `src-tauri/src/commands/{sync,transfer}.rs`, `src-tauri/src/lib.rs`）：
+  - 新增 `PaperkiteError::SyncPlanStale`（`SYNC_PLAN_STALE`）、`SyncConfig.confirm_before_pull`（默认 `true`）与 `WorkspaceStore::disable_auto_sync`；`engine.rs` 抽离复用路径支持注入已预拉校验的字节与 `ExpectedRemoteManifestGuard`（ETag / `rev` / 全量条目哈希复核）。
+  - 新增 `sync/preview.rs` 与 5 个异步 IPC 命令（`prepare_sync_plan`、`get_pending_sync_item_detail`、`commit_sync_plan`、`export_pending_sync_zip`、`cancel_sync_plan`，IPC 总数增至 95）：纯本地上传静默完成，远端变更先暂存于 `SyncManager` 内存（超过 `48 MiB` 或 `500` 文件自动退化轻量清单模式，按需单文件加载），解析可读作品/章节/大纲/设定/笔记名与精确 `+N/-M` 行数统计；另存 `.zip` 复用双端原生流式保存通道输出可读中文目录与 `变更摘要.txt`（零改本地与云端），保存成功或取消时联动关闭 `auto_sync` 切回仅手动同步。
+- **前端预览确认弹窗、嵌套返回栈、状态入口与同步设置升级**（`src/types/models.ts`, `src/api/tauri.ts`, `src/stores/sync.ts`, `src/components/SyncPreviewModal.vue`, `src/components/SyncSettingsModal.vue`, `src/styles/base.css`, `src/App.vue`, `DesktopStatusBar.vue`, `SettingsMePanel.vue`, `LobbyView.vue`, `Mobile{BookHubView,BookWorkspace,ChapterEditorView}.vue`）：
+  - 新增 `SyncPreviewModal.vue`（紧凑变更列表 ↔ 详情 Diff 子视图，支持「仅看变动行 / 查看全文」与 `DiffDegradedBanner`、`detailSeq` 防串态、`OperationLockOverlay` 应用锁定），接入 `App.vue` 全局返回栈与 `Escape`（详情态先退回列表，列表态触发取消二次确认，执行期禁关）。
+  - `useSyncStore` 按触发来源路由：手动/启动拉取自动弹窗，写作中途后台同步仅挂起 `pending_pull` 状态点不打断输入，离开兜底跳过拉取；双端 6 处同步状态入口同步高亮 `pending_pull` 点击直达预览。
+  - 统一 `.pk-switch` / `.pk-switch-thumb` 椭圆滑动开关样式至 `base.css`，`SyncSettingsModal.vue` 启用开关与拉取预览开关全部升级为左关右开椭圆滑块，并重写「重置同步基线」分点说明与确认文案。
+
+### 大书性能与双端体验全量闭环（包 C，9 项）
+- **`P0-14` 流式导入导出与 Android SAF 后台线程重构**（`PaperkiteAndroidTransferPlugin.kt`, `paperkite-android-transfer/src/{models,mobile,lib}.rs`, `transfer/{bundle,staging,mod}.rs`, `commands/transfer.rs`, `TransferDialog.vue`, `TransferImportPanel.vue`）：
+  - Android SAF 导出改为 `SharedPreferences` 持久化 `pendingSourcePath` + 单线程后台线程池 64 KiB 流式拷贝防 ANR，并新增 `pickImportFileToStaging` 后台流式选文件暂存命令。
+  - Rust 书包导出改为直接流式写入临时文件 `ZipWriter::new(BufWriter<File>)` + 原子重命名，桌面暂存搬运改流式 `io::copy`；新增 `pick_import_file`、`preview_import_book_bundle_path`、`execute_import_book_bundle_path`、`discard_staged_import_file` IPC（IPC 总数增至 90），Tauri 端导入 `.zip` 书包直读原生路径彻底告别 Base64 内存峰值。
+- **`P1-07` 后端异步化、流式哈希缓存与写放大治理**（`commands/{catalog,content,search,snapshot}.rs`, `util.rs`, `sync/{path_filter,engine,mod}.rs`, `storage/{catalog,workspace}.rs`, `search/mod.rs`）：
+  - 4 个核心命令模块全部迁至 `async + spawn_blocking` 避免阻塞主线程；`walk_sync_files_with_cache` 改用 64 KiB 流式 `sha256_file_hex` 并引入进程级保守 `(size, mtime > 2s)` 哈希缓存；抽取 `read_chapter_with_meta` 消除检索/导出循环重复解析 `book.json`，`replace_in_book` 改为单次写盘批量更新元数据，`sync_book_summary_words_unlocked` 在字数不变且 60 秒内跳过冗余 `workspace.json` 重写。
+- **`P1-08` 前端大书热路径与长列表懒渲染**（`useCatalogActions.ts`, `createEditor.ts`, `privacyMode.ts`, `diff.ts`, `sidebarList.css`, `CatalogSidebar.vue`）：
+  - `chaptersInVolume` 升级为 `chaptersByVolumeMap` computed Map O(1) 查表；长文本（`> 16k` 字符）编辑 `onChange` 走 80ms 节流合并（附 `flushPendingChange`）；`privacyMode` 空视口直接返回 `Decoration.none`；`diff.ts` Myers 预算精确计入内层 `k` 与 snake 步数防冻结；目录/设定/笔记长列表启用 `content-visibility: auto` 无侵入懒渲染并保留拖拽排序。
+- **`P1-11`/`P1-12`/`P1-14`/`P1-15` 双端手势、IME 与 Android 原生深度适配**（`usePointerDragStateMachine.ts`, `pointerGesture.ts`, `useMobileEdgeSwipe.ts`, `createEditor.ts`, `AppContextMenu.vue`, `useAndroidImeState.ts`, `PaperkiteAndroidNavPlugin.kt`, `useAppBackNavigation.ts`, `PaperkiteAndroidImePlugin.kt`, `tokens.css`, `base.css`）：
+  - 拖拽状态机补 `blur`/`visibilitychange` 取消、`Escape` 阻断与异常清理；主指针过滤与 `180ms` click 抑制窗；边缘手势补 `touchcancel`/多指重置/非折叠选区与横向滚区避让；`insertText` 避让 `view.composing` 与选区 clamp；右键菜单捕获阶段阻断 `Escape` 穿透；视口宽度变化 `> 40px` 重置 `baselineHeight`。
+  - Android 返回插件改默认 `OnBackPressedCallback(false)` 并通过 `window.__paperkiteAndroidNav.setBackInterceptEnabled` 按活跃层动态同步（释放 Android 13–15 Predictive Back），原生桥存在时停用 `history.pushState` 哨兵；Android IME 插件经 `WindowInsetsControllerCompat` 同步三主题状态栏/导航栏明暗图标、API 30–34 透明系统栏与短边挖孔，并下发 `--pk-safe-left`/`--pk-safe-right` 避让横屏挖孔。
+- **`P2-02`/`P2-03` 浮层、返回栈与体验修补**（`EntityPopover.vue`, `ChipListEditor.vue`, `MobilePunctuationBar.vue`, `useMobileNavigation.ts`, `App.vue`, `EntityEditForm.vue`, `createEditor.ts`, `imageCompress.ts`, `transfer/chapters.rs`, `TransferDialog.vue`, `transferHelpers.ts`）：
+  - 设定悬浮卡改挂载后实测宽高防溢出；标签浮层提升 `z-index: 280` 与 `Escape` 阻断；移动端自定义标点弹窗纳入全局返回栈；设定详情文本框改为 RAF 合并自适应测量减少强制回流；`formatContent` 按段落与非空白偏移保光标；透明 PNG/WebP 压缩保留透明通道不黑底；新增 `import_txt_as_new_book` 实现 TXT 建书失败原子回滚不留空书；浏览器导出改为延迟 `1000ms` 释放 Blob URL。
 
 ### 安全防线全量闭环（包 B，7 项）
 - **`P0-11` 精确 CSP、Markdown 严格白名单与外链统一拦截**（`src-tauri/tauri.conf.json`, `src/utils/markdown.ts`, `src/utils/markdown.test.ts`, `EntityArchivePreview.vue`, `MobileEntityPreviewSheet.vue`, `SettingsAboutPage.vue`）：

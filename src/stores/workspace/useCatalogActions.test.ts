@@ -452,4 +452,27 @@ describe("useCatalogActions delete guards & tab cleanup", () => {
     expect(deleteVolumeMock).not.toHaveBeenCalled();
     expect(deleteChapterMock).not.toHaveBeenCalled();
   });
+
+  it("caches chaptersInVolume per volumeId and returns empty array for unknown volumes", () => {
+    const { actions, currentBook } = createHarness();
+
+    const firstVol1 = actions.chaptersInVolume("vol_1");
+    const secondVol1 = actions.chaptersInVolume("vol_1");
+    expect(firstVol1).toBe(secondVol1);
+    expect(firstVol1.map((c) => c.id)).toEqual(["ch_1", "ch_2", "ch_3"]);
+
+    const missing = actions.chaptersInVolume("vol_unknown");
+    expect(missing).toEqual([]);
+
+    // Updating currentBook invalidates the computed map cleanly.
+    currentBook.value = {
+      ...currentBook.value!,
+      chapters: currentBook.value!.chapters.map((c) =>
+        c.id === "ch_1" ? { ...c, order: 99 } : c,
+      ),
+    };
+    const updatedVol1 = actions.chaptersInVolume("vol_1");
+    expect(updatedVol1).not.toBe(firstVol1);
+    expect(updatedVol1.map((c) => c.id)).toEqual(["ch_2", "ch_3", "ch_1"]);
+  });
 });

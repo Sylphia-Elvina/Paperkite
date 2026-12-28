@@ -24,7 +24,12 @@ const nativeImeOpen = useAndroidImeState();
 
 const keyboardOffset = ref(0);
 const isKeyboardOpen = computed(() => nativeImeOpen.value || keyboardOffset.value > 0);
-const showCustomize = ref(false);
+const showCustomize = computed({
+  get: () => ui.mobilePunctuationCustomizeOpen,
+  set: (val: boolean) => {
+    ui.mobilePunctuationCustomizeOpen = val;
+  },
+});
 const customInput = ref("");
 const punctScrollRef = ref<HTMLElement | null>(null);
 
@@ -265,77 +270,79 @@ function removePunctuation(idx: number) {
     </div>
 
     <!-- Custom Punctuation Editor Dialog -->
-    <Transition name="pk-modal">
-      <div v-if="showCustomize" class="punct-modal-mask" v-backdrop-close="() => (showCustomize = false)">
-        <div class="punct-modal-card">
-          <div class="pm-head">
-            <h4>自定义快捷标点</h4>
-            <button class="pm-close" title="关闭" @click="showCustomize = false">
-              <X :size="16" />
-            </button>
-          </div>
-
-          <div class="pm-body">
-            <div class="pm-hint">
-              长按拖动可调整顺序；输入成对符号时，插入后光标会自动停留在中间。
-            </div>
-
-            <div class="pm-chips">
-              <span
-                v-for="(sym, idx) in ui.mobilePunctuations"
-                :key="`${sym}-${idx}`"
-                class="pm-chip"
-                :class="{
-                  dragging: dragChip?.active && dragChip.index === idx,
-                  'drop-before': chipDrop?.index === idx && chipDrop.position === 'before',
-                  'drop-after': chipDrop?.index === idx && chipDrop.position === 'after',
-                }"
-                :data-chip-index="idx"
-                @pointerdown="startChipPointerTrack($event, idx, sym)"
-                @contextmenu.prevent
-              >
-                <span>{{ sym }}</span>
-                <button
-                  class="pm-chip-del"
-                  :disabled="ui.mobilePunctuations.length <= 1"
-                  title="移除"
-                  @pointerdown.stop
-                  @click.stop="removePunctuation(idx)"
-                >
-                  <X :size="12" />
-                </button>
-              </span>
-            </div>
-
-            <div class="pm-add-row">
-              <input
-                v-model="customInput"
-                type="text"
-                maxlength="6"
-                placeholder="输入要添加的标点符号"
-                @keyup.enter="addCustomPunctuation"
-              />
-              <button
-                class="pm-add-btn"
-                :disabled="!customInput.trim()"
-                @click="addCustomPunctuation"
-              >
-                <Plus :size="14" />
-                <span>添加</span>
+    <Teleport to="body">
+      <Transition name="pk-modal">
+        <div v-if="showCustomize" class="punct-modal-mask" v-backdrop-close="() => (showCustomize = false)">
+          <div class="punct-modal-card">
+            <div class="pm-head">
+              <h4>自定义快捷标点</h4>
+              <button class="pm-close" title="关闭" @click="showCustomize = false">
+                <X :size="16" />
               </button>
             </div>
-          </div>
 
-          <div class="pm-foot">
-            <button class="pm-reset-btn" @click="ui.resetMobilePunctuations()">
-              <RotateCcw :size="13" />
-              <span>恢复默认</span>
-            </button>
-            <button class="pm-done-btn" @click="showCustomize = false">完成</button>
+            <div class="pm-body">
+              <div class="pm-hint">
+                长按拖动可调整顺序；输入成对符号时，插入后光标会自动停留在中间。
+              </div>
+
+              <div class="pm-chips">
+                <span
+                  v-for="(sym, idx) in ui.mobilePunctuations"
+                  :key="`${sym}-${idx}`"
+                  class="pm-chip"
+                  :class="{
+                    dragging: dragChip?.active && dragChip.index === idx,
+                    'drop-before': chipDrop?.index === idx && chipDrop.position === 'before',
+                    'drop-after': chipDrop?.index === idx && chipDrop.position === 'after',
+                  }"
+                  :data-chip-index="idx"
+                  @pointerdown="startChipPointerTrack($event, idx, sym)"
+                  @contextmenu.prevent
+                >
+                  <span>{{ sym }}</span>
+                  <button
+                    class="pm-chip-del"
+                    :disabled="ui.mobilePunctuations.length <= 1"
+                    title="移除"
+                    @pointerdown.stop
+                    @click.stop="removePunctuation(idx)"
+                  >
+                    <X :size="12" />
+                  </button>
+                </span>
+              </div>
+
+              <div class="pm-add-row">
+                <input
+                  v-model="customInput"
+                  type="text"
+                  maxlength="6"
+                  placeholder="输入要添加的标点符号"
+                  @keyup.enter="addCustomPunctuation"
+                />
+                <button
+                  class="pm-add-btn"
+                  :disabled="!customInput.trim()"
+                  @click="addCustomPunctuation"
+                >
+                  <Plus :size="14" />
+                  <span>添加</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="pm-foot">
+              <button class="pm-reset-btn" @click="ui.resetMobilePunctuations()">
+                <RotateCcw :size="13" />
+                <span>恢复默认</span>
+              </button>
+              <button class="pm-done-btn" @click="showCustomize = false">完成</button>
+            </div>
           </div>
         </div>
-      </div>
-    </Transition>
+      </Transition>
+    </Teleport>
 
     <Teleport to="body">
       <div

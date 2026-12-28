@@ -94,7 +94,7 @@ pub fn search_book(
             let mut total_count = 0usize;
 
             collect_matches(&ch.title, &re, Some("章节名称"), &mut occurrences, &mut total_count);
-            if let Ok(doc) = store.read_chapter(book_id, &ch.id) {
+            if let Ok(doc) = store.read_chapter_with_meta(book_id, ch) {
                 collect_matches(&doc.content, &re, None, &mut occurrences, &mut total_count);
             }
 
@@ -372,9 +372,12 @@ pub fn replace_in_book(
     {
         let book_lock = store.book_mutex(book_id)?;
         let book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let book = store.get_book_tree(book_id)?;
+        let mut book = store.get_book_tree(book_id)?;
 
         if scope == SearchScope::All || scope == SearchScope::Chapters {
+            let mut title_updates: Vec<(String, String)> = Vec::new();
+            let mut content_updates: Vec<(String, String)> = Vec::new();
+
             for ch in &book.chapters {
                 if !should_process(&ch.id) {
                     continue;
@@ -382,16 +385,10 @@ pub fn replace_in_book(
                 let mut ch_count = 0usize;
                 let (next_title, ct) = replace_text_with_regex(&ch.title, &re, replacement);
                 if ct > 0 && !next_title.trim().is_empty() {
-                    store.update_chapter_meta_locked(
-                        &book_guard,
-                        book_id,
-                        &ch.id,
-                        Some(next_title),
-                        None,
-                    )?;
+                    title_updates.push((ch.id.clone(), next_title));
                     ch_count += ct;
                 }
-                if let Ok(doc) = store.read_chapter(book_id, &ch.id) {
+                if let Ok(doc) = store.read_chapter_with_meta(book_id, ch) {
                     let (next, count) = replace_text_with_regex(&doc.content, &re, replacement);
                     if count > 0 {
                         // Protect original chapter text before batch replacement; skip duplicate auto snapshot.
@@ -402,9 +399,7 @@ pub fn replace_in_book(
                             true,
                             "before_replace",
                         );
-                        let (_, total_words, _, _) =
-                            store.save_chapter_locked(&book_guard, book_id, &ch.id, next, 0)?;
-                        latest_total_words = Some(total_words);
+                        content_updates.push((ch.id.clone(), next));
                         ch_count += count;
                     }
                 }
@@ -412,6 +407,16 @@ pub fn replace_in_book(
                     files_updated += 1;
                     total_replacements += ch_count;
                 }
+            }
+
+            if let Some(total_words) = store.apply_chapter_batch_updates_locked(
+                &book_guard,
+                book_id,
+                &mut book,
+                &title_updates,
+                &content_updates,
+            )? {
+                latest_total_words = Some(total_words);
             }
         }
 
@@ -695,6 +700,42 @@ mod tests {
         let snaps = store.list_snapshots(&book.id, &ch.id).unwrap();
         assert_eq!(snaps.len(), 1);
         assert_eq!(snaps[0].reason, "before_replace");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_replace_updates_multiple_chapters_titles_and_totals_once() {
+        let root = std::env::temp_dir().join(format!("paperkite_replace_batch_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("批量替换测试".into(), "".into(), "".into())
+            .unwrap();
+        let c1 = store
+            .create_chapter(&book.id, None, "第一章 角色甲".into(), Some("角色甲出场。".into()))
+            .unwrap();
+        let c2 = store
+            .create_chapter(&book.id, None, "第二章 归来".into(), Some("角色甲与角色乙同行。".into()))
+            .unwrap();
+
+        let report = replace_in_book(
+            &store,
+            &book.id,
+            "角色甲",
+            "角色丙",
+            SearchScope::Chapters,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.files_updated, 2);
+        assert_eq!(report.total_replacements, 3);
+
+        let tree = store.get_book_tree(&book.id).unwrap();
+        assert_eq!(tree.chapters.iter().find(|c| c.id == c1.id).unwrap().title, "第一章 角色丙");
+        assert_eq!(store.read_chapter(&book.id, &c1.id).unwrap().content, "角色丙出场。");
+        assert_eq!(store.read_chapter(&book.id, &c2.id).unwrap().content, "角色丙与角色乙同行。");
 
         let _ = fs::remove_dir_all(&root);
     }

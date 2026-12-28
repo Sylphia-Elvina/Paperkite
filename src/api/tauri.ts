@@ -15,6 +15,7 @@ import type {
   ExportFormat,
   ExportOptions,
   ExportOutput,
+  ExportPendingSyncZipResult,
   ExportSaveResult,
   ExportScope,
   ImportBatchResult,
@@ -25,12 +26,15 @@ import type {
   ImportEntityPreview,
   ImportNotePreview,
   ImportOutlinePreview,
+  ImportTxtAsNewBookResult,
   LogInfo,
   LogLevel,
   NoteItem,
   NoteScope,
   OutlineDocument,
   OutlineScope,
+  PendingSyncItemDetail,
+  PickImportFileView,
   PruneRemoteBlobsReport,
   ReplaceReport,
   SaveChapterResult,
@@ -45,6 +49,7 @@ import type {
   StartupStatus,
   SyncConfigView,
   SyncConnectionTestResult,
+  SyncPrepareOutcome,
   SyncReport,
   SyncStatusSnapshot,
   TestSyncConnectionInput,
@@ -282,6 +287,14 @@ export const api = {
     pattern?: string | null;
     fallbackTitle?: string | null;
   }) => invoke<ChapterMeta[]>("execute_import_txt", params),
+  importTxtAsNewBook: (params: {
+    title: string;
+    author: string;
+    summary: string;
+    rawText: string;
+    pattern?: string | null;
+    fallbackTitle?: string | null;
+  }) => invoke<ImportTxtAsNewBookResult>("import_txt_as_new_book", params),
   exportBook: (params: {
     bookId: string;
     scope: ExportScope;
@@ -294,12 +307,22 @@ export const api = {
     format: ExportFormat;
     options?: ExportOptions;
   }) => invoke<ExportSaveResult>("export_and_save", params),
+  pickImportFile: (kind: "bundle" | "text") =>
+    invoke<PickImportFileView>("pick_import_file", { kind }),
   previewImportBookBundle: (zipBase64: string) =>
     invoke<ImportBookBundlePreview>("preview_import_book_bundle", { zipBase64 }),
   executeImportBookBundle: (params: {
     zipBase64: string;
     options?: ImportBookBundleOptions;
   }) => invoke<BookMeta>("execute_import_book_bundle", params),
+  previewImportBookBundlePath: (path: string) =>
+    invoke<ImportBookBundlePreview>("preview_import_book_bundle_path", { path }),
+  executeImportBookBundlePath: (params: {
+    path: string;
+    options?: ImportBookBundleOptions;
+  }) => invoke<BookMeta>("execute_import_book_bundle_path", params),
+  discardStagedImportFile: (path: string) =>
+    invoke<void>("discard_staged_import_file", { path }),
   previewImportEntities: (params: {
     bookId: string;
     rawText: string;
@@ -340,6 +363,18 @@ export const api = {
   testSyncConnection: (input?: TestSyncConnectionInput | null) =>
     invoke<SyncConnectionTestResult>("test_sync_connection", { input: input ?? null }),
   triggerSync: (force = false) => invoke<SyncReport>("trigger_sync", { force }),
+  prepareSyncPlan: (force = false, skipPullIfPending = false) =>
+    invoke<SyncPrepareOutcome>("prepare_sync_plan", { force, skipPullIfPending }),
+  getPendingSyncItemDetail: (planId: string, relPath: string) =>
+    invoke<PendingSyncItemDetail>("get_pending_sync_item_detail", { planId, relPath }),
+  commitSyncPlan: (planId: string) => invoke<SyncReport>("commit_sync_plan", { planId }),
+  exportPendingSyncZip: (planId: string) =>
+    invoke<ExportPendingSyncZipResult>("export_pending_sync_zip", { planId }),
+  cancelSyncPlan: (planId?: string | null, disableAutoSync = true) =>
+    invoke<SyncConfigView>("cancel_sync_plan", {
+      planId: planId ?? null,
+      disableAutoSync,
+    }),
   getSyncStatus: () => invoke<SyncStatusSnapshot>("get_sync_status"),
   listConflicts: (bookId?: string | null) =>
     invoke<ConflictItem[]>("list_conflicts", { bookId: bookId ?? null }),

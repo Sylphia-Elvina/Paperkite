@@ -135,6 +135,7 @@ sequenceDiagram
     App->>LocalState: 3. 更新本地同步基线
 ```
 
+- **拉取前预览确认与两阶段暂存**：同步配置默认开启 `confirmBeforePull`（可随时在设置中关闭）：仅本地上传时静默完成；检测到需写入/修改/删除/合并/冲突本地的远端变更时，阶段 1（`prepare_sync_plan`）仅在后端 `SyncManager` 内存中暂存 `PendingSyncPlan`（超过 `48 MiB` 或 `500` 文件自动退化为轻量清单模式，仅预拉核心索引解析可读标题，点击单条详情按需单文件拉取并校验 SHA-256），确认前零触碰本地工作区与基线；手动同步与启动拉取直接拉起 `SyncPreviewModal`（紧凑 `+N/-M` 列表 ↔ 嵌套返回栈详情 Diff 子视图，返回先退列表再退窗口），写作中途后台自动同步不突然弹窗打断输入而是挂起计划并在双端状态入口高亮 `pending_pull` 提醒，退出/切后台兜底传 `skipPullIfPending` 跳过拉取不阻断离开；弹窗提供三出口：**确认应用**（全屏锁定 + 复核远端 ETag/rev/条目哈希，若过期返 `SYNC_PLAN_STALE` 自动刷新预览，一致则复用已缓存字节走既有锁内 SHA-256 TOCTOU 复核与 `pre-sync` 快照原子落盘）、**另存云端变更 (`.zip`)**（流式打包可读中文结构与 `变更摘要.txt` 走双端原生保存，零改本地与云端，保存成功后自动关闭 `autoSync` 切为仅手动同步）与**取消**（二次确认后丢弃暂存计划并关闭 `autoSync` 切为仅手动同步）。
 - **防限流、并发安全、三路合并与协议边界**：支持自动/仅手动模式、防抖与最小同步间隔限流及 `429`/`503` 有上限（`<= 3600s`）指数退避；`remoteBasePath` 强制必填非空（禁止落盘到 WebDAV 根目录）；`sync-manifest.json` 拉取经 `read_json_bytes` 拦截高版本 `schemaVersion`，写入附加 `If-Match` / `If-None-Match: *` 乐观并发锁（遇 `412` 自动重试合并并在循环外累加落盘计数，仅提交成功后落盘本地基线）；新对象采用向后兼容的内容寻址不可变路径 `blobs/<sha256>`（清单登记可选 `remoteKey`，缺失时回退逻辑 `rel_path` 兼容存量云端书库），同步末尾**不再**自动 `DELETE` `blobs/*`，彻底消除跨端 GC 误删活跃对象竞态，冗余历史对象统一交由同步设置「同步维护与数据清理」区的「清理历史对象」低频手动入口（先拉取非空远端清单，仅在默认 24 小时安全宽限期后清理未被引用且时间戳可确认的合法 `blobs/<64hex>`）；同区提供手动「清空云端全部同步数据」入口（直接整目录 `DELETE <remoteBasePath>/`，成功后自动联动重置本机基线并关闭同步开关，保留全部本地作品）；切换同步目标（`endpoint`/`remoteBasePath`/`username`）自动重置本地基线与 `sync-bases/`，未切换目标但远端清单缺失或为空且本地基线非空时中止同步防清空本地书库（提供手动「重置同步基线」恢复入口）；全路径下载强校验实测 SHA-256 与远端清单一致，变更子文件前前置预检核心索引 JSON（`workspace.json`/`profile.json`/`book.json`/`daily-stats.json`），并覆盖 `entities/*.json`/`notes/*.json` 的结构与 ID/bookId 校验（含 Case 3D）；网络下载/合并落盘及 Case 0 基线刷新均在写锁内复核磁盘 SHA-256 防 TOCTOU 覆盖实时输入与基线污染；头像/封面按 LWW 收敛，冲突文件名采用毫秒精度并兼容旧秒级格式解析，`resolve_conflict` 校验父书与 JSON ID 一致性并支持对孤立/损坏冲突直接 `discard_conflict` 丢弃；`hasConflict` 角标由本地目录扫描实时派生；凭证自动迁移仅限同源且 `username` 一致并在写配置成功后清理旧键；全部同步写/网络/冲突管理命令统一经 `async + spawn_blocking` 执行防阻塞 UI/安卓主线程；公网 WebDAV 强制 HTTPS 并禁止降级或跨源重定向。
 
 ---
@@ -143,7 +144,7 @@ sequenceDiagram
 
 ### 5.1 全局不变量
 - **禁用原生浏览器弹窗与 `<select>`**：全站确认框、右键/三点菜单、下拉选择、滑条、导入导出弹窗及桌面端悬停提示均使用站内统一组件（移动端跳过 Tooltip）。
-- **样式单一数据源与编辑契约**：跨视图复用的主题色标与全局状态样式（如 `.pk-entity-tone`、`.pk-ime-hide-bar`）统一收口至 `tokens.css` / `base.css`，不在业务组件内重复定义，也不使用未定义 CSS 变量的硬编码色值回退；全站文案直白脱敏，全新安装默认空白书架与「作者」名片，正文与非正文文档统一无感自动保存。
+- **样式单一数据源与编辑契约**：跨视图复用的主题色标与全局状态样式（如 `.pk-entity-tone`、`.pk-ime-hide-bar`、`.pk-switch`）统一收口至 `tokens.css` / `base.css`，不在业务组件内重复定义，也不使用未定义 CSS 变量的硬编码色值回退；全站文案直白脱敏，全新安装默认空白书架与「作者」名片，正文与非正文文档统一无感自动保存。
 - **导入导出职责边界**：大厅书架管整书（文本正则分章建书与 `.zip` 无损便携书包）；书内四页双端对称管本模块及单项/分卷/批量导入导出（可读结构化头 + 纯文本兜底 + 冲突策略）；保存路径由 Windows 系统文件框与 Android SAF 原生插件承接。
 
 ### 5.2 双端视图与 Android 原生边界
@@ -151,9 +152,9 @@ sequenceDiagram
 - **移动端（`< 768px`）**：三级页面流转（大厅 → 独立书籍信息页 → 全屏写作/详情页），由页面栈统一管理前进与返回；全写作页共享左抽屉、防误触快捷标点栏与可调高底部工具抽屉，软键盘展开时自动隐藏底部导航栏防止顶起。
 - **四个独立 Android 原生插件（严禁跨职责耦合）**：
   - `paperkite-keystore`：WebDAV 凭证系统安全存储（`vaultLock` 事务串行化、`fd.sync()` 原子落盘、损坏先备份报错不静默清库、仅永久失效异常删单条）；
-  - `paperkite-android-nav`：系统返回键按「浮层/模式 → 抽屉/子页 → 页面栈」逐级拦截；
-  - `paperkite-android-ime`：Android 11+ 基于 `WindowInsetsCompat.Type.ime()` 精准避让软键盘并同步三主题原生窗口底色（Android 7–10 保持 `ADJUST_RESIZE`）；
-  - `paperkite-android-transfer`：基于系统 SAF（`ACTION_CREATE_DOCUMENT`）流式导出保存，强制校验源文件 `canonicalFile` 位于受控 `exports-staging` 目录、清洗建议文件名并在写入失败时自动调用 `DocumentsContract.deleteDocument` 清理半成品文档。
+  - `paperkite-android-nav`：按前端 `hasActiveBackLayer` 通过 `window.__paperkiteAndroidNav.setBackInterceptEnabled` 动态启停 `OnBackPressedCallback`（含生命周期与防重入校验），无活跃返回层时完整释放 Android 13–15 Predictive Back，有活跃层时按「浮层/模式/自定义标点 → 抽屉/子页 → 页面栈」逐级拦截；
+  - `paperkite-android-ime`：Android 11+ 基于 `WindowInsetsCompat.Type.ime()` 精准避让软键盘，经 `WindowInsetsControllerCompat` 同步三主题状态栏/导航栏图标明暗（API 30–34 启用透明系统栏与短边挖孔模式），监听 `displayCutout` 下发 `--pk-safe-left`/`--pk-safe-right` 避让横屏挖孔（Android 7–10 保持 `ADJUST_RESIZE`）；
+  - `paperkite-android-transfer`：基于系统 SAF（`ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT`）在单线程后台线程池执行 64 KiB 流式读写导出与导入选文件暂存，持久化 pending 路径至私有 `SharedPreferences`，强制校验源文件/目标目录 `canonicalFile` 位于受控 `exports-staging` 目录、清洗建议文件名并在异常时清理半成品文档。
 
 ---
 

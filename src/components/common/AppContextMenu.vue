@@ -21,19 +21,21 @@ function handleGlobalPointerDown(event: PointerEvent) {
 
 function handleGlobalKeydown(event: KeyboardEvent) {
   if (event.key === "Escape" && ctx.menu) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
     ctx.close();
   }
 }
 
 onMounted(() => {
   window.addEventListener("pointerdown", handleGlobalPointerDown, true);
-  window.addEventListener("keydown", handleGlobalKeydown);
+  window.addEventListener("keydown", handleGlobalKeydown, true);
   window.addEventListener("blur", ctx.close);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("pointerdown", handleGlobalPointerDown, true);
-  window.removeEventListener("keydown", handleGlobalKeydown);
+  window.removeEventListener("keydown", handleGlobalKeydown, true);
   window.removeEventListener("blur", ctx.close);
 });
 </script>

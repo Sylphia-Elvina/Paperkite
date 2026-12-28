@@ -89,13 +89,14 @@ export function usePointerDragStateMachine<TMeta = unknown>(
 
   const clickSuppressor = createClickSuppressor(
     options.suppressClickMode ?? "timeout",
-    options.suppressClickTimeoutMs ?? 50,
+    options.suppressClickTimeoutMs ?? 180,
   );
 
   let longPressTimer: number | null = null;
   let autoScrollRaf: number | null = null;
   let appliedUserSelect = false;
   let appliedCursor = false;
+  let sessionSeq = 0;
 
   function resolveBodyStyleOptions(): BodyDraggingStyleOptions | null {
     const raw = options.applyBodyDraggingStyle ?? true;
@@ -147,6 +148,10 @@ export function usePointerDragStateMachine<TMeta = unknown>(
     window.removeEventListener("pointerup", onWindowPointerUp);
     window.removeEventListener("pointercancel", onWindowPointerCancel);
     window.removeEventListener("touchmove", onWindowTouchMove);
+    window.removeEventListener("blur", onWindowBlur);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onDocumentVisibilityChange);
+    }
     if (enableEscapeCancel) {
       window.removeEventListener("keydown", onWindowKeydown);
     }
@@ -157,6 +162,10 @@ export function usePointerDragStateMachine<TMeta = unknown>(
     window.addEventListener("pointerup", onWindowPointerUp);
     window.addEventListener("pointercancel", onWindowPointerCancel);
     window.addEventListener("touchmove", onWindowTouchMove, { passive: false });
+    window.addEventListener("blur", onWindowBlur);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onDocumentVisibilityChange);
+    }
     if (enableEscapeCancel) {
       window.addEventListener("keydown", onWindowKeydown);
     }
@@ -230,7 +239,23 @@ export function usePointerDragStateMachine<TMeta = unknown>(
     const current = session.value;
     cleanupCore();
     clickSuppressor.reset();
-    options.onCancel?.(current);
+    try {
+      options.onCancel?.(current);
+    } finally {
+      cleanupCore();
+    }
+  }
+
+  function onWindowBlur() {
+    if (session.value) {
+      cancel();
+    }
+  }
+
+  function onDocumentVisibilityChange() {
+    if (typeof document !== "undefined" && document.hidden && session.value) {
+      cancel();
+    }
   }
 
   function onWindowTouchMove(event: TouchEvent) {
@@ -241,6 +266,9 @@ export function usePointerDragStateMachine<TMeta = unknown>(
 
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key === "Escape" && session.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
       cancel();
     }
   }
@@ -315,15 +343,22 @@ export function usePointerDragStateMachine<TMeta = unknown>(
       }
     }
 
+    const activeSeq = sessionSeq;
     cleanupCore();
 
-    if (wasActive) {
-      clickSuppressor.suppress();
-    } else {
-      options.onTap?.(current, event);
-    }
+    try {
+      if (wasActive) {
+        clickSuppressor.suppress();
+      } else {
+        options.onTap?.(current, event);
+      }
 
-    await options.onEnd?.(current, { wasActive, cancelled: false });
+      await options.onEnd?.(current, { wasActive, cancelled: false });
+    } finally {
+      if (activeSeq === sessionSeq) {
+        cleanupCore();
+      }
+    }
   }
 
   function start(event: PointerEvent, meta: TMeta, trackOptions?: PointerDragStartOptions): boolean {
@@ -343,6 +378,7 @@ export function usePointerDragStateMachine<TMeta = unknown>(
       event.preventDefault();
     }
 
+    sessionSeq += 1;
     cleanupCore();
     const scroller = options.scrollContainer?.();
 

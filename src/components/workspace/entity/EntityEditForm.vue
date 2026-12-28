@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Plus, X } from "@lucide/vue";
 import ChipListEditor from "@/components/common/ChipListEditor.vue";
 import type { SummaryField } from "@/types/models";
@@ -37,12 +37,51 @@ const emit = defineEmits<{
 const showIconPicker = ref(false);
 const detailTextareaRef = ref<HTMLTextAreaElement | null>(null);
 const nameInputRef = ref<HTMLInputElement | null>(null);
+let resizeRafId: number | null = null;
+let lastDetailLength = 0;
+let lastDetailLines = 0;
 
-function autoResizeDetailTextarea() {
+function countLines(text: string): number {
+  let lines = 1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) lines += 1;
+  }
+  return lines;
+}
+
+function performResizeDetailTextarea(forceReset = false) {
   const el = detailTextareaRef.value;
   if (!el) return;
-  el.style.height = "auto";
-  el.style.height = `${Math.max(140, el.scrollHeight)}px`;
+  const val = el.value;
+  const curLen = val.length;
+  const curLines = countLines(val);
+  // Reset height to auto whenever shrinking, reducing line count, or switching cards
+  if (forceReset || curLen < lastDetailLength || curLines < lastDetailLines || !el.style.height) {
+    el.style.height = "auto";
+  }
+  const nextHeight = Math.max(140, el.scrollHeight);
+  const nextCss = `${nextHeight}px`;
+  if (el.style.height !== nextCss) {
+    el.style.height = nextCss;
+  }
+  lastDetailLength = curLen;
+  lastDetailLines = curLines;
+}
+
+function autoResizeDetailTextarea(forceReset = false) {
+  if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+    performResizeDetailTextarea(forceReset);
+    return;
+  }
+  if (resizeRafId !== null) {
+    if (!forceReset) return;
+    window.cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
+  resizeRafId = window.requestAnimationFrame(() => {
+    resizeRafId = null;
+    performResizeDetailTextarea(forceReset);
+  });
 }
 
 function selectIcon(nextIcon: string) {
@@ -98,8 +137,24 @@ watch(
   },
 );
 
+watch(
+  () => props.name,
+  () => {
+    void nextTick(() => autoResizeDetailTextarea(true));
+  },
+);
+
 onMounted(() => {
-  void nextTick(() => autoResizeDetailTextarea());
+  void nextTick(() => autoResizeDetailTextarea(true));
+});
+
+onBeforeUnmount(() => {
+  if (resizeRafId !== null && typeof window !== "undefined") {
+    window.cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
+  lastDetailLength = 0;
+  lastDetailLines = 0;
 });
 
 defineExpose({

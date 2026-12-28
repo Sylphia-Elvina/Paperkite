@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -9,7 +10,7 @@ use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::{default_schema_version, SCHEMA_VERSION};
 use crate::storage::{atomic_write_bytes, atomic_write_json, read_json_file, WorkspaceStore};
 
-use super::bundle::export_book_bundle_zip;
+use super::bundle::export_book_bundle_zip_to_path;
 use super::chapters::export_text_common;
 use super::{ExportFormat, ExportOptions, ExportScope};
 
@@ -94,15 +95,14 @@ pub fn build_export_artifact(
                     "书包归档 (.zip) 仅支持整书导出".into(),
                 ));
             }
-            let bundle = export_book_bundle_zip(store, book_id, options)?;
-            atomic_write_bytes(&staging_path, &bundle.bytes)?;
+            let meta = export_book_bundle_zip_to_path(store, book_id, options, &staging_path)?;
             Ok(StagedExportArtifact {
                 staging_path,
-                suggested_filename: bundle.suggested_filename,
+                suggested_filename: meta.suggested_filename,
                 mime_type: "application/zip".to_string(),
                 extension: "zip".to_string(),
-                item_count: bundle.item_count,
-                word_count: bundle.word_count,
+                item_count: meta.item_count,
+                word_count: meta.word_count,
             })
         }
         ExportFormat::Txt => {
@@ -132,15 +132,61 @@ pub fn build_export_artifact(
     }
 }
 
+/// Streams a staged export file to `dest_path` using a sibling temporary file + `sync_all` + rename,
+/// avoiding reading the whole artifact back into memory.
 pub fn copy_staged_to_destination(staging_path: &Path, dest_path: &Path) -> PaperkiteResult<()> {
-    let bytes = fs::read(staging_path)?;
-    atomic_write_bytes(dest_path, &bytes)?;
+    let parent = dest_path.parent().ok_or_else(|| {
+        PaperkiteError::InvalidInput("无法解析目标保存目录".into())
+    })?;
+    fs::create_dir_all(parent)?;
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("export"),
+        Ulid::new()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let copy_res = (|| -> PaperkiteResult<()> {
+        let src = File::open(staging_path)?;
+        let mut reader = BufReader::with_capacity(64 * 1024, src);
+        let dst = File::create(&tmp_path)?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, dst);
+        io::copy(&mut reader, &mut writer)?;
+        writer.flush()?;
+        let dst_file = writer
+            .into_inner()
+            .map_err(|e| PaperkiteError::Io(e.into_error()))?;
+        dst_file.sync_all()?;
+        drop(dst_file);
+        if dest_path.exists() {
+            let _ = fs::remove_file(dest_path);
+        }
+        fs::rename(&tmp_path, dest_path)?;
+        Ok(())
+    })();
+    if copy_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return copy_res;
+    }
     let _ = fs::remove_file(staging_path);
     Ok(())
 }
 
 pub fn remove_staging_file(staging_path: &Path) {
     let _ = fs::remove_file(staging_path);
+}
+
+/// Checks whether `path` is a direct regular file inside the controlled `exports-staging` directory.
+pub fn is_controlled_staging_file(store: &WorkspaceStore, path: &Path) -> bool {
+    let Ok(canonical_dir) = fs::canonicalize(staging_dir(store)) else {
+        return false;
+    };
+    let Ok(canonical_file) = fs::canonicalize(path) else {
+        return false;
+    };
+    canonical_file.is_file() && canonical_file.parent() == Some(canonical_dir.as_path())
 }
 
 fn export_prefs_path(store: &WorkspaceStore) -> PathBuf {

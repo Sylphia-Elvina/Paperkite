@@ -1,30 +1,31 @@
 use tauri::State;
 
-use crate::error::PaperkiteResult;
+use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::search::{self, ReplaceReport, SearchMatch, SearchScope, WorkspaceSearchMatch};
 use crate::storage::WorkspaceStore;
 
 use super::log_cmd_result;
 
 #[tauri::command]
-pub fn search_book(
+pub async fn search_book(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     query: String,
     scope: SearchScope,
     case_sensitive: bool,
 ) -> PaperkiteResult<Vec<SearchMatch>> {
-    log_cmd_result(search::search_book(
-        &store,
-        &book_id,
-        &query,
-        scope,
-        case_sensitive,
-    ))
+    let store_owned = store.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        search::search_book(&store_owned, &book_id, &query, scope, case_sensitive)
+    })
+    .await
+    .map_err(|e| PaperkiteError::InvalidInput(format!("书内检索任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
 }
 
 #[tauri::command]
-pub fn replace_in_book(
+pub async fn replace_in_book(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     query: String,
@@ -33,28 +34,37 @@ pub fn replace_in_book(
     case_sensitive: bool,
     target_ids: Option<Vec<String>>,
 ) -> PaperkiteResult<ReplaceReport> {
-    log_cmd_result(search::replace_in_book(
-        &store,
-        &book_id,
-        &query,
-        &replacement,
-        scope,
-        case_sensitive,
-        target_ids,
-    ))
+    let store_owned = store.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        search::replace_in_book(
+            &store_owned,
+            &book_id,
+            &query,
+            &replacement,
+            scope,
+            case_sensitive,
+            target_ids,
+        )
+    })
+    .await
+    .map_err(|e| PaperkiteError::InvalidInput(format!("批量替换任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
 }
 
 #[tauri::command]
-pub fn search_workspace(
+pub async fn search_workspace(
     store: State<'_, WorkspaceStore>,
     query: String,
     scope: SearchScope,
     case_sensitive: bool,
 ) -> PaperkiteResult<Vec<WorkspaceSearchMatch>> {
-    log_cmd_result(search::search_workspace(
-        &store,
-        &query,
-        scope,
-        case_sensitive,
-    ))
+    let store_owned = store.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        search::search_workspace(&store_owned, &query, scope, case_sensitive)
+    })
+    .await
+    .map_err(|e| PaperkiteError::InvalidInput(format!("全库检索任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
 }

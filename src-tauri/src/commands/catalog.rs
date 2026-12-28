@@ -1,6 +1,6 @@
 use tauri::State;
 
-use crate::error::PaperkiteResult;
+use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::{BookMeta, ChapterMeta, VolumeMeta};
 use crate::models::stats::DailyStatsLog;
 use crate::storage::catalog::{
@@ -11,111 +11,161 @@ use crate::storage::WorkspaceStore;
 
 use super::log_cmd_result;
 
-#[tauri::command]
-pub fn get_book_tree(store: State<'_, WorkspaceStore>, book_id: String) -> PaperkiteResult<BookMeta> {
-    log_cmd_result(store.get_book_tree(&book_id))
+async fn run_blocking<T, F>(task_name: &'static str, f: F) -> PaperkiteResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> PaperkiteResult<T> + Send + 'static,
+{
+    let res = tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| PaperkiteError::InvalidInput(format!("{task_name}异常: {e}")))
+        .and_then(|inner| inner);
+    log_cmd_result(res)
 }
 
 #[tauri::command]
-pub fn create_volume(
+pub async fn get_book_tree(
+    store: State<'_, WorkspaceStore>,
+    book_id: String,
+) -> PaperkiteResult<BookMeta> {
+    let store_owned = store.inner().clone();
+    run_blocking("读取书籍目录", move || store_owned.get_book_tree(&book_id)).await
+}
+
+#[tauri::command]
+pub async fn create_volume(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     title: String,
 ) -> PaperkiteResult<VolumeMeta> {
-    log_cmd_result(store.create_volume(&book_id, title))
+    let store_owned = store.inner().clone();
+    run_blocking("创建分卷", move || store_owned.create_volume(&book_id, title)).await
 }
 
 #[tauri::command]
-pub fn update_volume(
+pub async fn update_volume(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     volume_id: String,
     title: Option<String>,
     collapsed: Option<bool>,
 ) -> PaperkiteResult<VolumeMeta> {
-    log_cmd_result(store.update_volume(&book_id, &volume_id, title, collapsed))
+    let store_owned = store.inner().clone();
+    run_blocking("更新分卷", move || {
+        store_owned.update_volume(&book_id, &volume_id, title, collapsed)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_volume(
+pub async fn delete_volume(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     volume_id: String,
     delete_chapters: bool,
 ) -> PaperkiteResult<BookMeta> {
-    log_cmd_result(store.delete_volume(&book_id, &volume_id, delete_chapters))
+    let store_owned = store.inner().clone();
+    run_blocking("删除分卷", move || {
+        store_owned.delete_volume(&book_id, &volume_id, delete_chapters)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn create_chapter(
+pub async fn create_chapter(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     volume_id: Option<String>,
     title: String,
     initial_content: Option<String>,
 ) -> PaperkiteResult<ChapterMeta> {
-    log_cmd_result(store.create_chapter(&book_id, volume_id, title, initial_content))
+    let store_owned = store.inner().clone();
+    run_blocking("创建章节", move || {
+        store_owned.create_chapter(&book_id, volume_id, title, initial_content)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn update_chapter_meta(
+pub async fn update_chapter_meta(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     chapter_id: String,
     title: Option<String>,
     volume_id: Option<Option<String>>,
 ) -> PaperkiteResult<ChapterMeta> {
-    log_cmd_result(store.update_chapter_meta(&book_id, &chapter_id, title, volume_id))
+    let store_owned = store.inner().clone();
+    run_blocking("更新章节信息", move || {
+        store_owned.update_chapter_meta(&book_id, &chapter_id, title, volume_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn reorder_catalog(
+pub async fn reorder_catalog(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     volumes: Vec<VolumeOrderItem>,
     chapters: Vec<ChapterOrderItem>,
 ) -> PaperkiteResult<BookMeta> {
-    log_cmd_result(store.reorder_catalog(&book_id, volumes, chapters))
+    let store_owned = store.inner().clone();
+    run_blocking("调整目录排序", move || {
+        store_owned.reorder_catalog(&book_id, volumes, chapters)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_chapter(
+pub async fn delete_chapter(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     chapter_id: String,
 ) -> PaperkiteResult<TrashItem> {
-    log_cmd_result(store.move_chapter_to_trash(&book_id, &chapter_id))
+    let store_owned = store.inner().clone();
+    run_blocking("删除章节", move || {
+        store_owned.move_chapter_to_trash(&book_id, &chapter_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn read_chapter(
+pub async fn read_chapter(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     chapter_id: String,
 ) -> PaperkiteResult<ChapterContent> {
-    log_cmd_result(store.read_chapter(&book_id, &chapter_id))
+    let store_owned = store.inner().clone();
+    run_blocking("读取章节正文", move || {
+        store_owned.read_chapter(&book_id, &chapter_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn save_chapter(
+pub async fn save_chapter(
     store: State<'_, WorkspaceStore>,
     book_id: String,
     chapter_id: String,
     content: String,
     active_seconds_delta: Option<u64>,
 ) -> PaperkiteResult<SaveChapterResult> {
-    log_cmd_result(store.save_chapter_with_duration(
-        &book_id,
-        &chapter_id,
-        content,
-        active_seconds_delta.unwrap_or(0),
-    ))
+    let store_owned = store.inner().clone();
+    run_blocking("保存章节正文", move || {
+        store_owned.save_chapter_with_duration(
+            &book_id,
+            &chapter_id,
+            content,
+            active_seconds_delta.unwrap_or(0),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_daily_stats(
+pub async fn get_daily_stats(
     store: State<'_, WorkspaceStore>,
     book_id: String,
 ) -> PaperkiteResult<DailyStatsLog> {
-    log_cmd_result(store.get_daily_stats(&book_id))
+    let store_owned = store.inner().clone();
+    run_blocking("读取字数统计", move || store_owned.get_daily_stats(&book_id)).await
 }

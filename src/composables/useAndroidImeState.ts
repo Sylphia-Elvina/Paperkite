@@ -113,11 +113,20 @@ export function isEditableElement(el: Element | null): boolean {
 export function useGlobalImeDomSync() {
   const nativeOpen = useAndroidImeState();
   let baselineHeight = 0;
+  let lastViewportWidth = 0;
 
   function syncDomFlag() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
-    const isMobile = window.innerWidth < 768;
+    const currentWidth = window.visualViewport?.width ?? window.innerWidth;
     const currentHeight = window.visualViewport?.height ?? window.innerHeight;
+    if (lastViewportWidth === 0) {
+      lastViewportWidth = currentWidth;
+    } else if (Math.abs(currentWidth - lastViewportWidth) > 40) {
+      baselineHeight = currentHeight;
+      lastViewportWidth = currentWidth;
+    }
+
+    const isMobile = window.innerWidth < 768;
     if (!isMobile) {
       baselineHeight = Math.max(baselineHeight, currentHeight);
       document.documentElement.dataset.paperkiteImeVisible = "0";
@@ -142,6 +151,7 @@ export function useGlobalImeDomSync() {
 
   onMounted(() => {
     if (typeof window === "undefined") return;
+    lastViewportWidth = window.visualViewport?.width ?? window.innerWidth;
     baselineHeight = window.visualViewport?.height ?? window.innerHeight;
     syncDomFlag();
     window.addEventListener("resize", syncDomFlag);

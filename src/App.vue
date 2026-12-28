@@ -11,6 +11,7 @@ import ConflictMergeModal from "@/components/ConflictMergeModal.vue";
 import EntityPopover from "@/components/EntityPopover.vue";
 import GlobalSearchModal from "@/components/GlobalSearchModal.vue";
 import SnapshotModal from "@/components/SnapshotModal.vue";
+import SyncPreviewModal from "@/components/SyncPreviewModal.vue";
 import SyncSettingsModal from "@/components/SyncSettingsModal.vue";
 import TransferDialog from "@/components/transfer/TransferDialog.vue";
 import TrashModal from "@/components/TrashModal.vue";
@@ -67,6 +68,7 @@ const trashModalRef = ref<InstanceType<typeof TrashModal> | null>(null);
 const transferDialogRef = ref<InstanceType<typeof TransferDialog> | null>(null);
 const showSyncModal = ref(false);
 const syncModalRef = ref<InstanceType<typeof SyncSettingsModal> | null>(null);
+const syncPreviewModalRef = ref<InstanceType<typeof SyncPreviewModal> | null>(null);
 const showConflictModal = ref(false);
 const conflictModalRef = ref<InstanceType<typeof ConflictMergeModal> | null>(null);
 const focusedConflictChapterId = ref<string | null>(null);
@@ -122,6 +124,10 @@ function openConflictMerger(chapterId: string | null = null) {
 }
 
 async function handleStatusSyncClick() {
+  if (sync.uiState === "pending_pull") {
+    sync.openPendingPreview();
+    return;
+  }
   if (sync.uiState === "conflict") {
     openConflictMerger(null);
     return;
@@ -137,7 +143,7 @@ async function handleStatusSyncClick() {
       ws.setError("当前存在未保存成功的修改，请先重试保存后再同步");
       return;
     }
-    const report = await sync.triggerSync(true);
+    const report = await sync.triggerSync(true, "manual");
     if (report) ws.showToast(report.message);
   } catch (err) {
     ws.setError(err);
@@ -210,12 +216,14 @@ const hasActiveBackLayer = computed(
     operationLock.isLocked ||
     Boolean(dialog.active) ||
     Boolean(ctxMenu.menu) ||
+    Boolean(sync.showPreviewModal && sync.pendingPlan) ||
     showConflictModal.value ||
     showSyncModal.value ||
     showGlobalSearch.value ||
     Boolean(launcher.snapshotRequest) ||
     showTrashModal.value ||
     Boolean(launcher.transferRequest) ||
+    ui.mobilePunctuationCustomizeOpen ||
     Boolean(ui.mobileEntityPreview) ||
     ui.mobileBottomSheetOpen ||
     Boolean(ui.mobileLeftDetail) ||
@@ -234,6 +242,15 @@ function handleAppBackNavigation(): boolean {
   }
   if (ctxMenu.menu) {
     ctxMenu.close();
+    return true;
+  }
+  if (sync.showPreviewModal && sync.pendingPlan) {
+    if (syncPreviewModalRef.value?.isBusy()) {
+      return true;
+    }
+    if (syncPreviewModalRef.value?.handleBackPress()) {
+      return true;
+    }
     return true;
   }
   if (showConflictModal.value) {
@@ -276,6 +293,10 @@ function handleAppBackNavigation(): boolean {
       return true;
     }
     launcher.closeTransfer();
+    return true;
+  }
+  if (ui.mobilePunctuationCustomizeOpen) {
+    ui.mobilePunctuationCustomizeOpen = false;
     return true;
   }
 
@@ -359,7 +380,11 @@ async function handleGlobalKeydown(event: KeyboardEvent) {
   } else if (event.key === "Escape") {
     if (dialog.active) dialog.cancel();
     else if (ctxMenu.menu) ctxMenu.close();
-    else if (showConflictModal.value) {
+    else if (sync.showPreviewModal && sync.pendingPlan) {
+      if (!syncPreviewModalRef.value?.isBusy()) {
+        syncPreviewModalRef.value?.handleBackPress();
+      }
+    } else if (showConflictModal.value) {
       if (!conflictModalRef.value?.isResolving()) {
         showConflictModal.value = false;
       }
@@ -381,6 +406,8 @@ async function handleGlobalKeydown(event: KeyboardEvent) {
       if (!transferDialogRef.value?.isBusy()) {
         launcher.closeTransfer();
       }
+    } else if (ui.mobilePunctuationCustomizeOpen) {
+      ui.mobilePunctuationCustomizeOpen = false;
     } else if (ui.focusMode) {
       ui.toggleFocusMode();
     }
@@ -721,6 +748,13 @@ onBeforeUnmount(() => {
         ref="conflictModalRef"
         :focus-chapter-id="focusedConflictChapterId"
         @close="showConflictModal = false"
+      />
+    </Transition>
+    <Transition name="pk-modal">
+      <SyncPreviewModal
+        v-if="sync.showPreviewModal && sync.pendingPlan"
+        ref="syncPreviewModalRef"
+        @open-conflicts="openConflictMerger(null)"
       />
     </Transition>
 

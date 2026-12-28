@@ -26,6 +26,10 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --transition-fast: 150ms ease;
+
+  /* Android landscape displayCutout / systemBars safe horizontal insets (synced by native IME plugin) */
+  --pk-safe-left: 0px;
+  --pk-safe-right: 0px;
 }
 
 /* 1. Minimalist Pure White (default daytime theme) */

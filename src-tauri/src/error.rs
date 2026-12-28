@@ -24,6 +24,9 @@ pub enum PaperkiteError {
     #[error("Sync precondition failed: {0}")]
     SyncPreconditionFailed(String),
 
+    #[error("Sync plan stale: {0}")]
+    SyncPlanStale(String),
+
     #[error("Network error: {0}")]
     Network(String),
 
@@ -51,6 +54,7 @@ impl PaperkiteError {
             PaperkiteError::UnsupportedSchemaVersion { .. } => "UNSUPPORTED_SCHEMA",
             PaperkiteError::Sync(_) => "SYNC_ERROR",
             PaperkiteError::SyncPreconditionFailed(_) => "SYNC_PRECONDITION_FAILED",
+            PaperkiteError::SyncPlanStale(_) => "SYNC_PLAN_STALE",
             PaperkiteError::Network(_) => "NETWORK_ERROR",
             PaperkiteError::RateLimited { .. } => "RATE_LIMITED",
         }

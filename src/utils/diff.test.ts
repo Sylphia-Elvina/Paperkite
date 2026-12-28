@@ -156,6 +156,24 @@ describe("diff utilities", () => {
     expect(sideBySide.blocks.length).toBeGreaterThan(0);
   });
 
+  it("degrades reliably when Myers inner loop and snake ops exceed total op budget", () => {
+    // All lines are duplicated (zero Patience unique anchors) with long repeated snakes.
+    const repeat = (line: string, count: number) => Array.from({ length: count }, () => line);
+    const oldLines: string[] = [];
+    const newLines: string[] = [];
+    for (let i = 0; i < 650; i += 1) {
+      oldLines.push(`a-${i}`, `a-${i}`);
+      newLines.push(`b-${i}`, `b-${i}`);
+    }
+    const oldText = [...oldLines, ...repeat("common", 2500), "tailA", "tailA"].join("\n");
+    const newText = [...newLines, ...repeat("common", 2500), "tailB", "tailB"].join("\n");
+
+    const res = computeLineDiffResult(oldText, newText);
+    expect(res.degraded).toBe(true);
+    expect(res.lines.filter((l) => l.type !== "add").map((l) => l.text).join("\n")).toBe(oldText);
+    expect(res.lines.filter((l) => l.type !== "del").map((l) => l.text).join("\n")).toBe(newText);
+  });
+
   it("groups side-by-side blocks cleanly for conflict resolution", () => {
     const blocks = computeSideBySideBlocks(
       "共同开篇\n旧段落一\n旧段落二\n共同结尾",

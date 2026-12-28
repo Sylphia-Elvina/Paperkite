@@ -65,13 +65,14 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
         </div>
         <button
           type="button"
-          class="pp-switch"
+          class="pk-switch"
           role="switch"
+          aria-label="开启隐私模式"
           :aria-checked="ui.privacy.enabled"
           :class="{ on: ui.privacy.enabled }"
           @click.stop="ui.setPrivacyEnabled(!ui.privacy.enabled)"
         >
-          <span class="pp-switch-thumb" />
+          <span class="pk-switch-thumb" />
         </button>
       </div>
 
@@ -84,13 +85,14 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
           </div>
           <button
             type="button"
-            class="pp-switch"
+            class="pk-switch"
             role="switch"
+            aria-label="淡色隐身"
             :aria-checked="ui.privacy.fadeEnabled"
             :class="{ on: ui.privacy.fadeEnabled }"
             @click="ui.setPrivacyFadeEnabled(!ui.privacy.fadeEnabled)"
           >
-            <span class="pp-switch-thumb" />
+            <span class="pk-switch-thumb" />
           </button>
         </div>
 
@@ -127,13 +129,14 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
           </div>
           <button
             type="button"
-            class="pp-switch"
+            class="pk-switch"
             role="switch"
+            aria-label="景深模糊"
             :aria-checked="ui.privacy.blurEnabled"
             :class="{ on: ui.privacy.blurEnabled }"
             @click="ui.setPrivacyBlurEnabled(!ui.privacy.blurEnabled)"
           >
-            <span class="pp-switch-thumb" />
+            <span class="pk-switch-thumb" />
           </button>
         </div>
 
@@ -321,36 +324,6 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
   font-size: 11.5px;
   color: var(--text-muted);
   line-height: 1.35;
-}
-
-.pp-switch {
-  position: relative;
-  width: 38px;
-  height: 22px;
-  border-radius: 999px;
-  background: var(--border-strong);
-  flex-shrink: 0;
-  transition: background 160ms ease;
-}
-
-.pp-switch.on {
-  background: var(--accent);
-}
-
-.pp-switch-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.pp-switch.on .pp-switch-thumb {
-  transform: translateX(16px);
 }
 
 .pp-slider-stack {

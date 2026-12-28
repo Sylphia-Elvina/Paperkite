@@ -17,6 +17,7 @@ import { CONFLICT_STRATEGY_OPTIONS, isStructuredImportMode } from "@/utils/trans
 defineProps<{
   mode: TransferDialogRequest["mode"];
   fileAccept: string;
+  supportsNativeBundlePicker?: boolean;
   isBundleSelected: boolean;
   zipFilename: string;
   importFilename: string | null;
@@ -40,6 +41,7 @@ defineProps<{
 
 const emit = defineEmits<{
   (e: "file-picked", event: Event): void;
+  (e: "pick-native-bundle"): void;
   (e: "clear-bundle"): void;
   (e: "run-preview"): void;
   (e: "update:bundleIncludeEntities", value: boolean): void;
@@ -75,9 +77,24 @@ function getInputValue(event: Event): string {
   />
 
   <div class="td-pick-row">
-    <button class="td-btn-outline" @click="fileInputRef?.click()">
+    <button
+      v-if="mode === 'import-book' && supportsNativeBundlePicker"
+      type="button"
+      class="td-btn-outline"
+      @click="emit('pick-native-bundle')"
+    >
+      <FileArchive :size="14" />
+      <span>选择 .zip 书包</span>
+    </button>
+    <button type="button" class="td-btn-outline" @click="fileInputRef?.click()">
       <FolderOpen :size="14" />
-      <span>{{ mode === "import-book" ? "选择本地文本或 .zip 书包" : "选择本地文件" }}</span>
+      <span>{{
+        mode === "import-book"
+          ? supportsNativeBundlePicker
+            ? "选择本地文本"
+            : "选择本地文本或 .zip 书包"
+          : "选择本地文件"
+      }}</span>
     </button>
     <span v-if="zipFilename" class="td-file-tag">
       <FileArchive :size="13" />

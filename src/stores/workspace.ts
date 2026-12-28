@@ -96,8 +96,35 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   let reloadSeq = 0;
   let mobileNavBusy = false;
   const mutationListeners = new Set<(kind: "typing" | "leave" | "other") => void>();
+  const editorInputFlushers = new Set<{
+    flusher: () => void;
+    getDocKey?: () => string | null;
+  }>();
   const pendingSaveFlushers = new Set<PendingSaveFlusherEntry>();
   const inFlightBackgroundSaves = new Set<Promise<boolean>>();
+
+  function registerEditorInputFlusher(
+    flusher: () => void,
+    options?: { getDocKey?: () => string | null },
+  ): () => void {
+    const entry = { flusher, getDocKey: options?.getDocKey };
+    editorInputFlushers.add(entry);
+    return () => editorInputFlushers.delete(entry);
+  }
+
+  function flushEditorInputBuffers(excludeSet?: Set<string> | null) {
+    for (const entry of editorInputFlushers) {
+      if (excludeSet) {
+        const key = entry.getDocKey?.();
+        if (key && excludeSet.has(key)) continue;
+      }
+      try {
+        entry.flusher();
+      } catch {
+        // Ignore individual editor buffer flush errors so remaining editors still sync
+      }
+    }
+  }
 
   function registerPendingSaveFlusher(
     flusher: () => Promise<boolean>,
@@ -312,6 +339,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     excludeDocKeys?: Iterable<string>;
   }): Promise<boolean> {
     const excludeSet = options?.excludeDocKeys ? new Set(options.excludeDocKeys) : null;
+    // First synchronously drain debounced editor buffers into Vue/auto-save controllers
+    flushEditorInputBuffers(excludeSet);
     const flusherTasks = Array.from(pendingSaveFlushers)
       .filter((entry) => {
         if (!excludeSet) return true;
@@ -332,6 +361,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function flushAllAndNotifyLeaveIfDirty(): Promise<boolean> {
+    // Synchronously flush editor buffers before checking leave dirty state
+    flushEditorInputBuffers();
     const hadChapterLeaveDirty = draft.hasDirtySinceLeave();
     const tasks: Array<Promise<boolean>> = [
       ...Array.from(pendingSaveFlushers).map((entry) =>
@@ -887,6 +918,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     refreshWorkspace,
     showToast,
     triggerToastAction,
+    registerEditorInputFlusher,
     registerPendingSaveFlusher,
     registerAutoSaveController,
     suspendPendingSaves,

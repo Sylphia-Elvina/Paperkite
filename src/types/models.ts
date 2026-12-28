@@ -374,6 +374,20 @@ export interface ExportSaveResult {
   wordCount: number;
 }
 
+export interface PickImportFileView {
+  picked: boolean;
+  cancelled: boolean;
+  path: string | null;
+  displayName: string | null;
+  sizeBytes: number | null;
+  isStaged: boolean;
+}
+
+export interface ImportTxtAsNewBookResult {
+  book: BookMeta;
+  chapters: ChapterMeta[];
+}
+
 export interface DeviceInfo {
   schemaVersion: number;
   deviceId: string;
@@ -390,6 +404,7 @@ export interface SyncConfigView {
   hasPassword: boolean;
   autoSync: boolean;
   syncOnTyping: boolean;
+  confirmBeforePull: boolean;
   debounceSecs: number;
   minIntervalSecs: number;
   device: DeviceInfo;
@@ -406,6 +421,7 @@ export interface SaveSyncConfigInput {
   clearPassword?: boolean;
   autoSync: boolean;
   syncOnTyping: boolean;
+  confirmBeforePull: boolean;
   debounceSecs: number;
   minIntervalSecs: number;
 }
@@ -438,12 +454,87 @@ export interface SyncReport {
 export interface SyncStatusSnapshot {
   enabled: boolean;
   configured: boolean;
-  state: "unconfigured" | "idle" | "synced" | "backoff" | "conflict" | string;
+  state: "unconfigured" | "idle" | "synced" | "backoff" | "conflict" | "pending_pull" | string;
   lastSyncedAt: string | null;
   lastRev: number;
   conflictCount: number;
   consecutiveFailures: number;
   nextRetryAfter: string | null;
+  hasPendingPull?: boolean;
+  pendingPullCount?: number;
+}
+
+export type PendingSyncAction = "add" | "modify" | "delete" | "merge" | "conflict";
+
+export type PendingSyncItemKind =
+  | "chapter"
+  | "outline"
+  | "entity"
+  | "note"
+  | "cover"
+  | "avatar"
+  | "index"
+  | "profile"
+  | "stats";
+
+export interface PendingSyncItemSummary {
+  relPath: string;
+  action: PendingSyncAction;
+  kind: PendingSyncItemKind;
+  bookId: string | null;
+  bookTitle: string | null;
+  title: string;
+  subtitle: string | null;
+  addedLines: number | null;
+  deletedLines: number | null;
+  summaryText: string | null;
+  localSizeBytes: number;
+  remoteSizeBytes: number;
+  contentCached: boolean;
+  isBinary: boolean;
+}
+
+export interface PendingSyncSummary {
+  planId: string;
+  createdAt: string;
+  remoteRev: number;
+  lightweightMode: boolean;
+  degradedReason: string | null;
+  totalRemoteBytes: number;
+  addCount: number;
+  modifyCount: number;
+  deleteCount: number;
+  mergeCount: number;
+  conflictCount: number;
+  localUploadCount: number;
+  localDeleteRemoteCount: number;
+  items: PendingSyncItemSummary[];
+}
+
+export interface PendingSyncItemDetail {
+  relPath: string;
+  action: PendingSyncAction;
+  kind: PendingSyncItemKind;
+  bookTitle: string | null;
+  title: string;
+  isBinary: boolean;
+  localContent: string;
+  remoteContent: string;
+  note: string | null;
+}
+
+export type SyncPrepareOutcome =
+  | { outcome: "completed"; report: SyncReport }
+  | { outcome: "pending"; summary: PendingSyncSummary }
+  | { outcome: "skippedPendingPull"; changeCount: number; summary: PendingSyncSummary };
+
+export interface ExportPendingSyncZipResult {
+  saved: boolean;
+  cancelled: boolean;
+  savedPath: string | null;
+  suggestedFilename: string;
+  itemCount: number;
+  config: SyncConfigView;
 }
 
 export interface PruneRemoteBlobsReport {

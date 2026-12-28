@@ -402,11 +402,15 @@ defineExpose({
               <button
                 class="sub-icon-btn sub-sync-btn"
                 :class="`state-${sync.uiState}`"
-                title="立即同步"
+                :title="sync.uiState === 'pending_pull' ? '有云端更新待确认' : '立即同步'"
                 @click="emit('trigger-sync')"
               >
                 <RefreshCw :size="17" :class="{ spin: sync.uiState === 'syncing' }" />
-                <span v-if="sync.uiState === 'conflict'" class="sub-sync-dot" />
+                <span
+                  v-if="sync.uiState === 'conflict' || sync.uiState === 'pending_pull'"
+                  class="sub-sync-dot"
+                  :class="{ pending: sync.uiState === 'pending_pull' }"
+                />
               </button>
             </template>
 
@@ -655,6 +659,10 @@ defineExpose({
   color: var(--status-warn);
 }
 
+.sub-sync-btn.state-pending_pull {
+  color: var(--accent);
+}
+
 .sub-sync-dot {
   position: absolute;
   top: 7px;
@@ -663,6 +671,10 @@ defineExpose({
   height: 7px;
   border-radius: 50%;
   background: var(--status-danger);
+}
+
+.sub-sync-dot.pending {
+  background: var(--accent);
 }
 
 .spin {

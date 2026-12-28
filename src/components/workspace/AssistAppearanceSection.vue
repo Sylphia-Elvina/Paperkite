@@ -185,6 +185,7 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
           type="button"
           class="pk-switch"
           role="switch"
+          aria-label="首行缩进"
           :aria-checked="activeRule.firstLineIndent"
           :class="{ on: activeRule.firstLineIndent }"
           @click="
@@ -358,35 +359,5 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
 
 .appearance-section.compact .switch-lbl {
   font-size: 12.5px;
-}
-
-.pk-switch {
-  position: relative;
-  width: 36px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--border-strong);
-  flex-shrink: 0;
-  transition: background var(--transition-fast);
-}
-
-.pk-switch.on {
-  background: var(--accent);
-}
-
-.pk-switch-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.pk-switch.on .pk-switch-thumb {
-  transform: translateX(16px);
 }
 </style>

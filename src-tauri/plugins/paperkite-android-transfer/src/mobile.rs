@@ -7,7 +7,9 @@ use tauri::{
 };
 
 use crate::error::{Error, Result};
-use crate::models::{SaveFileFromPathRequest, SaveFileResult};
+use crate::models::{
+    PickImportFileResult, PickImportFileToStagingRequest, SaveFileFromPathRequest, SaveFileResult,
+};
 
 const ANDROID_PLUGIN_PACKAGE: &str = "io.paperkite.transfer";
 const ANDROID_PLUGIN_CLASS: &str = "PaperkiteAndroidTransferPlugin";
@@ -19,6 +21,13 @@ trait TransferBridge: Send + Sync {
         suggested_filename: &str,
         mime_type: &str,
     ) -> Result<SaveFileResult>;
+
+    fn pick_import_file_to_staging(
+        &self,
+        staging_dir: &str,
+        mime_types: &[String],
+        max_bytes: u64,
+    ) -> Result<PickImportFileResult>;
 }
 
 struct AndroidTransferBridge<R: Runtime>(PluginHandle<R>);
@@ -36,6 +45,23 @@ impl<R: Runtime> TransferBridge for AndroidTransferBridge<R> {
                 source_path,
                 suggested_filename,
                 mime_type,
+            },
+        )?;
+        Ok(result)
+    }
+
+    fn pick_import_file_to_staging(
+        &self,
+        staging_dir: &str,
+        mime_types: &[String],
+        max_bytes: u64,
+    ) -> Result<PickImportFileResult> {
+        let result: PickImportFileResult = self.0.run_mobile_plugin(
+            "pickImportFileToStaging",
+            PickImportFileToStagingRequest {
+                staging_dir,
+                mime_types,
+                max_bytes,
             },
         )?;
         Ok(result)
@@ -71,4 +97,12 @@ pub fn save_file_from_path(
     mime_type: &str,
 ) -> Result<SaveFileResult> {
     bridge()?.save_file_from_path(source_path, suggested_filename, mime_type)
+}
+
+pub fn pick_import_file_to_staging(
+    staging_dir: &str,
+    mime_types: &[String],
+    max_bytes: u64,
+) -> Result<PickImportFileResult> {
+    bridge()?.pick_import_file_to_staging(staging_dir, mime_types, max_bytes)
 }

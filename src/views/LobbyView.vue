@@ -71,11 +71,15 @@ function selectLobbyTab(tab: LobbyTab) {
         <button
           class="ml-icon-btn sync-btn"
           :class="`state-${sync.uiState}`"
-          title="同步"
+          :title="sync.uiState === 'pending_pull' ? '有云端更新待确认' : '同步'"
           @click="emit('trigger-sync')"
         >
           <RefreshCw :size="18" :class="{ spin: sync.uiState === 'syncing' }" />
-          <span v-if="sync.uiState === 'conflict'" class="sync-badge-dot" />
+          <span
+            v-if="sync.uiState === 'conflict' || sync.uiState === 'pending_pull'"
+            class="sync-badge-dot"
+            :class="{ pending: sync.uiState === 'pending_pull' }"
+          />
         </button>
       </div>
     </header>
@@ -231,6 +235,10 @@ function selectLobbyTab(tab: LobbyTab) {
   color: var(--status-warn);
 }
 
+.ml-icon-btn.sync-btn.state-pending_pull {
+  color: var(--accent);
+}
+
 .sync-badge-dot {
   position: absolute;
   top: 7px;
@@ -239,6 +247,10 @@ function selectLobbyTab(tab: LobbyTab) {
   height: 7px;
   border-radius: 50%;
   background: var(--status-danger);
+}
+
+.sync-badge-dot.pending {
+  background: var(--accent);
 }
 
 .mobile-bottom-nav {

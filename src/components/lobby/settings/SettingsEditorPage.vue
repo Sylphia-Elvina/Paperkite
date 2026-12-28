@@ -149,6 +149,7 @@ const previewLines = computed(() =>
           type="button"
           class="pk-switch"
           role="switch"
+          aria-label="首行缩进"
           :aria-checked="activeRule.firstLineIndent"
           :class="{ on: activeRule.firstLineIndent }"
           @click="
@@ -312,36 +313,6 @@ const previewLines = computed(() =>
 .switch-sub {
   font-size: 12px;
   color: var(--text-muted);
-}
-
-.pk-switch {
-  position: relative;
-  width: 38px;
-  height: 22px;
-  border-radius: 999px;
-  background: var(--border-strong);
-  flex-shrink: 0;
-  transition: background var(--transition-fast);
-}
-
-.pk-switch.on {
-  background: var(--accent);
-}
-
-.pk-switch-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.pk-switch.on .pk-switch-thumb {
-  transform: translateX(16px);
 }
 
 .rule-hint {

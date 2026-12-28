@@ -4,6 +4,7 @@ pub mod credentials;
 pub mod engine;
 pub mod merge;
 pub mod path_filter;
+pub mod preview;
 pub mod webdav;
 
 use std::collections::BTreeSet;
@@ -20,9 +21,17 @@ use crate::sync::config::{
 };
 use crate::sync::conflict::ConflictItem;
 use crate::sync::credentials::{CredentialStore, SystemCredentialStore};
-use crate::sync::engine::{run_incremental_sync, SyncReport};
-use crate::sync::path_filter::is_valid_blob_remote_key;
+use crate::sync::engine::{run_incremental_sync_with_cache, SyncReport};
+#[cfg(test)]
+use crate::sync::engine::run_incremental_sync;
+use crate::sync::path_filter::{is_valid_blob_remote_key, SyncHashCache};
+use crate::sync::preview::{
+    build_item_detail, build_pending_sync_zip_artifact, commit_pending_plan_with_provider,
+    prepare_sync_plan_with_provider, PendingSyncItemDetail, PendingSyncPlan, PendingSyncSummary,
+    PreviewLimits, SyncPrepareOutcome,
+};
 use crate::sync::webdav::WebDavProvider;
+use crate::transfer::StagedExportArtifact;
 
 const DEFAULT_PRUNE_GRACE_HOURS: u64 = 24;
 const MAX_PRUNE_GRACE_HOURS: u64 = 8760;
@@ -94,6 +103,8 @@ pub struct SyncStatusSnapshot {
     pub conflict_count: usize,
     pub consecutive_failures: u32,
     pub next_retry_after: Option<DateTime<Utc>>,
+    pub has_pending_pull: bool,
+    pub pending_pull_count: usize,
 }
 
 struct SyncActivityGuard {
@@ -114,6 +125,8 @@ impl Drop for SyncActivityGuard {
 pub struct SyncManager {
     run_lock: Arc<Mutex<()>>,
     activity: Arc<(Mutex<bool>, Condvar)>,
+    hash_cache: Arc<Mutex<SyncHashCache>>,
+    pending_plan: Arc<Mutex<Option<PendingSyncPlan>>>,
 }
 
 impl SyncManager {
@@ -121,7 +134,38 @@ impl SyncManager {
         Self {
             run_lock: Arc::new(Mutex::new(())),
             activity: Arc::new((Mutex::new(false), Condvar::new())),
+            hash_cache: Arc::new(Mutex::new(SyncHashCache::new())),
+            pending_plan: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn clear_pending_plan_inner(&self) {
+        let mut guard = self
+            .pending_plan
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+
+    fn build_webdav_provider(&self, store: &WorkspaceStore) -> PaperkiteResult<WebDavProvider> {
+        let cfg = store.load_sync_config()?;
+        if !cfg.enabled || !cfg.is_configured() {
+            return Err(PaperkiteError::InvalidInput(
+                "请先在同步设置中启用并配置 WebDAV".into(),
+            ));
+        }
+        let creds = SystemCredentialStore;
+        let password = creds
+            .get_password(&cfg.credential_account())?
+            .ok_or_else(|| {
+                PaperkiteError::Sync("系统安全凭证库中未找到 WebDAV 密码，请重新保存配置".into())
+            })?;
+        WebDavProvider::new(
+            cfg.endpoint,
+            cfg.remote_base_path,
+            cfg.username,
+            password,
+        )
     }
 
     fn mark_active(&self) -> SyncActivityGuard {
@@ -156,7 +200,9 @@ impl SyncManager {
             .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
         let _active = self.mark_active();
         let creds = SystemCredentialStore;
-        store.save_sync_config(input, &creds)
+        let view = store.save_sync_config(input, &creds)?;
+        self.clear_pending_plan_inner();
+        Ok(view)
     }
 
     pub fn reset_sync_baseline(&self, store: &WorkspaceStore) -> PaperkiteResult<()> {
@@ -165,6 +211,7 @@ impl SyncManager {
             .lock()
             .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
         let _active = self.mark_active();
+        self.clear_pending_plan_inner();
         store.reset_sync_baseline()
     }
 
@@ -219,9 +266,19 @@ impl SyncManager {
         let cfg = store.load_sync_config()?;
         let state = store.load_sync_state()?;
         let conflicts = conflict::list_conflicts(store, None)?;
+        let pending_pull_count = {
+            let guard = self
+                .pending_plan
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|p| p.summary.items.len()).unwrap_or(0)
+        };
+        let has_pending_pull = pending_pull_count > 0;
         let configured = cfg.is_configured();
         let status_str = if !cfg.enabled || !configured {
             "unconfigured"
+        } else if has_pending_pull {
+            "pending_pull"
         } else if !conflicts.is_empty() {
             "conflict"
         } else if state
@@ -245,6 +302,8 @@ impl SyncManager {
             conflict_count: conflicts.len(),
             consecutive_failures: state.consecutive_failures,
             next_retry_after: state.next_retry_after,
+            has_pending_pull,
+            pending_pull_count,
         })
     }
 
@@ -290,8 +349,20 @@ impl SyncManager {
             password,
         )?;
 
-        match run_incremental_sync(store, &provider, &device.device_id) {
-            Ok(report) => Ok(report),
+        let mut hash_cache_guard = self
+            .hash_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match run_incremental_sync_with_cache(
+            store,
+            &provider,
+            &device.device_id,
+            Some(&mut hash_cache_guard),
+        ) {
+            Ok(report) => {
+                self.clear_pending_plan_inner();
+                Ok(report)
+            }
             Err(err) => {
                 local_state.consecutive_failures = local_state.consecutive_failures.saturating_add(1);
                 let backoff_secs = match &err {
@@ -306,6 +377,312 @@ impl SyncManager {
                 Err(err)
             }
         }
+    }
+
+    pub fn prepare_sync_plan(
+        &self,
+        store: &WorkspaceStore,
+        force: bool,
+        skip_pull_if_pending: bool,
+    ) -> PaperkiteResult<SyncPrepareOutcome> {
+        let _guard = self
+            .run_lock
+            .lock()
+            .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        let _active = self.mark_active();
+
+        let cfg = store.load_sync_config()?;
+        if !cfg.enabled || !cfg.is_configured() {
+            return Err(PaperkiteError::InvalidInput(
+                "请先在同步设置中启用并配置 WebDAV".into(),
+            ));
+        }
+
+        let mut local_state = store.load_sync_state()?;
+        if !force {
+            if let Some(until) = local_state.next_retry_after {
+                if until > Utc::now() {
+                    let wait = (until - Utc::now()).num_seconds().max(1) as u64;
+                    return Err(PaperkiteError::RateLimited {
+                        retry_after_secs: wait,
+                        message: format!("同步正在退避冷却中，约 {wait} 秒后自动重试"),
+                    });
+                }
+            }
+        }
+
+        let provider = self.build_webdav_provider(store)?;
+        let device = store.get_or_create_device_info()?;
+        let mut hash_cache_guard = self
+            .hash_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        match prepare_sync_plan_with_provider(
+            store,
+            &provider,
+            &device.device_id,
+            cfg.confirm_before_pull,
+            skip_pull_if_pending,
+            Some(&mut hash_cache_guard),
+            PreviewLimits::default(),
+        ) {
+            Ok((outcome, plan_opt)) => {
+                if let Some(plan) = plan_opt {
+                    let mut plan_guard = self
+                        .pending_plan
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    *plan_guard = Some(plan);
+                } else if matches!(outcome, SyncPrepareOutcome::Completed { .. }) {
+                    self.clear_pending_plan_inner();
+                }
+                Ok(outcome)
+            }
+            Err(err) => {
+                local_state.consecutive_failures =
+                    local_state.consecutive_failures.saturating_add(1);
+                let backoff_secs = match &err {
+                    PaperkiteError::RateLimited {
+                        retry_after_secs, ..
+                    } => (*retry_after_secs).clamp(1, 3600),
+                    _ => (10u64 << local_state.consecutive_failures.min(5)).min(300),
+                };
+                local_state.next_retry_after =
+                    Utc::now().checked_add_signed(Duration::seconds(backoff_secs as i64));
+                let _ = store.save_sync_state(&local_state);
+                Err(err)
+            }
+        }
+    }
+
+    pub fn get_pending_sync_summary(&self) -> Option<PendingSyncSummary> {
+        let guard = self
+            .pending_plan
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|p| p.summary.clone())
+    }
+
+    pub fn get_pending_sync_item_detail(
+        &self,
+        store: &WorkspaceStore,
+        plan_id: &str,
+        rel_path: &str,
+    ) -> PaperkiteResult<PendingSyncItemDetail> {
+        // Short lock: extract item metadata & cached bytes without holding any lock over network I/O
+        let (meta, cached_opt) = {
+            let guard = self
+                .pending_plan
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(plan) = guard.as_ref() else {
+                return Err(PaperkiteError::SyncPlanStale(
+                    "待确认的同步预览计划已失效，请重新同步".into(),
+                ));
+            };
+            if plan.plan_id != plan_id {
+                return Err(PaperkiteError::SyncPlanStale(
+                    "同步预览计划已更新，请查看最新变更列表".into(),
+                ));
+            }
+            let meta = plan.items_meta.get(rel_path).cloned().ok_or_else(|| {
+                PaperkiteError::NotFound(format!("未在待同步列表中找到文件: {rel_path}"))
+            })?;
+            let cached = plan.cached_remote_bytes.get(rel_path).cloned();
+            (meta, cached)
+        };
+
+        let remote_bytes_opt = match cached_opt {
+            Some(bytes) => Some(bytes),
+            None => {
+                if let Some(re) = meta.remote_entry.as_ref() {
+                    if meta.is_binary {
+                        None
+                    } else {
+                        let provider = self.build_webdav_provider(store)?;
+                        let remote_key =
+                            crate::sync::engine::resolve_download_remote_key(rel_path, re)?;
+                        let bytes = provider.download_file(&remote_key)?;
+                        crate::sync::engine::verify_downloaded_sha256(
+                            rel_path, &bytes, &re.sha256,
+                        )?;
+                        crate::sync::engine::validate_downloaded_json_if_applicable(
+                            rel_path, &bytes,
+                        )?;
+                        let mut guard = self
+                            .pending_plan
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if let Some(plan) = guard.as_mut() {
+                            if plan.plan_id == plan_id {
+                                plan.cached_remote_bytes
+                                    .insert(rel_path.to_string(), bytes.clone());
+                                if let Some(item_summary) =
+                                    plan.summary.items.iter_mut().find(|i| i.rel_path == rel_path)
+                                {
+                                    item_summary.content_cached = true;
+                                }
+                            }
+                        }
+                        Some(bytes)
+                    }
+                } else {
+                    None
+                }
+            }
+        };
+
+        build_item_detail(store, &meta, remote_bytes_opt.as_deref())
+    }
+
+    pub fn commit_sync_plan(
+        &self,
+        store: &WorkspaceStore,
+        plan_id: &str,
+    ) -> PaperkiteResult<SyncReport> {
+        let _guard = self
+            .run_lock
+            .lock()
+            .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        let _active = self.mark_active();
+
+        let plan = {
+            let mut plan_guard = self
+                .pending_plan
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match plan_guard.as_ref() {
+                Some(p) if p.plan_id == plan_id => plan_guard.take(),
+                _ => None,
+            }
+        }
+        .ok_or_else(|| {
+            PaperkiteError::SyncPlanStale("待确认的同步预览计划已失效，请重新同步".into())
+        })?;
+
+        let result = (|| -> PaperkiteResult<SyncReport> {
+            let provider = self.build_webdav_provider(store)?;
+            let device = store.get_or_create_device_info()?;
+            let mut hash_cache_guard = self
+                .hash_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+
+            commit_pending_plan_with_provider(
+                store,
+                &provider,
+                &device.device_id,
+                &plan,
+                Some(&mut hash_cache_guard),
+            )
+        })();
+
+        match result {
+            Ok(report) => Ok(report),
+            Err(err) => {
+                if !matches!(err, PaperkiteError::SyncPlanStale(_)) {
+                    let mut plan_guard = self
+                        .pending_plan
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if plan_guard.is_none() {
+                        *plan_guard = Some(plan);
+                    }
+                    if let Ok(mut local_state) = store.load_sync_state() {
+                        local_state.consecutive_failures =
+                            local_state.consecutive_failures.saturating_add(1);
+                        let backoff_secs = match &err {
+                            PaperkiteError::RateLimited {
+                                retry_after_secs, ..
+                            } => (*retry_after_secs).clamp(1, 3600),
+                            _ => (10u64 << local_state.consecutive_failures.min(5)).min(300),
+                        };
+                        local_state.next_retry_after =
+                            Utc::now().checked_add_signed(Duration::seconds(backoff_secs as i64));
+                        let _ = store.save_sync_state(&local_state);
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fn build_pending_sync_zip(
+        &self,
+        store: &WorkspaceStore,
+        plan_id: &str,
+    ) -> PaperkiteResult<StagedExportArtifact> {
+        // Snapshot lightweight plan state without holding locks across potential lightweight downloads
+        let (summary, items_meta, cached_remote_bytes, need_provider) = {
+            let guard = self
+                .pending_plan
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(plan) = guard.as_ref() else {
+                return Err(PaperkiteError::SyncPlanStale(
+                    "待确认的同步预览计划已失效，请重新同步".into(),
+                ));
+            };
+            if plan.plan_id != plan_id {
+                return Err(PaperkiteError::SyncPlanStale(
+                    "同步预览计划已更新，请重新打开预览后再另存".into(),
+                ));
+            }
+            let need_prov = plan.items_meta.values().any(|meta| {
+                meta.remote_entry.is_some() && !plan.cached_remote_bytes.contains_key(&meta.rel_path)
+            });
+            (
+                plan.summary.clone(),
+                plan.items_meta.clone(),
+                plan.cached_remote_bytes.clone(),
+                need_prov,
+            )
+        };
+
+        let provider_opt = if need_provider {
+            Some(self.build_webdav_provider(store)?)
+        } else {
+            None
+        };
+
+        build_pending_sync_zip_artifact(
+            store,
+            &summary,
+            &items_meta,
+            &cached_remote_bytes,
+            provider_opt.as_ref().map(|p| p as &dyn SyncProvider),
+        )
+    }
+
+    pub fn cancel_sync_plan(
+        &self,
+        store: &WorkspaceStore,
+        plan_id: Option<&str>,
+        disable_auto_sync: bool,
+    ) -> PaperkiteResult<SyncConfigView> {
+        let _guard = self
+            .run_lock
+            .lock()
+            .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        {
+            let mut guard = self
+                .pending_plan
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let should_clear = match (guard.as_ref(), plan_id) {
+                (Some(_), None) => true,
+                (Some(p), Some(target)) => p.plan_id == target,
+                (None, _) => false,
+            };
+            if should_clear {
+                *guard = None;
+            }
+        }
+        if disable_auto_sync {
+            store.disable_auto_sync()?;
+        }
+        self.get_config(store)
     }
 
     pub fn list_conflicts(
@@ -420,7 +797,9 @@ impl SyncManager {
             cfg.username,
             password,
         )?;
-        clear_remote_sync_data_impl(store, &provider, &cfg.remote_base_path)
+        let res = clear_remote_sync_data_impl(store, &provider, &cfg.remote_base_path)?;
+        self.clear_pending_plan_inner();
+        Ok(res)
     }
 }
 
@@ -733,6 +1112,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -1726,6 +2106,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -1748,6 +2129,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -1785,6 +2167,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -2446,6 +2829,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -2469,6 +2853,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -2494,6 +2879,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -2518,6 +2904,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -2541,6 +2928,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -2568,6 +2956,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -2585,6 +2974,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -2609,6 +2999,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -2630,6 +3021,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -3103,6 +3495,7 @@ mod tests {
                 clear_password: false,
                 auto_sync: true,
                 sync_on_typing: true,
+                    confirm_before_pull: true,
                 debounce_secs: 15,
                 min_interval_secs: 60,
             },
@@ -3122,6 +3515,7 @@ mod tests {
                     clear_password: false,
                     auto_sync: true,
                     sync_on_typing: true,
+                    confirm_before_pull: true,
                     debounce_secs: 15,
                     min_interval_secs: 60,
                 },
@@ -3182,5 +3576,421 @@ mod tests {
         assert!(cloud.fetch_manifest().unwrap().is_some());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preview_sync_pure_local_upload_completes_silently_without_pending_plan() {
+        let root = std::env::temp_dir().join(format!("pk_prev_upload_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        store
+            .create_chapter(&book.id, None, "第一章".into(), Some("本地新建正文".into()))
+            .unwrap();
+
+        let cloud = MockCloud::default();
+        let (outcome, plan_opt) = prepare_sync_plan_with_provider(
+            &store,
+            &cloud,
+            "dev_a",
+            true,
+            false,
+            None,
+            PreviewLimits::default(),
+        )
+        .unwrap();
+
+        assert!(plan_opt.is_none());
+        match outcome {
+            SyncPrepareOutcome::Completed { report } => {
+                assert!(report.uploaded >= 3);
+                assert_eq!(report.downloaded, 0);
+            }
+            other => panic!("expected Completed for pure local upload, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preview_sync_stages_remote_changes_without_disk_mutation_and_commits_cleanly() {
+        let root_a = std::env::temp_dir().join(format!("pk_prev_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("pk_prev_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+
+        let cloud = MockCloud::default();
+
+        // Device A initializes a book with 2 chapters and syncs
+        let book = store_a
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch1 = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("第一行\n第二行".into()))
+            .unwrap();
+        let ch2 = store_a
+            .create_chapter(&book.id, None, "第二章".into(), Some("待删除章节".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Device A modifies ch1, deletes ch2, and adds ch3
+        store_a
+            .save_chapter(&book.id, &ch1.id, "第一行\n修改后的第二行\n新增第三行".into())
+            .unwrap();
+        store_a.move_chapter_to_trash(&book.id, &ch2.id).unwrap();
+        let ch3 = store_a
+            .create_chapter(&book.id, None, "第三章".into(), Some("全新章节内容".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+
+        // Device B prepares sync preview -> must NOT touch local disk yet
+        let (outcome, plan_opt) = prepare_sync_plan_with_provider(
+            &store_b,
+            &cloud,
+            "dev_b",
+            true,
+            false,
+            None,
+            PreviewLimits::default(),
+        )
+        .unwrap();
+
+        let plan = plan_opt.expect("expected pending sync plan");
+        let summary = match outcome {
+            SyncPrepareOutcome::Pending { summary } => summary,
+            other => panic!("expected Pending outcome, got {other:?}"),
+        };
+
+        assert!(!summary.lightweight_mode);
+        assert!(summary.add_count >= 1);
+        assert!(summary.modify_count >= 1);
+        assert!(summary.delete_count >= 1);
+
+        let ch1_rel = format!("books/{}/chapters/{}.txt", book.id, ch1.id);
+        let ch2_rel = format!("books/{}/chapters/{}.txt", book.id, ch2.id);
+        let ch3_rel = format!("books/{}/chapters/{}.txt", book.id, ch3.id);
+
+        let ch1_item = summary.items.iter().find(|i| i.rel_path == ch1_rel).unwrap();
+        assert_eq!(ch1_item.title, "第一章");
+        assert_eq!(ch1_item.book_title.as_deref(), Some("测试作品"));
+        assert_eq!(ch1_item.action, crate::sync::preview::PendingSyncAction::Modify);
+        assert_eq!(ch1_item.added_lines, Some(2));
+        assert_eq!(ch1_item.deleted_lines, Some(1));
+
+        let ch2_item = summary.items.iter().find(|i| i.rel_path == ch2_rel).unwrap();
+        assert_eq!(ch2_item.action, crate::sync::preview::PendingSyncAction::Delete);
+
+        let ch3_item = summary.items.iter().find(|i| i.rel_path == ch3_rel).unwrap();
+        assert_eq!(ch3_item.title, "第三章");
+        assert_eq!(ch3_item.action, crate::sync::preview::PendingSyncAction::Add);
+
+        // Verify local disk on Device B is completely untouched before commit
+        assert_eq!(
+            store_b.read_chapter(&book.id, &ch1.id).unwrap().content,
+            "第一行\n第二行"
+        );
+        assert!(store_b.read_chapter(&book.id, &ch2.id).is_ok());
+        assert!(store_b.read_chapter(&book.id, &ch3.id).is_err());
+
+        // Inspect detail before commit
+        let detail = build_item_detail(
+            &store_b,
+            plan.items_meta.get(&ch1_rel).unwrap(),
+            plan.cached_remote_bytes.get(&ch1_rel).map(|v| v.as_slice()),
+        )
+        .unwrap();
+        assert_eq!(detail.local_content, "第一行\n第二行");
+        assert_eq!(detail.remote_content, "第一行\n修改后的第二行\n新增第三行");
+
+        // Commit plan -> applies changes atomically and creates pre-sync snapshot
+        let report =
+            commit_pending_plan_with_provider(&store_b, &cloud, "dev_b", &plan, None).unwrap();
+        assert!(report.downloaded >= 2);
+        assert!(report.deleted_local >= 1);
+        assert_eq!(
+            store_b.read_chapter(&book.id, &ch1.id).unwrap().content,
+            "第一行\n修改后的第二行\n新增第三行"
+        );
+        assert_eq!(
+            store_b.read_chapter(&book.id, &ch3.id).unwrap().content,
+            "全新章节内容"
+        );
+        let snaps = store_b.list_snapshots(&book.id, &ch1.id).unwrap();
+        assert!(snaps.iter().any(|s| s.reason == "pre-sync"));
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn preview_sync_rejects_stale_plan_and_supports_lightweight_degradation() {
+        let root_a = std::env::temp_dir().join(format!("pk_prev_stale_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("pk_prev_stale_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+
+        let cloud = MockCloud::default();
+        let book = store_a
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch1 = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("初始版本".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Remote changes from Device A
+        store_a
+            .save_chapter(&book.id, &ch1.id, "远端版本一，内容超过阈值用于触发轻量模式".into())
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+
+        // Prepare with tiny byte limit to force lightweight manifest degradation
+        let (outcome, plan_opt) = prepare_sync_plan_with_provider(
+            &store_b,
+            &cloud,
+            "dev_b",
+            true,
+            false,
+            None,
+            PreviewLimits {
+                max_bytes: 10,
+                max_files: 500,
+            },
+        )
+        .unwrap();
+        let plan = plan_opt.expect("expected lightweight pending plan");
+        let summary = match outcome {
+            SyncPrepareOutcome::Pending { summary } => summary,
+            other => panic!("expected Pending, got {other:?}"),
+        };
+        assert!(summary.lightweight_mode);
+        assert!(summary.degraded_reason.is_some());
+
+        let ch1_rel = format!("books/{}/chapters/{}.txt", book.id, ch1.id);
+        let ch1_summary = summary.items.iter().find(|i| i.rel_path == ch1_rel).unwrap();
+        assert_eq!(ch1_summary.title, "第一章");
+        assert!(!ch1_summary.content_cached);
+
+        // Another device pushes newer revision while preview modal is open
+        store_a
+            .save_chapter(&book.id, &ch1.id, "远端版本二".into())
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+
+        // Committing the stale plan must fail with SyncPlanStale and leave Device B disk untouched
+        let err = commit_pending_plan_with_provider(&store_b, &cloud, "dev_b", &plan, None);
+        assert!(matches!(err, Err(PaperkiteError::SyncPlanStale(_))));
+        assert_eq!(
+            store_b.read_chapter(&book.id, &ch1.id).unwrap().content,
+            "初始版本"
+        );
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn preview_sync_export_zip_and_skip_pull_and_disable_auto_sync_leave_workspace_intact() {
+        let root_a = std::env::temp_dir().join(format!("pk_prev_zip_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("pk_prev_zip_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+        let creds = MemoryCredentialStore::default();
+
+        store_b
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: "https://dav.example.com/dav".into(),
+                    remote_base_path: "Paperkite".into(),
+                    username: "user@example.com".into(),
+                    password: Some("pw".into()),
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    confirm_before_pull: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+
+        let cloud = MockCloud::default();
+        let book = store_a
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch1 = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("旧内容".into()))
+            .unwrap();
+        let ch2 = store_a
+            .create_chapter(&book.id, None, "待删章".into(), Some("旧待删".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Remote modifies ch1, deletes ch2, adds two chapters with duplicate title "重复章"
+        store_a
+            .save_chapter(&book.id, &ch1.id, "云端新内容".into())
+            .unwrap();
+        store_a.move_chapter_to_trash(&book.id, &ch2.id).unwrap();
+        store_a
+            .create_chapter(&book.id, None, "重复章".into(), Some("重复正文一".into()))
+            .unwrap();
+        store_a
+            .create_chapter(&book.id, None, "重复章".into(), Some("重复正文二".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+
+        // Leave/background skip_pull_if_pending returns SkippedPendingPull without mutating disk
+        let (skip_out, skip_plan) = prepare_sync_plan_with_provider(
+            &store_b,
+            &cloud,
+            "dev_b",
+            true,
+            true,
+            None,
+            PreviewLimits::default(),
+        )
+        .unwrap();
+        assert!(skip_plan.is_none());
+        assert!(matches!(
+            skip_out,
+            SyncPrepareOutcome::SkippedPendingPull { change_count, .. } if change_count >= 4
+        ));
+
+        // Prepare normal preview & build readable ZIP
+        let (_, plan_opt) = prepare_sync_plan_with_provider(
+            &store_b,
+            &cloud,
+            "dev_b",
+            true,
+            false,
+            None,
+            PreviewLimits::default(),
+        )
+        .unwrap();
+        let plan = plan_opt.expect("expected pending plan");
+        let artifact = build_pending_sync_zip_artifact(
+            &store_b,
+            &plan.summary,
+            &plan.items_meta,
+            &plan.cached_remote_bytes,
+            Some(&cloud),
+        )
+        .unwrap();
+
+        let file = fs::File::open(&artifact.staging_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut names: Vec<String> = Vec::new();
+        for i in 0..archive.len() {
+            names.push(archive.by_index(i).unwrap().name().to_string());
+        }
+        assert!(names.iter().any(|n| n == "变更摘要.txt"));
+        assert!(names.iter().any(|n| n == "测试作品/修改/第一章.txt"));
+        assert!(names.iter().any(|n| n == "测试作品/新增/重复章.txt"));
+        assert!(names.iter().any(|n| n == "测试作品/新增/重复章 (2).txt"));
+        assert!(names.iter().any(|n| n == "测试作品/云端已删除清单.txt"));
+
+        // Local workspace remains completely untouched
+        assert_eq!(store_b.read_chapter(&book.id, &ch1.id).unwrap().content, "旧内容");
+        assert!(store_b.read_chapter(&book.id, &ch2.id).is_ok());
+
+        // disable_auto_sync switches to manual-only while preserving enabled=true and config
+        store_b.disable_auto_sync().unwrap();
+        let cfg = store_b.load_sync_config().unwrap();
+        assert!(cfg.enabled);
+        assert!(!cfg.auto_sync);
+        assert_eq!(cfg.endpoint, "https://dav.example.com/dav");
+
+        let _ = fs::remove_file(&artifact.staging_path);
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn preview_sync_triggers_lightweight_on_max_files_and_preserves_plan_on_transient_commit_failure() {
+        let root_a = std::env::temp_dir().join(format!("pk_prev_f_a_{}", ulid::Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("pk_prev_f_b_{}", ulid::Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+
+        let cloud = MockCloud::default();
+        let book = store_a
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch1 = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("正文一".into()))
+            .unwrap();
+        let _ch2 = store_a
+            .create_chapter(&book.id, None, "第二章".into(), Some("正文二".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+
+        // Exceed max_files limit -> triggers lightweight mode
+        let (outcome, plan_opt) = prepare_sync_plan_with_provider(
+            &store_b,
+            &cloud,
+            "dev_b",
+            true,
+            false,
+            None,
+            PreviewLimits {
+                max_bytes: 48 * 1024 * 1024,
+                max_files: 1,
+            },
+        )
+        .unwrap();
+        let plan = plan_opt.expect("expected lightweight pending plan");
+        assert!(matches!(
+            outcome,
+            SyncPrepareOutcome::Pending { ref summary } if summary.lightweight_mode && summary.degraded_reason.is_some()
+        ));
+
+        let ch1_rel = format!("books/{}/chapters/{}.txt", book.id, ch1.id);
+        assert!(!plan.cached_remote_bytes.contains_key(&ch1_rel));
+
+        // On-demand detail fetches single item cleanly
+        let meta = plan.items_meta.get(&ch1_rel).unwrap();
+        let remote_key = crate::sync::engine::resolve_download_remote_key(
+            &ch1_rel,
+            meta.remote_entry.as_ref().unwrap(),
+        )
+        .unwrap();
+        let remote_bytes = cloud.download_file(&remote_key).unwrap();
+        let detail = build_item_detail(&store_b, meta, Some(&remote_bytes)).unwrap();
+        assert_eq!(detail.remote_content, "正文一");
+
+        // Commit failure due to non-stale error (e.g. missing WebDAV credentials/config) must preserve pending_plan
+        let manager = SyncManager::new();
+        let plan_id = plan.plan_id.clone();
+        {
+            let mut guard = manager.pending_plan.lock().unwrap();
+            *guard = Some(plan);
+        }
+        let err = manager.commit_sync_plan(&store_b, &plan_id);
+        assert!(err.is_err());
+        assert!(!matches!(err, Err(PaperkiteError::SyncPlanStale(_))));
+        // Plan is still intact so user can retry or export ZIP
+        let summary_after = manager.get_pending_sync_summary();
+        assert_eq!(
+            summary_after.as_ref().map(|s| s.plan_id.as_str()),
+            Some(plan_id.as_str())
+        );
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
     }
 }

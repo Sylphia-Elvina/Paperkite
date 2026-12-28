@@ -131,7 +131,9 @@ function handleDocumentPointerDown(event: PointerEvent) {
 
 function handleWindowKeyDown(event: KeyboardEvent) {
   if (event.key === "Escape") {
+    event.preventDefault();
     event.stopPropagation();
+    event.stopImmediatePropagation();
     closeEditor();
   }
 }
@@ -333,7 +335,7 @@ onBeforeUnmount(() => {
 
 .chip-popover {
   position: fixed;
-  z-index: 140;
+  z-index: 280;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);

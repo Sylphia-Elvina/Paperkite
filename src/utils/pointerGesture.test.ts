@@ -20,6 +20,13 @@ describe("isPrimaryPointerEvent", () => {
     expect(isPrimaryPointerEvent({ pointerType: "mouse", button: 1 })).toBe(false);
     expect(isPrimaryPointerEvent({ pointerType: "mouse", button: 2 })).toBe(false);
   });
+
+  it("rejects non-primary pointers across all pointer types", () => {
+    expect(isPrimaryPointerEvent({ pointerType: "touch", isPrimary: false })).toBe(false);
+    expect(isPrimaryPointerEvent({ pointerType: "pen", isPrimary: false })).toBe(false);
+    expect(isPrimaryPointerEvent({ pointerType: "mouse", button: 0, isPrimary: false })).toBe(false);
+    expect(isPrimaryPointerEvent({ pointerType: "touch", isPrimary: true })).toBe(true);
+  });
 });
 
 describe("computePointerDelta", () => {
@@ -96,6 +103,17 @@ describe("createClickSuppressor", () => {
     // Consume cancels pending timeout cleanly
     suppressor.suppress();
     expect(suppressor.consume()).toBe(true);
+    expect(suppressor.shouldSuppress()).toBe(false);
+  });
+
+  it("defaults timeout mode suppression window to 180ms", () => {
+    vi.useFakeTimers();
+    const suppressor = createClickSuppressor("timeout");
+
+    suppressor.suppress();
+    vi.advanceTimersByTime(179);
+    expect(suppressor.shouldSuppress()).toBe(true);
+    vi.advanceTimersByTime(1);
     expect(suppressor.shouldSuppress()).toBe(false);
   });
 });

@@ -289,4 +289,37 @@ describe("IME composition & RAF lifecycle guards", () => {
     for (const cb of cbs) cb();
     expect(updateSpy).not.toHaveBeenCalled();
   });
+
+  it("returns empty decorations when visibleRanges is empty instead of scanning the full doc", () => {
+    const ext = createPrivacyModeExtension({
+      active: true,
+      fadeEnabled: true,
+      blurEnabled: false,
+      focusScope: "paragraph",
+    }) as unknown[];
+    const configField = ext[0];
+    const pluginSpec = ext[3] as unknown as {
+      create: (
+        view: EditorView,
+      ) => { decorations: { size: number }; destroy: () => void };
+    };
+
+    const dom = createFakeDomTarget();
+    const state = EditorState.create({
+      doc: "第一段。\n\n第二段。\n\n第三段。",
+      extensions: [configField as never],
+    });
+    const fakeView = {
+      state,
+      contentDOM: dom,
+      visibleRanges: [],
+      composing: false,
+      hasFocus: true,
+      update: vi.fn(),
+    } as unknown as EditorView;
+
+    const instance = pluginSpec.create(fakeView);
+    expect(instance.decorations.size).toBe(0);
+    instance.destroy();
+  });
 });

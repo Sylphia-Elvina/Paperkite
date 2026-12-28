@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
@@ -7,7 +7,20 @@ use crate::error::PaperkiteResult;
 use crate::storage::snapshot::parse_outline_scope_key;
 use crate::storage::validate_id;
 use crate::sync::conflict::is_conflict_filename;
-use crate::util::sha256_hex;
+use crate::util::sha256_file_hex;
+
+/// Conservative safety window so same-second filesystem edits or clock skew never hit stale hashes.
+const HASH_CACHE_SAFE_AGE_SECS: i64 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncHashCacheEntry {
+    pub size: u64,
+    pub mtime_secs: i64,
+    pub mtime_nanos: u32,
+    pub sha256: String,
+}
+
+pub type SyncHashCache = HashMap<String, SyncHashCacheEntry>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct LocalFileSnapshot {
@@ -91,10 +104,36 @@ fn is_allowed_image_filename(name: &str, prefix: &str) -> bool {
     )
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn walk_sync_files(
     root: &Path,
     dir: &Path,
     out: &mut BTreeMap<String, LocalFileSnapshot>,
+) -> PaperkiteResult<()> {
+    walk_sync_files_with_cache(root, dir, out, None)
+}
+
+pub(crate) fn walk_sync_files_with_cache(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, LocalFileSnapshot>,
+    mut cache: Option<&mut SyncHashCache>,
+) -> PaperkiteResult<()> {
+    let now = Utc::now();
+    walk_sync_files_inner(root, dir, out, cache.as_deref_mut(), now)?;
+    if let Some(map) = cache {
+        map.retain(|rel, _| out.contains_key(rel));
+    }
+    Ok(())
+}
+
+fn walk_sync_files_inner(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, LocalFileSnapshot>,
+    mut cache: Option<&mut SyncHashCache>,
+    now: DateTime<Utc>,
 ) -> PaperkiteResult<()> {
     if !dir.exists() {
         return Ok(());
@@ -107,7 +146,7 @@ pub(crate) fn walk_sync_files(
             continue;
         }
         if path.is_dir() {
-            walk_sync_files(root, &path, out)?;
+            walk_sync_files_inner(root, &path, out, cache.as_deref_mut(), now)?;
         } else if path.is_file() {
             if let Ok(rel) = path.strip_prefix(root) {
                 let rel_posix = rel
@@ -118,19 +157,53 @@ pub(crate) fn walk_sync_files(
                 if !is_syncable_rel_path(&rel_posix) {
                     continue;
                 }
-                let bytes = fs::read(&path)?;
                 let meta = fs::metadata(&path)?;
-                let updated_at = meta
-                    .modified()
-                    .map(DateTime::<Utc>::from)
-                    .unwrap_or_else(|_| Utc::now());
+                let file_size = meta.len();
+                let modified_opt = meta.modified().ok().map(DateTime::<Utc>::from);
+                let updated_at = modified_opt.unwrap_or(now);
+
+                let cached_hit = modified_opt.and_then(|mtime| {
+                    let age_secs = now.signed_duration_since(mtime).num_seconds();
+                    if age_secs < HASH_CACHE_SAFE_AGE_SECS {
+                        return None;
+                    }
+                    let entry = cache.as_deref()?.get(&rel_posix)?;
+                    if entry.size == file_size
+                        && entry.mtime_secs == mtime.timestamp()
+                        && entry.mtime_nanos == mtime.timestamp_subsec_nanos()
+                    {
+                        Some(entry.sha256.clone())
+                    } else {
+                        None
+                    }
+                });
+
+                let (sha256, size) = match cached_hit {
+                    Some(hit) => (hit, file_size),
+                    None => {
+                        let (computed, read_len) = sha256_file_hex(&path)?;
+                        if let (Some(map), Some(mtime)) = (cache.as_deref_mut(), modified_opt) {
+                            map.insert(
+                                rel_posix.clone(),
+                                SyncHashCacheEntry {
+                                    size: read_len,
+                                    mtime_secs: mtime.timestamp(),
+                                    mtime_nanos: mtime.timestamp_subsec_nanos(),
+                                    sha256: computed.clone(),
+                                },
+                            );
+                        }
+                        (computed, read_len)
+                    }
+                };
+
                 out.insert(
                     rel_posix,
                     LocalFileSnapshot {
                         abs_path: path,
-                        sha256: sha256_hex(&bytes),
+                        sha256,
                         updated_at,
-                        size: bytes.len() as u64,
+                        size,
                     },
                 );
             }
@@ -273,5 +346,53 @@ mod tests {
         assert!(rel_to_abs(root, "books\\bk_1\\book.json").is_err());
         assert!(rel_to_abs(root, "books/C:/chapters/evil.txt").is_err());
         assert!(rel_to_abs(root, "books/bk_1/chapters/ch_1.txt:ads").is_err());
+    }
+
+    #[test]
+    fn walk_sync_files_with_cache_skips_same_second_and_hits_aged_entries() {
+        let dir = std::env::temp_dir().join(format!("pk_hash_cache_{}", ulid::Ulid::new()));
+        fs::create_dir_all(&dir).unwrap();
+        let ws_path = dir.join("workspace.json");
+        fs::write(&ws_path, br#"{"books":[]}"#).unwrap();
+
+        let mut cache = SyncHashCache::new();
+        let mut out1 = BTreeMap::new();
+        walk_sync_files_with_cache(&dir, &dir, &mut out1, Some(&mut cache)).unwrap();
+        let expected_hash = crate::util::sha256_hex(br#"{"books":[]}"#);
+        assert_eq!(out1["workspace.json"].sha256, expected_hash);
+        assert!(cache.contains_key("workspace.json"));
+
+        // Negative test: poison cache hash while file was just modified (< 2s ago) -> must recompute, NOT trust stale cache
+        if let Some(entry) = cache.get_mut("workspace.json") {
+            entry.sha256 = "stale_poisoned_hash".to_string();
+        }
+        let mut out2 = BTreeMap::new();
+        walk_sync_files_with_cache(&dir, &dir, &mut out2, Some(&mut cache)).unwrap();
+        assert_eq!(out2["workspace.json"].sha256, expected_hash);
+
+        // Positive test: when `now` is > 2s ahead of mtime, matching (size, mtime) hits cache directly
+        let meta = fs::metadata(&ws_path).unwrap();
+        let mtime = DateTime::<Utc>::from(meta.modified().unwrap());
+        cache.insert(
+            "workspace.json".to_string(),
+            SyncHashCacheEntry {
+                size: meta.len(),
+                mtime_secs: mtime.timestamp(),
+                mtime_nanos: mtime.timestamp_subsec_nanos(),
+                sha256: "cached_fast_path_hash".to_string(),
+            },
+        );
+        let mut out3 = BTreeMap::new();
+        walk_sync_files_inner(
+            &dir,
+            &dir,
+            &mut out3,
+            Some(&mut cache),
+            mtime + chrono::Duration::seconds(10),
+        )
+        .unwrap();
+        assert_eq!(out3["workspace.json"].sha256, "cached_fast_path_hash");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

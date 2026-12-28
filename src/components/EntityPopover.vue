@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ArrowUpRight, Pencil } from "@lucide/vue";
 import type { EntityCard } from "@/types/models";
 import { resolveEntityIcon } from "@/utils/entityIcons";
@@ -16,23 +16,60 @@ const emit = defineEmits<{
   (e: "mouseleave"): void;
 }>();
 
+const popoverRef = ref<HTMLElement | null>(null);
+const measuredWidth = ref(300);
+const measuredHeight = ref(230);
+
+function measurePopover() {
+  const el = popoverRef.value;
+  if (!el) return;
+  const box = el.getBoundingClientRect();
+  if (box.width > 0) measuredWidth.value = Math.ceil(box.width);
+  if (box.height > 0) measuredHeight.value = Math.ceil(box.height);
+}
+
+onMounted(() => {
+  void nextTick(measurePopover);
+});
+
+watch(
+  () => [
+    props.card.id,
+    props.card.name,
+    props.card.detailMarkdown,
+    props.card.summaryFields.length,
+    props.card.aliases.length,
+    props.card.tags.length,
+    props.matchedTerm,
+    props.rect.top,
+    props.rect.left,
+    props.rect.right,
+    props.rect.bottom,
+  ],
+  () => {
+    void nextTick(measurePopover);
+  },
+);
+
 const stylePos = computed(() => {
-  const cardWidth = 300;
-  const approxHeight = 230;
+  const cardWidth = measuredWidth.value;
+  const cardHeight = measuredHeight.value;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  const margin = 16;
 
   let left = props.rect.left;
-  if (left + cardWidth > vw - 16) {
-    left = Math.max(12, vw - cardWidth - 16);
+  if (left + cardWidth > vw - margin) {
+    left = Math.max(12, vw - cardWidth - margin);
   }
   let top = props.rect.bottom + 8;
-  if (top + approxHeight > vh - 16) {
-    top = Math.max(56, props.rect.top - approxHeight - 8);
+  if (top + cardHeight > vh - margin) {
+    const aboveTop = props.rect.top - cardHeight - 8;
+    top = aboveTop >= 56 ? aboveTop : Math.max(56, vh - cardHeight - margin);
   }
   return {
-    left: `${left}px`,
-    top: `${top}px`,
+    left: `${Math.round(left)}px`,
+    top: `${Math.round(top)}px`,
   };
 });
 
@@ -44,6 +81,7 @@ const excerpt = computed(() => {
 
 <template>
   <div
+    ref="popoverRef"
     class="entity-popover"
     :style="stylePos"
     @mouseenter="emit('mouseenter')"
