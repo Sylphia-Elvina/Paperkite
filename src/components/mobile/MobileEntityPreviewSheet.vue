@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { ArrowUpRight } from "@lucide/vue";
 import type { EntityCard } from "@/types/models";
 import { resolveEntityIcon } from "@/utils/entityIcons";
-import { renderSafeMarkdown } from "@/utils/markdown";
+import { handleSafeMarkdownLinkClick, renderSafeMarkdown } from "@/utils/markdown";
 
 const props = defineProps<{
   card: EntityCard;
@@ -100,7 +100,7 @@ function onHeadTouchEnd() {
 
         <div v-if="card.detailMarkdown.trim()" class="detail-box">
           <div class="detail-title">详细设定</div>
-          <div class="pk-markdown" v-html="renderedDetailHtml" />
+          <div class="pk-markdown" @click="handleSafeMarkdownLinkClick" v-html="renderedDetailHtml" />
         </div>
         <div v-else-if="card.summaryFields.length === 0" class="empty-hint">
           暂无详细设定内容，点击右上角「编辑」补充。

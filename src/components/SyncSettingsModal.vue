@@ -43,6 +43,7 @@ const testing = ref(false);
 const syncingNow = ref(false);
 const resettingBaseline = ref(false);
 const pruningBlobs = ref(false);
+const clearingRemote = ref(false);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
 const actionError = ref<string | null>(null);
 const showGuide = ref(false);
@@ -53,8 +54,11 @@ const isBusy = computed(
     testing.value ||
     syncingNow.value ||
     resettingBaseline.value ||
-    pruningBlobs.value,
+    pruningBlobs.value ||
+    clearingRemote.value,
 );
+
+const savedRemoteBasePath = computed(() => sync.config?.remoteBasePath?.trim() || "");
 
 function handleClose() {
   if (isBusy.value) return;
@@ -93,7 +97,28 @@ function applyPreset(preset: "jianguoyun" | "nextcloud") {
   }
 }
 
+function validateRemoteBasePathInput(): string | null {
+  const segments = remoteBasePath.value
+    .trim()
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((seg) => seg.trim())
+    .filter(Boolean);
+  if (segments.length === 0) {
+    return "云端同步目录不能为空，请填写专属同步目录名";
+  }
+  if (segments.some((seg) => seg === "." || seg === "..")) {
+    return "云端同步目录不允许包含 . 或 ..";
+  }
+  return null;
+}
+
 async function handleTest() {
+  const pathErr = validateRemoteBasePathInput();
+  if (pathErr) {
+    testResult.value = { ok: false, message: pathErr };
+    return;
+  }
   testing.value = true;
   testResult.value = null;
   actionError.value = null;
@@ -115,6 +140,11 @@ async function handleTest() {
 }
 
 async function handleSave() {
+  const pathErr = validateRemoteBasePathInput();
+  if (pathErr) {
+    actionError.value = pathErr;
+    return;
+  }
   saving.value = true;
   actionError.value = null;
   try {
@@ -132,6 +162,7 @@ async function handleSave() {
     });
     password.value = "";
     clearPassword.value = false;
+    hydrateFromStore();
     ws.showToast("WebDAV 同步配置已保存");
   } catch (err) {
     actionError.value = extractErr(err);
@@ -165,7 +196,7 @@ async function handleResetBaseline() {
   const ok = await dialog.confirm({
     title: "重置本地同步基线",
     message:
-      "将清空本机同步基线记录（不会删除任何本地作品或稿件）。下次同步会按首次建链方式安全比对并保留合并两端内容，适用于远端同步清单丢失后的恢复。确认继续吗？",
+      "仅删除本机保存的上次同步对账记录，不会删除任何本地作品或稿件，也不会修改云端文件。下次同步将退回首次建链模式，双向补齐独有内容并合并或留存冲突副本，适用于云端清单丢失触发保护报错或重新安全对齐两端数据时使用。确认继续吗？",
     confirmText: "确认重置",
     danger: true,
   });
@@ -179,6 +210,36 @@ async function handleResetBaseline() {
     actionError.value = extractErr(err);
   } finally {
     resettingBaseline.value = false;
+  }
+}
+
+async function handleClearRemoteSyncData() {
+  if (isBusy.value || sync.syncing || !sync.hasSavedTarget) return;
+  const targetDir = savedRemoteBasePath.value;
+  const savedEndpoint = (sync.config?.endpoint?.trim() || "").replace(/\/+$/, "");
+  if (!targetDir) {
+    actionError.value = "请先保存非空的云端同步目录后再执行清空";
+    return;
+  }
+  const ok = await dialog.confirm({
+    title: "清空云端全部同步数据",
+    message:
+      `将永久删除云端目录「${targetDir}」（${savedEndpoint}/${targetDir}/）下的全部文件与子目录，同时重置本机同步基线并自动关闭同步开关。本地所有作品与稿件完整保留；其他已连接设备下次同步将触发保护提示，不会误删本地书库。此操作不可撤销，确认继续吗？`,
+    confirmText: "确认清空云端",
+    danger: true,
+  });
+  if (!ok) return;
+  clearingRemote.value = true;
+  actionError.value = null;
+  testResult.value = null;
+  try {
+    const res = await sync.clearRemoteSyncData();
+    hydrateFromStore();
+    ws.showToast(`已清空云端目录「${res.remotePath}」，并已重置本机基线、关闭云同步`);
+  } catch (err) {
+    actionError.value = extractErr(err);
+  } finally {
+    clearingRemote.value = false;
   }
 }
 
@@ -264,30 +325,13 @@ onMounted(async () => {
               <button
                 v-if="sync.conflictCount > 0"
                 class="conflict-pill"
+                :disabled="isBusy"
                 @click="
                   emit('close');
                   emit('openConflicts');
                 "
               >
                 {{ sync.conflictCount }} 处冲突待合并
-              </button>
-              <button
-                class="secondary-btn"
-                title="仅清理超过 24 小时且当前同步清单未引用的云端冗余历史对象"
-                :disabled="isBusy || sync.syncing || !sync.isConfigured"
-                @click="handlePruneRemoteBlobs"
-              >
-                <Trash2 :size="13" />
-                <span>{{ pruningBlobs ? "清理中…" : "清理历史对象" }}</span>
-              </button>
-              <button
-                class="secondary-btn"
-                title="清空本机同步基线记录，保留所有本地书库文件"
-                :disabled="isBusy || sync.syncing"
-                @click="handleResetBaseline"
-              >
-                <RotateCcw :size="13" />
-                <span>{{ resettingBaseline ? "重置中…" : "重置同步基线" }}</span>
               </button>
               <button
                 class="secondary-btn"
@@ -316,8 +360,12 @@ onMounted(async () => {
         <!-- Presets & Jianguoyun guide -->
         <div class="preset-bar">
           <span class="preset-label">快速预设：</span>
-          <button class="preset-btn" @click="applyPreset('jianguoyun')">坚果云（推荐）</button>
-          <button class="preset-btn" @click="applyPreset('nextcloud')">Nextcloud / NAS</button>
+          <button class="preset-btn" :disabled="isBusy" @click="applyPreset('jianguoyun')">
+            坚果云（推荐）
+          </button>
+          <button class="preset-btn" :disabled="isBusy" @click="applyPreset('nextcloud')">
+            Nextcloud / NAS
+          </button>
           <button class="link-btn" @click="showGuide = !showGuide">
             {{ showGuide ? "收起坚果云配置说明" : "如何获取坚果云应用密码？" }}
           </button>
@@ -336,7 +384,7 @@ onMounted(async () => {
         </div>
 
         <!-- Form fields -->
-        <div class="form-grid">
+        <fieldset class="form-grid" :disabled="isBusy">
           <label class="switch-row">
             <input v-model="enabled" type="checkbox" />
             <span>启用 WebDAV 云同步</span>
@@ -400,14 +448,22 @@ onMounted(async () => {
 
           <div class="field-row">
             <div class="field">
-              <label>云端同步目录</label>
-              <input v-model="remoteBasePath" type="text" placeholder="输入云端目录名" />
+              <label>云端同步目录（必填）</label>
+              <input
+                v-model="remoteBasePath"
+                type="text"
+                required
+                placeholder="输入专属云端同步目录名"
+              />
             </div>
             <div class="field">
               <label>账号 / 邮箱</label>
               <input v-model="username" type="text" placeholder="输入账号或邮箱" />
             </div>
           </div>
+          <span class="field-hint">
+            同步文件统一存放在该专属子目录内，不允许留空写入网盘根目录。
+          </span>
 
           <div class="field">
             <div class="label-row">
@@ -441,6 +497,67 @@ onMounted(async () => {
             <span class="field-hint">
               密码仅写入系统级安全凭证管理器（Windows Credential Manager），严禁写入工作区目录或上传云端。
             </span>
+          </div>
+        </fieldset>
+
+        <!-- Sync maintenance & cleanup -->
+        <div class="maintenance-card">
+          <div class="maintenance-title">同步维护与数据清理</div>
+
+          <div class="maintenance-item">
+            <div class="maintenance-info">
+              <div class="maintenance-name">清理历史对象</div>
+              <div class="maintenance-desc">
+                仅清理云端超过 24 小时且不再被引用的旧版本历史文件，不影响当前全部稿件与同步清单，用于释放网盘空间。
+              </div>
+            </div>
+            <button
+              type="button"
+              class="secondary-btn"
+              :disabled="isBusy || sync.syncing || !sync.isConfigured"
+              @click="handlePruneRemoteBlobs"
+            >
+              <Trash2 :size="13" />
+              <span>{{ pruningBlobs ? "清理中…" : "清理历史对象" }}</span>
+            </button>
+          </div>
+
+          <div class="maintenance-item">
+            <div class="maintenance-info">
+              <div class="maintenance-name">重置同步基线</div>
+              <div class="maintenance-desc">
+                仅删除本机保存的上次同步对账记录，不删任何本地作品，也不碰云端文件。下次同步退回首次建链模式，双向补齐独有内容并对差异生成冲突副本；适用于云端清单丢失触发保护报错或重新安全对齐两端数据。
+              </div>
+            </div>
+            <button
+              type="button"
+              class="secondary-btn"
+              :disabled="isBusy || sync.syncing"
+              @click="handleResetBaseline"
+            >
+              <RotateCcw :size="13" />
+              <span>{{ resettingBaseline ? "重置中…" : "重置同步基线" }}</span>
+            </button>
+          </div>
+
+          <div class="maintenance-item danger">
+            <div class="maintenance-info">
+              <div class="maintenance-name">清空云端全部同步数据</div>
+              <div class="maintenance-desc">
+                直接删除云端整个同步目录（当前已保存目录：{{
+                  savedRemoteBasePath || "未配置"
+                }}），完成后自动重置本机同步基线并关闭云同步开关，本地全部作品与稿件不受影响。
+              </div>
+            </div>
+            <button
+              type="button"
+              class="danger-btn"
+              :disabled="isBusy || sync.syncing || !sync.hasSavedTarget"
+              @click="handleClearRemoteSyncData"
+            >
+              <Trash2 :size="13" />
+              <span>{{ clearingRemote ? "清空中…" : "清空云端数据" }}</span>
+            </button>
           </div>
         </div>
 
@@ -658,9 +775,17 @@ onMounted(async () => {
 }
 
 .form-grid {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.form-grid:disabled {
+  opacity: 0.72;
 }
 
 .switch-row {
@@ -798,6 +923,79 @@ onMounted(async () => {
   color: var(--status-danger);
 }
 
+.maintenance-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.maintenance-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.maintenance-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.maintenance-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.maintenance-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.maintenance-item.danger .maintenance-name {
+  color: var(--status-danger);
+}
+
+.maintenance-desc {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.danger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--status-danger);
+  font-size: 12.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.danger-btn:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.15);
+  border-color: var(--status-danger);
+}
+
+.danger-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .modal-foot {
   padding: 12px 18px;
   border-top: 1px solid var(--border-subtle);
@@ -860,6 +1058,11 @@ onMounted(async () => {
 @media (max-width: 640px) {
   .field-row {
     grid-template-columns: 1fr;
+  }
+
+  .maintenance-item {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 </style>

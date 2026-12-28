@@ -457,6 +457,12 @@ export interface PruneRemoteBlobsReport {
   graceHours: number;
 }
 
+export interface ClearRemoteSyncResult {
+  remotePath: string;
+  baselineReset: boolean;
+  syncDisabled: boolean;
+}
+
 export type ConflictKind = "chapter" | "outline" | "entity" | "note" | "other";
 
 export interface ConflictItem {

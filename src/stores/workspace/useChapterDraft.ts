@@ -1,6 +1,7 @@
 import { computed, ref, type Ref } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
 import { useAutoSaveController } from "@/composables/useAutoSaveController";
+import type { RegisterAutoSaveControllerFn } from "@/stores/workspace";
 import { formatErrorMessage } from "@/utils/error";
 import { countNovelWords } from "@/utils/wordCount";
 import type {
@@ -25,17 +26,7 @@ export interface UseChapterDraftDeps {
   snapshots: Ref<SnapshotMeta[]>;
   errorMessage: Ref<string | null>;
   notifyMutation: (kind?: "typing" | "leave" | "other") => void;
-  registerPendingSaveFlusher?: (
-    flusher: () => Promise<boolean>,
-    options?: {
-      getDocKey?: () => string | null;
-      isDirty?: () => boolean;
-      onSuspend?: () => void;
-      onAbandon?: () => void;
-      waitForInFlight?: () => Promise<void>;
-      onResume?: () => void;
-    },
-  ) => () => void;
+  registerAutoSaveController?: RegisterAutoSaveControllerFn;
 }
 
 /**
@@ -169,35 +160,15 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
   const saveState = chapterSaver.saveState;
   const outlineSaveState = outlineSaver.saveState;
 
-  deps.registerPendingSaveFlusher?.(() => chapterSaver.flush(), {
+  deps.registerAutoSaveController?.(chapterSaver, {
     getDocKey: () => (currentChapterId.value ? `chapter:${currentChapterId.value}` : null),
-    isDirty: () => chapterSaver.hasPending(),
-    onSuspend: () => {
-      chapterSaver.suspend();
-    },
     onAbandon: () => {
-      chapterSaver.reset("saved");
       chapterDirtySinceLeave = false;
-    },
-    waitForInFlight: () => chapterSaver.waitForInFlight(),
-    onResume: () => {
-      chapterSaver.resume();
     },
   });
 
-  deps.registerPendingSaveFlusher?.(() => outlineSaver.flush(), {
+  deps.registerAutoSaveController?.(outlineSaver, {
     getDocKey: () => (currentChapterId.value ? `outline:chap:${currentChapterId.value}` : null),
-    isDirty: () => outlineSaver.hasPending(),
-    onSuspend: () => {
-      outlineSaver.suspend();
-    },
-    onAbandon: () => {
-      outlineSaver.reset("saved");
-    },
-    waitForInFlight: () => outlineSaver.waitForInFlight(),
-    onResume: () => {
-      outlineSaver.resume();
-    },
   });
 
   function applyDailyStats(stats: DailyStatsLog) {

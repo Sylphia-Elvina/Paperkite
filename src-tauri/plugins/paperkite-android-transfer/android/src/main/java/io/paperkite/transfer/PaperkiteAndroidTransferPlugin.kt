@@ -3,6 +3,8 @@ package io.paperkite.transfer
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
@@ -28,6 +30,8 @@ class PaperkiteAndroidTransferPlugin(private val activity: Activity) : Plugin(ac
     companion object {
         private const val DEFAULT_MIME_TYPE = "application/octet-stream"
         private const val DEFAULT_FILENAME = "export.bin"
+        private const val STAGING_DIR_NAME = "exports-staging"
+        private const val MAX_FILENAME_LENGTH = 128
     }
 
     private val pendingLock = Any()
@@ -48,18 +52,18 @@ class PaperkiteAndroidTransferPlugin(private val activity: Activity) : Plugin(ac
             return
         }
 
-        val sourceFile = File(sourcePath)
-        if (!sourceFile.exists() || !sourceFile.isFile || !sourceFile.canRead()) {
-            invoke.reject("导出源文件不存在或不可读: $sourcePath")
-            return
-        }
+        val sourceFile = resolveAllowedStagingFile(sourcePath)
+            ?: run {
+                invoke.reject("导出源文件不在受控暂存目录内或不可读")
+                return
+            }
 
         val resolvedMime = args.mimeType.trim().ifEmpty { DEFAULT_MIME_TYPE }
-        val resolvedFilename = args.suggestedFilename.trim().ifEmpty {
-            sourceFile.name.ifEmpty { DEFAULT_FILENAME }
-        }
+        val resolvedFilename = sanitizeSuggestedFilename(
+            args.suggestedFilename.trim().ifEmpty { sourceFile.name }
+        )
 
-        val absoluteSourcePath = sourceFile.absolutePath
+        val absoluteSourcePath = sourceFile.path
         val reserved = synchronized(pendingLock) {
             if (pendingSourcePath != null) {
                 false
@@ -109,19 +113,22 @@ class PaperkiteAndroidTransferPlugin(private val activity: Activity) : Plugin(ac
         }
 
         if (sourcePath.isNullOrBlank()) {
+            deletePartialDocumentQuietly(targetUri)
             invoke.reject("未找到待导出的源文件路径")
             return
         }
 
-        val sourceFile = File(sourcePath)
-        if (!sourceFile.exists() || !sourceFile.isFile || !sourceFile.canRead()) {
-            invoke.reject("导出源文件不存在或不可读: $sourcePath")
-            return
-        }
+        val sourceFile = resolveAllowedStagingFile(sourcePath)
+            ?: run {
+                deletePartialDocumentQuietly(targetUri)
+                invoke.reject("导出源文件不在受控暂存目录内或不可读")
+                return
+            }
 
         try {
             val outputStream = activity.contentResolver.openOutputStream(targetUri, "wt")
                 ?: run {
+                    deletePartialDocumentQuietly(targetUri)
                     invoke.reject("无法打开目标文件写入流")
                     return
                 }
@@ -143,7 +150,95 @@ class PaperkiteAndroidTransferPlugin(private val activity: Activity) : Plugin(ac
             ret.put("uri", targetUri.toString())
             invoke.resolve(ret)
         } catch (err: Exception) {
+            deletePartialDocumentQuietly(targetUri)
             invoke.reject("写入导出文件失败: ${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    private fun allowedStagingDirs(): List<File> {
+        val candidates = mutableListOf<File>()
+        candidates.add(File(activity.filesDir, STAGING_DIR_NAME))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            candidates.add(File(activity.dataDir, STAGING_DIR_NAME))
+        }
+        activity.applicationInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { dataDir ->
+            candidates.add(File(File(dataDir), STAGING_DIR_NAME))
+        }
+        candidates.add(File(activity.cacheDir, STAGING_DIR_NAME))
+        return candidates.mapNotNull { dir ->
+            try {
+                dir.canonicalFile
+            } catch (_: Exception) {
+                null
+            }
+        }.distinct()
+    }
+
+    private fun resolveAllowedStagingFile(rawPath: String): File? {
+        val canonicalSource = try {
+            File(rawPath).canonicalFile
+        } catch (_: Exception) {
+            return null
+        }
+        val parent = canonicalSource.parentFile ?: return null
+        val allowed = allowedStagingDirs().any { it == parent }
+        if (!allowed) {
+            return null
+        }
+        if (!canonicalSource.exists() || !canonicalSource.isFile || !canonicalSource.canRead()) {
+            return null
+        }
+        return canonicalSource
+    }
+
+    private fun sanitizeSuggestedFilename(raw: String): String {
+        val stripped = buildString(raw.length) {
+            for (ch in raw) {
+                if (ch.code < 0x20 || ch.code == 0x7F) continue
+                if (ch == '/' || ch == '\\') {
+                    append('_')
+                } else {
+                    append(ch)
+                }
+            }
+        }
+        var cleaned = stripped
+        while (cleaned.contains("..")) {
+            cleaned = cleaned.replace("..", "_")
+        }
+        cleaned = cleaned.trim().trim('.')
+        cleaned = truncateFilenamePreservingExtension(cleaned, MAX_FILENAME_LENGTH).trim()
+        return cleaned.ifEmpty { DEFAULT_FILENAME }
+    }
+
+    private fun truncateFilenamePreservingExtension(name: String, maxChars: Int): String {
+        if (name.length <= maxChars) return name
+        val dotIdx = name.lastIndexOf('.')
+        val ext = if (dotIdx > 0 && dotIdx < name.length - 1) name.substring(dotIdx) else ""
+        return if (ext.isNotEmpty() && ext.length <= 16 && ext.length < maxChars - 1) {
+            val stemBudget = maxChars - ext.length
+            val stem = truncateSafelyUtf16(name.substring(0, dotIdx), stemBudget).trimEnd('.', ' ')
+            if (stem.isEmpty()) truncateSafelyUtf16(name, maxChars) else stem + ext
+        } else {
+            truncateSafelyUtf16(name, maxChars)
+        }
+    }
+
+    private fun truncateSafelyUtf16(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        if (maxChars <= 0) return ""
+        var end = maxChars
+        if (end > 0 && Character.isHighSurrogate(text[end - 1])) {
+            end -= 1
+        }
+        return text.substring(0, end)
+    }
+
+    private fun deletePartialDocumentQuietly(uri: Uri) {
+        try {
+            DocumentsContract.deleteDocument(activity.contentResolver, uri)
+        } catch (_: Exception) {
+            // Best-effort cleanup so original export failure is preserved
         }
     }
 

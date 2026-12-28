@@ -31,6 +31,7 @@ pub const ALLOWED_SYSTEM_SNAPSHOT_REASONS: &[&str] = &[
 const AUTO_SNAPSHOT_INTERVAL_SECS: i64 = 300;
 const AUTO_SNAPSHOT_WORD_DELTA: usize = 300;
 const SNAPSHOT_INDEX_FILE: &str = "index.json";
+pub const MAX_SNAPSHOT_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -267,14 +268,43 @@ fn read_snapshot_file(
     compressed: bool,
     target: &SnapshotTarget,
 ) -> PaperkiteResult<SnapshotRecord> {
+    let meta = fs::metadata(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            PaperkiteError::NotFound(path.display().to_string())
+        } else {
+            PaperkiteError::Io(err)
+        }
+    })?;
+    if meta.len() > MAX_SNAPSHOT_DECOMPRESSED_BYTES as u64 {
+        return Err(PaperkiteError::InvalidInput(
+            "快照文件体积超出安全上限，已拒绝读取".into(),
+        ));
+    }
+
     let mut record = if compressed {
-        let bytes = fs::read(path)?;
-        let mut decoder = GzDecoder::new(&bytes[..]);
+        let file = fs::File::open(path)?;
+        let decoder = GzDecoder::new(file);
         let mut json_bytes = Vec::new();
-        decoder.read_to_end(&mut json_bytes)?;
+        decoder
+            .take(MAX_SNAPSHOT_DECOMPRESSED_BYTES as u64 + 1)
+            .read_to_end(&mut json_bytes)?;
+        if json_bytes.len() > MAX_SNAPSHOT_DECOMPRESSED_BYTES {
+            return Err(PaperkiteError::InvalidInput(
+                "快照解压体积超出安全上限，已拒绝读取".into(),
+            ));
+        }
         read_json_bytes::<SnapshotRecord>(&json_bytes)?
     } else {
-        read_json_file::<SnapshotRecord>(path)?
+        let file = fs::File::open(path)?;
+        let mut json_bytes = Vec::new();
+        file.take(MAX_SNAPSHOT_DECOMPRESSED_BYTES as u64 + 1)
+            .read_to_end(&mut json_bytes)?;
+        if json_bytes.len() > MAX_SNAPSHOT_DECOMPRESSED_BYTES {
+            return Err(PaperkiteError::InvalidInput(
+                "快照文件体积超出安全上限，已拒绝读取".into(),
+            ));
+        }
+        read_json_bytes::<SnapshotRecord>(&json_bytes)?
     };
     normalize_target_fields(
         &mut record.target_kind,
@@ -1198,5 +1228,27 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snapshot_gzip_bomb_exceeding_decompressed_limit_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("pk_snap_bomb_{}", ulid::Ulid::new()));
+        fs::create_dir_all(&dir).unwrap();
+        let bomb_path = dir.join("sn_bomb.json.gz");
+
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        let chunk = vec![b' '; 1024 * 1024];
+        for _ in 0..33 {
+            encoder.write_all(&chunk).unwrap();
+        }
+        let compressed = encoder.finish().unwrap();
+        assert!(compressed.len() < 1024 * 1024);
+        fs::write(&bomb_path, compressed).unwrap();
+
+        let target = SnapshotTarget::chapter("ch_test");
+        let err = read_snapshot_file(&bomb_path, true, &target).unwrap_err();
+        assert!(err.to_string().contains("超出安全上限"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -13,6 +13,35 @@ export const SIGNING_ENV_KEYS = [
   "ANDROID_KEY_ALIAS",
   "ANDROID_KEY_PASSWORD",
 ];
+export const DEFAULT_UNSIGNED_DIR_NAME = "release-android-unsigned";
+const BUILD_META_FILENAME = "build-meta.json";
+
+/**
+ * Return a copy of `env` with all Android signing secret keys stripped out.
+ * Used for untrusted build tools (Gradle/Cargo/Tauri) and non-signing SDK tools.
+ */
+export function stripSigningEnv(env = process.env) {
+  const clean = { ...env };
+  for (const key of SIGNING_ENV_KEYS) {
+    delete clean[key];
+  }
+  return clean;
+}
+
+/**
+ * Return minimal environment for `apksigner sign`: strips ANDROID_KEYSTORE_BASE64 and
+ * ANDROID_KEY_ALIAS, passing only the password env vars referenced via `env:...`.
+ */
+export function buildSigningSubprocessEnv(env = process.env) {
+  const clean = stripSigningEnv(env);
+  if (env.ANDROID_KEYSTORE_PASSWORD) {
+    clean.ANDROID_KEYSTORE_PASSWORD = env.ANDROID_KEYSTORE_PASSWORD;
+  }
+  if (env.ANDROID_KEY_PASSWORD) {
+    clean.ANDROID_KEY_PASSWORD = env.ANDROID_KEY_PASSWORD;
+  }
+  return clean;
+}
 
 function parseVersionDir(name) {
   const [core, prerelease = ""] = String(name || "").split("-", 2);
@@ -66,7 +95,9 @@ function resolveToolBinary(dir, toolName) {
 }
 
 /**
- * Resolve Android SDK, latest stable NDK, and latest stable Build-Tools containing all required binaries.
+ * Resolve Android SDK, NDK, and Build-Tools containing all required binaries.
+ * Supports optional prefix pinning via PAPERKITE_ANDROID_NDK_PREFIX and
+ * PAPERKITE_ANDROID_BUILD_TOOLS_PREFIX so CI never silently drifts across major versions.
  */
 export function resolveAndroidToolchain({ env = process.env } = {}) {
   const sdkRoot = env.ANDROID_HOME || env.ANDROID_SDK_ROOT || "/usr/local/lib/android/sdk";
@@ -74,28 +105,54 @@ export function resolveAndroidToolchain({ env = process.env } = {}) {
     throw new Error(`Android SDK root does not exist: ${sdkRoot}`);
   }
 
+  const ndkPrefix = String(env.PAPERKITE_ANDROID_NDK_PREFIX || "").trim();
+  const buildToolsPrefix = String(env.PAPERKITE_ANDROID_BUILD_TOOLS_PREFIX || "").trim();
+
   let ndkDir = "";
-  for (const candidate of [env.ANDROID_NDK_LATEST_HOME, env.ANDROID_NDK_HOME, env.NDK_HOME]) {
-    if (candidate && fs.existsSync(candidate)) {
-      ndkDir = candidate;
-      break;
+  const ndkRoot = path.join(sdkRoot, "ndk");
+  const allNdkVersions = listSubdirsDescending(ndkRoot);
+  if (ndkPrefix) {
+    const matched = allNdkVersions.find((ver) => ver.startsWith(ndkPrefix));
+    if (!matched) {
+      throw new Error(
+        `No Android NDK matching pinned prefix "${ndkPrefix}" under ${ndkRoot}` +
+          (allNdkVersions.length > 0 ? `; available: ${allNdkVersions.join(", ")}` : ""),
+      );
     }
-  }
-  if (!ndkDir) {
-    const ndkVersions = listSubdirsDescending(path.join(sdkRoot, "ndk"));
-    if (ndkVersions.length > 0) {
-      ndkDir = path.join(sdkRoot, "ndk", ndkVersions[0]);
+    ndkDir = path.join(ndkRoot, matched);
+  } else {
+    for (const candidate of [env.ANDROID_NDK_LATEST_HOME, env.ANDROID_NDK_HOME, env.NDK_HOME]) {
+      if (candidate && fs.existsSync(candidate)) {
+        ndkDir = candidate;
+        break;
+      }
+    }
+    if (!ndkDir && allNdkVersions.length > 0) {
+      ndkDir = path.join(ndkRoot, allNdkVersions[0]);
     }
   }
   if (!ndkDir || !fs.existsSync(ndkDir)) {
-    throw new Error(`Android NDK not found under ${path.join(sdkRoot, "ndk")}`);
+    throw new Error(`Android NDK not found under ${ndkRoot}`);
   }
 
   const buildToolsRoot = path.join(sdkRoot, "build-tools");
-  const buildToolsVersions = listSubdirsDescending(buildToolsRoot);
+  const allBuildToolsVersions = listSubdirsDescending(buildToolsRoot);
+  const candidateBuildTools = buildToolsPrefix
+    ? allBuildToolsVersions.filter((ver) => ver.startsWith(buildToolsPrefix))
+    : allBuildToolsVersions;
+
+  if (buildToolsPrefix && candidateBuildTools.length === 0) {
+    throw new Error(
+      `No Android build-tools matching pinned prefix "${buildToolsPrefix}" under ${buildToolsRoot}` +
+        (allBuildToolsVersions.length > 0
+          ? `; available: ${allBuildToolsVersions.join(", ")}`
+          : ""),
+    );
+  }
+
   let buildToolsDir = "";
   const rejected = [];
-  for (const ver of buildToolsVersions) {
+  for (const ver of candidateBuildTools) {
     const dir = path.join(buildToolsRoot, ver);
     const missing = REQUIRED_BUILD_TOOLS.filter((tool) => !resolveToolBinary(dir, tool));
     if (missing.length === 0) {
@@ -323,11 +380,68 @@ export function runAndroidPrepare({ rootDir = process.cwd(), exec = defaultExecI
 }
 
 /**
- * Build, sign (for release), verify signature, and validate version metadata on the final Android APK.
+ * Stage 1 (isolated, zero signing secrets): build unsigned Android APK and verify tauri.properties.
  */
-export function runAndroidBuild({
+export function runAndroidBuildUnsigned({
   version,
   rootDir = process.cwd(),
+  unsignedDir = path.join(rootDir, DEFAULT_UNSIGNED_DIR_NAME),
+  mode = "release",
+  env = process.env,
+  exec = defaultExecInherit,
+}) {
+  if (!version) {
+    throw new Error("Missing required parameter: version");
+  }
+  if (mode !== "release" && mode !== "debug") {
+    throw new Error(`Invalid Android build mode: "${mode}". Expected release | debug`);
+  }
+
+  const cleanEnv = stripSigningEnv(env);
+  const apkOutputsDir = path.join(rootDir, "src-tauri/gen/android/app/build/outputs/apk");
+  fs.rmSync(apkOutputsDir, { recursive: true, force: true });
+  fs.rmSync(unsignedDir, { recursive: true, force: true });
+  fs.mkdirSync(unsignedDir, { recursive: true });
+
+  const buildArgs =
+    mode === "release"
+      ? ["--no-install", "tauri", "android", "build", "--apk", "--target", "aarch64"]
+      : ["--no-install", "tauri", "android", "build", "--apk", "--debug", "--target", "aarch64"];
+  exec(npxBin(), buildArgs, { cwd: rootDir, env: cleanEnv });
+
+  const propsPath = path.join(rootDir, "src-tauri/gen/android/app/tauri.properties");
+  const propsMeta = validateTauriProperties({ propsPath, expectedVersion: version });
+
+  const builtApk = findSingleApk(apkOutputsDir);
+  const unsignedApkPath = path.join(unsignedDir, "unsigned.apk");
+  fs.copyFileSync(builtApk, unsignedApkPath);
+
+  const meta = {
+    version,
+    versionCode: propsMeta.versionCode,
+    mode,
+    apkFile: "unsigned.apk",
+  };
+  const metaPath = path.join(unsignedDir, BUILD_META_FILENAME);
+  fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+
+  return {
+    mode,
+    version,
+    versionCode: propsMeta.versionCode,
+    unsignedApkPath,
+    metaPath,
+  };
+}
+
+/**
+ * Stage 2 (isolated signing step): align, sign with minimal secret env, verify signature,
+ * and validate final APK metadata via aapt2.
+ */
+export function runAndroidSign({
+  version,
+  rootDir = process.cwd(),
+  unsignedDir = path.join(rootDir, DEFAULT_UNSIGNED_DIR_NAME),
   outDir = path.join(rootDir, "release-android"),
   githubRef = process.env.GITHUB_REF || "",
   env = process.env,
@@ -339,8 +453,31 @@ export function runAndroidBuild({
     throw new Error("Missing required parameter: version");
   }
 
+  const metaPath = path.join(unsignedDir, BUILD_META_FILENAME);
+  if (!fs.existsSync(metaPath)) {
+    throw new Error(`Missing unsigned build metadata: ${metaPath}`);
+  }
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  if (meta.version !== version) {
+    throw new Error(
+      `Unsigned APK metadata version (${meta.version}) != requested version (${version})`,
+    );
+  }
+  const unsignedApkPath = path.join(unsignedDir, meta.apkFile || "unsigned.apk");
+  if (!fs.existsSync(unsignedApkPath)) {
+    throw new Error(`Missing unsigned Android APK: ${unsignedApkPath}`);
+  }
+
   const { mode } = resolveSigningMode({ githubRef, env });
-  const buildToolsDir = env.ANDROID_BUILD_TOOLS || resolveAndroidToolchain({ env }).buildToolsDir;
+  if (meta.mode === "release" && mode !== "release") {
+    throw new Error(
+      "Unsigned release APK cannot be finalized without Android release signing secrets.",
+    );
+  }
+
+  const cleanEnv = stripSigningEnv(env);
+  const buildToolsDir =
+    cleanEnv.ANDROID_BUILD_TOOLS || resolveAndroidToolchain({ env: cleanEnv }).buildToolsDir;
   const zipalignPath = resolveToolBinary(buildToolsDir, "zipalign");
   const apksignerPath = resolveToolBinary(buildToolsDir, "apksigner");
   const aapt2Path = resolveToolBinary(buildToolsDir, "aapt2");
@@ -348,21 +485,9 @@ export function runAndroidBuild({
     throw new Error(`Missing required build-tools binaries in ${buildToolsDir}`);
   }
 
-  const apkOutputsDir = path.join(rootDir, "src-tauri/gen/android/app/build/outputs/apk");
-  fs.rmSync(apkOutputsDir, { recursive: true, force: true });
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  const buildArgs =
-    mode === "release"
-      ? ["--no-install", "tauri", "android", "build", "--apk", "--target", "aarch64"]
-      : ["--no-install", "tauri", "android", "build", "--apk", "--debug", "--target", "aarch64"];
-  exec(npxBin(), buildArgs, { cwd: rootDir, env });
-
-  const propsPath = path.join(rootDir, "src-tauri/gen/android/app/tauri.properties");
-  const propsMeta = validateTauriProperties({ propsPath, expectedVersion: version });
-
-  const builtApk = findSingleApk(apkOutputsDir);
   const fileName =
     mode === "release"
       ? `Paperkite_${version}_aarch64-release.apk`
@@ -381,7 +506,10 @@ export function runAndroidBuild({
       }
       fs.writeFileSync(ksPath, ksBuffer, { mode: 0o600 });
 
-      exec(zipalignPath, ["-p", "-f", "4", builtApk, alignedPath], { cwd: rootDir, env });
+      exec(zipalignPath, ["-p", "-f", "4", unsignedApkPath, alignedPath], {
+        cwd: rootDir,
+        env: cleanEnv,
+      });
       exec(
         apksignerPath,
         [
@@ -398,14 +526,14 @@ export function runAndroidBuild({
           outputPath,
           alignedPath,
         ],
-        { cwd: rootDir, env },
+        { cwd: rootDir, env: buildSigningSubprocessEnv(env) },
       );
-      exec(apksignerPath, ["verify", outputPath], { cwd: rootDir, env });
+      exec(apksignerPath, ["verify", outputPath], { cwd: rootDir, env: cleanEnv });
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   } else {
-    fs.copyFileSync(builtApk, outputPath);
+    fs.copyFileSync(unsignedApkPath, outputPath);
   }
 
   const size = fs.statSync(outputPath).size;
@@ -416,9 +544,9 @@ export function runAndroidBuild({
   const apkMeta = validateApkMetadata({
     apkPath: outputPath,
     expectedVersion: version,
-    expectedVersionCode: propsMeta.versionCode,
+    expectedVersionCode: meta.versionCode,
     aapt2Path,
-    exec: execCapture,
+    exec: (cmd, args) => execCapture(cmd, args, { env: cleanEnv }),
   });
 
   return {
@@ -432,13 +560,44 @@ export function runAndroidBuild({
   };
 }
 
+/**
+ * Combined local entry point: internally isolates build and sign subprocess environments.
+ */
+export function runAndroidBuild({
+  version,
+  rootDir = process.cwd(),
+  unsignedDir = path.join(rootDir, DEFAULT_UNSIGNED_DIR_NAME),
+  outDir = path.join(rootDir, "release-android"),
+  githubRef = process.env.GITHUB_REF || "",
+  env = process.env,
+  minBytes = MIN_ANDROID_APK_BYTES,
+  exec = defaultExecInherit,
+  execCapture = defaultExecCapture,
+}) {
+  const { mode } = resolveSigningMode({ githubRef, env });
+  runAndroidBuildUnsigned({ version, rootDir, unsignedDir, mode, env, exec });
+  return runAndroidSign({
+    version,
+    rootDir,
+    unsignedDir,
+    outDir,
+    githubRef,
+    env,
+    minBytes,
+    exec,
+    execCapture,
+  });
+}
+
 function parseCliArgs(argv) {
   const [command, ...rest] = argv;
-  const opts = { version: "", outDir: "" };
+  const opts = { version: "", outDir: "", unsignedDir: "", mode: "release" };
   for (let i = 0; i < rest.length; i += 1) {
     const flag = rest[i];
     if (flag === "--version") opts.version = rest[++i] || "";
     else if (flag === "--out-dir") opts.outDir = rest[++i] || "";
+    else if (flag === "--unsigned-dir") opts.unsignedDir = rest[++i] || "";
+    else if (flag === "--mode") opts.mode = rest[++i] || "release";
     else throw new Error(`Unknown CLI argument: ${flag}`);
   }
   return { command, opts };
@@ -454,9 +613,29 @@ if (isDirectRun) {
   } else if (command === "prepare") {
     const res = runAndroidPrepare();
     console.log("Prepared Android project & adaptive icons:", JSON.stringify(res));
+  } else if (command === "build-unsigned") {
+    const res = runAndroidBuildUnsigned({
+      version: opts.version,
+      mode: opts.mode,
+      ...(opts.unsignedDir ? { unsignedDir: path.resolve(opts.unsignedDir) } : {}),
+    });
+    console.log(
+      `Built unsigned Android ${res.mode} APK: ${res.unsignedApkPath} (version=${res.version}, versionCode=${res.versionCode})`,
+    );
+  } else if (command === "sign") {
+    const res = runAndroidSign({
+      version: opts.version,
+      ...(opts.unsignedDir ? { unsignedDir: path.resolve(opts.unsignedDir) } : {}),
+      ...(opts.outDir ? { outDir: path.resolve(opts.outDir) } : {}),
+    });
+    console.log(
+      `Signed Android ${res.mode} APK: ${res.outputPath} ` +
+        `(${(res.size / (1024 * 1024)).toFixed(2)} MiB, versionName=${res.versionName}, versionCode=${res.versionCode})`,
+    );
   } else if (command === "build") {
     const res = runAndroidBuild({
       version: opts.version,
+      ...(opts.unsignedDir ? { unsignedDir: path.resolve(opts.unsignedDir) } : {}),
       ...(opts.outDir ? { outDir: path.resolve(opts.outDir) } : {}),
     });
     console.log(
@@ -464,6 +643,8 @@ if (isDirectRun) {
         `(${(res.size / (1024 * 1024)).toFixed(2)} MiB, versionName=${res.versionName}, versionCode=${res.versionCode})`,
     );
   } else {
-    throw new Error(`Unknown android-release command: "${command || ""}". Expected setup-env | prepare | build`);
+    throw new Error(
+      `Unknown android-release command: "${command || ""}". Expected setup-env | prepare | build-unsigned | sign | build`,
+    );
   }
 }

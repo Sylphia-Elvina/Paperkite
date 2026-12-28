@@ -6,7 +6,8 @@ use crate::sync::config::{SaveSyncConfigInput, SyncConfigView, TestSyncConnectio
 use crate::sync::conflict::ConflictItem;
 use crate::sync::engine::SyncReport;
 use crate::sync::{
-    PruneRemoteBlobsReport, SyncConnectionTestResult, SyncManager, SyncStatusSnapshot,
+    ClearRemoteSyncResult, PruneRemoteBlobsReport, SyncConnectionTestResult, SyncManager,
+    SyncStatusSnapshot,
 };
 
 use super::log_cmd_result;
@@ -148,6 +149,22 @@ pub async fn prune_remote_blobs(
     })
     .await
     .map_err(|e| PaperkiteError::Sync(format!("清理云端历史对象任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
+}
+
+#[tauri::command]
+pub async fn clear_remote_sync_data(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+) -> PaperkiteResult<ClearRemoteSyncResult> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        sync_arc.clear_remote_sync_data(&store_owned)
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("清空云端同步数据任务异常: {e}")))
     .and_then(|inner| inner);
     log_cmd_result(res)
 }

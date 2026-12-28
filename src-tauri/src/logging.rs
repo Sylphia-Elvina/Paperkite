@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{DateTime, Duration, Local, Utc};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::PaperkiteResult;
@@ -15,6 +16,7 @@ const MAX_MESSAGE_CHARS: usize = 2_000;
 const MAX_DETAIL_CHARS: usize = 4_000;
 const DEDUP_WINDOW_SECS: i64 = 10;
 const DEDUP_MAX_IMMEDIATE: u32 = 3;
+const DEDUP_MAX_TRACKED_KEYS: usize = 32;
 
 static GLOBAL_LOGGER: OnceLock<Arc<AppLogger>> = OnceLock::new();
 
@@ -28,12 +30,18 @@ pub struct LogInfo {
     pub file_count: usize,
 }
 
-#[derive(Debug, Default)]
-struct DedupState {
-    last_key: Option<String>,
-    window_start: Option<DateTime<Utc>>,
+#[derive(Debug, Clone)]
+struct DedupBucket {
+    key: String,
+    window_start: DateTime<Utc>,
+    last_seen: DateTime<Utc>,
     seen_in_window: u32,
     suppressed_count: u32,
+}
+
+#[derive(Debug, Default)]
+struct DedupState {
+    buckets: Vec<DedupBucket>,
 }
 
 #[derive(Debug)]
@@ -102,6 +110,33 @@ impl AppLogger {
     }
 
     pub fn log_entry(&self, level: &str, source: &str, message: &str, detail: Option<&str>) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.log_entry_with_guard(&mut guard, Utc::now(), level, source, message, detail);
+    }
+
+    /// Non-blocking entry path used by the global panic hook so panicking while the logger
+    /// mutex is already held on the same thread cannot self-deadlock.
+    fn try_log_entry_nonblocking(
+        &self,
+        level: &str,
+        source: &str,
+        message: &str,
+        detail: Option<&str>,
+    ) {
+        if let Ok(mut guard) = self.state.try_lock() {
+            self.log_entry_with_guard(&mut guard, Utc::now(), level, source, message, detail);
+        }
+    }
+
+    fn log_entry_with_guard(
+        &self,
+        guard: &mut DedupState,
+        now: DateTime<Utc>,
+        level: &str,
+        source: &str,
+        message: &str,
+        detail: Option<&str>,
+    ) {
         let norm_level = normalize_level(level);
         let norm_source = sanitize_inline(source, 64);
         let norm_source = if norm_source.is_empty() {
@@ -109,43 +144,67 @@ impl AppLogger {
         } else {
             norm_source
         };
-        let norm_msg = truncate_chars(&collapse_control(message), MAX_MESSAGE_CHARS);
+        let norm_msg = truncate_chars(&sanitize_and_redact(message, false), MAX_MESSAGE_CHARS);
         if norm_msg.is_empty() {
             return;
         }
         let norm_detail = detail
-            .map(|d| truncate_chars(d.trim(), MAX_DETAIL_CHARS))
+            .map(|d| truncate_chars(&sanitize_and_redact(d.trim(), true), MAX_DETAIL_CHARS))
             .filter(|d| !d.is_empty());
 
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Utc::now();
         let dedup_key = format!("{norm_level}|{norm_source}|{norm_msg}");
 
-        let is_same_window = guard.last_key.as_deref() == Some(dedup_key.as_str())
-            && guard
-                .window_start
-                .map(|start| now.signed_duration_since(start) <= Duration::seconds(DEDUP_WINDOW_SECS))
-                .unwrap_or(false);
+        // Flush expired sliding-window buckets first
+        let mut expired_suppressed: u32 = 0;
+        guard.buckets.retain(|bucket| {
+            let expired =
+                now.signed_duration_since(bucket.window_start) > Duration::seconds(DEDUP_WINDOW_SECS);
+            if expired {
+                expired_suppressed = expired_suppressed.saturating_add(bucket.suppressed_count);
+            }
+            !expired
+        });
+        if expired_suppressed > 0 {
+            let summary_line = format!(
+                "[{}] [WARN] [logger] suppressed {expired_suppressed} duplicate log entries in previous {DEDUP_WINDOW_SECS}s window\n",
+                Local::now().format("%Y-%m-%d %H:%M:%S%.3f")
+            );
+            self.append_raw_locked(&summary_line);
+        }
 
-        if is_same_window {
-            guard.seen_in_window = guard.seen_in_window.saturating_add(1);
-            if guard.seen_in_window > DEDUP_MAX_IMMEDIATE {
-                guard.suppressed_count = guard.suppressed_count.saturating_add(1);
+        if let Some(bucket) = guard.buckets.iter_mut().find(|b| b.key == dedup_key) {
+            bucket.last_seen = now;
+            bucket.seen_in_window = bucket.seen_in_window.saturating_add(1);
+            if bucket.seen_in_window > DEDUP_MAX_IMMEDIATE {
+                bucket.suppressed_count = bucket.suppressed_count.saturating_add(1);
                 return;
             }
         } else {
-            if guard.suppressed_count > 0 {
-                let suppressed = guard.suppressed_count;
-                let summary_line = format!(
-                    "[{}] [WARN] [logger] suppressed {suppressed} duplicate log entries in previous {DEDUP_WINDOW_SECS}s window\n",
-                    Local::now().format("%Y-%m-%d %H:%M:%S%.3f")
-                );
-                self.append_raw_locked(&summary_line);
+            if guard.buckets.len() >= DEDUP_MAX_TRACKED_KEYS {
+                if let Some((evict_idx, _)) = guard
+                    .buckets
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, b)| b.last_seen)
+                {
+                    let evicted = guard.buckets.remove(evict_idx);
+                    if evicted.suppressed_count > 0 {
+                        let summary_line = format!(
+                            "[{}] [WARN] [logger] suppressed {} duplicate log entries in previous {DEDUP_WINDOW_SECS}s window\n",
+                            Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
+                            evicted.suppressed_count
+                        );
+                        self.append_raw_locked(&summary_line);
+                    }
+                }
             }
-            guard.last_key = Some(dedup_key);
-            guard.window_start = Some(now);
-            guard.seen_in_window = 1;
-            guard.suppressed_count = 0;
+            guard.buckets.push(DedupBucket {
+                key: dedup_key,
+                window_start: now,
+                last_seen: now,
+                seen_in_window: 1,
+                suppressed_count: 0,
+            });
         }
 
         let mut entry = format!(
@@ -163,7 +222,9 @@ impl AppLogger {
             }
         }
 
-        self.append_raw_locked(&entry);
+        let max_entry_bytes = self.max_file_bytes as usize;
+        let bounded = truncate_utf8_bytes(&entry, max_entry_bytes);
+        self.append_raw_locked(&bounded);
     }
 
     fn managed_log_paths(&self) -> Vec<PathBuf> {
@@ -181,36 +242,56 @@ impl AppLogger {
         }
         let active = self.active_file_path();
         let incoming = text.len() as u64;
+        if incoming > self.max_file_bytes {
+            return;
+        }
         let current_len = fs::metadata(&active).map(|m| m.len()).unwrap_or(0);
         if current_len > 0 && current_len.saturating_add(incoming) > self.max_file_bytes {
-            self.rotate_files_locked();
+            let rotated = self.rotate_files_locked();
+            if !rotated {
+                // Rotation failed (e.g. external file lock); fall back to truncating the active
+                // file or skipping write so total log volume strictly never exceeds the cap.
+                if let Ok(mut file) = OpenOptions::new().write(true).truncate(true).open(&active) {
+                    let _ = file.write_all(text.as_bytes());
+                }
+                return;
+            }
+            let after_len = fs::metadata(&active).map(|m| m.len()).unwrap_or(0);
+            if after_len.saturating_add(incoming) > self.max_file_bytes {
+                return;
+            }
         }
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&active) {
             let _ = file.write_all(text.as_bytes());
         }
     }
 
-    fn rotate_files_locked(&self) {
+    fn rotate_files_locked(&self) -> bool {
+        let active = self.active_file_path();
         if self.max_backups == 0 {
-            let _ = fs::remove_file(self.active_file_path());
-            return;
+            if active.exists() {
+                return fs::remove_file(&active).is_ok();
+            }
+            return true;
         }
         let oldest = self.dir.join(format!("{LOG_FILE_NAME}.{}", self.max_backups));
-        if oldest.exists() {
-            let _ = fs::remove_file(&oldest);
+        if oldest.exists() && fs::remove_file(&oldest).is_err() {
+            return false;
         }
         for idx in (1..self.max_backups).rev() {
             let src = self.dir.join(format!("{LOG_FILE_NAME}.{idx}"));
             let dst = self.dir.join(format!("{LOG_FILE_NAME}.{}", idx + 1));
-            if src.exists() {
-                let _ = fs::rename(&src, &dst);
+            if src.exists() && fs::rename(&src, &dst).is_err() {
+                return false;
             }
         }
-        let active = self.active_file_path();
         if active.exists() {
             let first_backup = self.dir.join(format!("{LOG_FILE_NAME}.1"));
-            let _ = fs::rename(&active, &first_backup);
+            if fs::rename(&active, &first_backup).is_err() {
+                return false;
+            }
         }
+        !active.exists()
     }
 }
 
@@ -252,7 +333,7 @@ fn install_panic_hook() {
                 .location()
                 .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
                 .unwrap_or_else(|| "unknown location".to_string());
-            logger.log_entry(
+            logger.try_log_entry_nonblocking(
                 "ERROR",
                 "panic",
                 &format!("Rust panic at {location}: {payload}"),
@@ -301,11 +382,86 @@ fn sanitize_inline(raw: &str, max_chars: usize) -> String {
     cleaned
 }
 
-fn collapse_control(raw: &str) -> String {
-    raw.trim()
+fn compiled_regex(cell: &'static OnceLock<Option<Regex>>, pattern: &str) -> Option<&'static Regex> {
+    cell.get_or_init(|| Regex::new(pattern).ok()).as_ref()
+}
+
+pub fn sanitize_and_redact(raw: &str, preserve_newlines: bool) -> String {
+    static ANSI_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static AUTH_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static URL_USERINFO_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static SECRET_KV_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static WIN_USER_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static MAC_USER_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static LINUX_USER_RE: OnceLock<Option<Regex>> = OnceLock::new();
+
+    // 1. Strip ANSI escape sequences
+    let mut text = if let Some(re) = compiled_regex(&ANSI_RE, r"\x1b\[[0-9;?]*[ -/]*[@-~]") {
+        re.replace_all(raw, "").into_owned()
+    } else {
+        raw.to_string()
+    };
+
+    // 2. Strip/normalize control characters
+    text = text
         .chars()
-        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
-        .collect()
+        .filter_map(|c| {
+            if c == '\r' {
+                if preserve_newlines {
+                    None
+                } else {
+                    Some(' ')
+                }
+            } else if c == '\n' {
+                Some(if preserve_newlines { '\n' } else { ' ' })
+            } else if c == '\t' {
+                Some('\t')
+            } else if c.is_control() {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+
+    // 3. Redact HTTP Authorization headers
+    if let Some(re) = compiled_regex(
+        &AUTH_RE,
+        r"(?i)\b(authorization\s*[:=]\s*)(?:basic|bearer|digest)\s+[^\s,;]+",
+    ) {
+        text = re.replace_all(&text, "${1}<redacted>").into_owned();
+    }
+
+    // 4. Redact URL embedded credentials (scheme://user:pass@host)
+    if let Some(re) = compiled_regex(
+        &URL_USERINFO_RE,
+        r"([a-zA-Z][a-zA-Z0-9+.-]{1,15}://)([^/\s@:]+:[^/\s@]+@)",
+    ) {
+        text = re.replace_all(&text, "${1}<redacted>@").into_owned();
+    }
+
+    // 5. Redact sensitive key-value pairs (including JSON `"key": "value"` syntax)
+    if let Some(re) = compiled_regex(
+        &SECRET_KV_RE,
+        r#"(?i)\b(password|passwd|pwd|token|access_token|refresh_token|secret|api_key|apikey|key_password|keystore_password|app_password)(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)"#,
+    ) {
+        text = re.replace_all(&text, "${1}${2}<redacted>").into_owned();
+    }
+
+    // 6. Redact OS home directory usernames
+    if let Some(re) = compiled_regex(&WIN_USER_RE, r#"(?i)([A-Za-z]:\\Users\\)([^\\\r\n\s"']+)"#) {
+        text = re.replace_all(&text, "${1}<user>").into_owned();
+    }
+    if let Some(re) = compiled_regex(&MAC_USER_RE, r#"(/Users/)([^/\r\n\s"']+)"#) {
+        text = re.replace_all(&text, "${1}<user>").into_owned();
+    }
+    if let Some(re) = compiled_regex(&LINUX_USER_RE, r#"(/home/)([^/\r\n\s"']+)"#) {
+        text = re.replace_all(&text, "${1}<user>").into_owned();
+    }
+
+    text
 }
 
 fn truncate_chars(raw: &str, max_chars: usize) -> String {
@@ -316,6 +472,25 @@ fn truncate_chars(raw: &str, max_chars: usize) -> String {
     } else {
         head
     }
+}
+
+fn truncate_utf8_bytes(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_string();
+    }
+    let suffix = "...(truncated)\n";
+    if max_bytes <= suffix.len() {
+        let mut end = max_bytes;
+        while end > 0 && !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        return raw[..end].to_string();
+    }
+    let mut end = max_bytes - suffix.len();
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{}", &raw[..end], suffix)
 }
 
 #[cfg(test)]
@@ -356,21 +531,55 @@ mod tests {
     }
 
     #[test]
-    fn suppresses_repeated_duplicate_errors_within_window() {
+    fn sliding_window_dedup_blocks_alternating_errors_and_flushes_after_window() {
         let dir = std::env::temp_dir().join(format!("paperkite_log_dedup_{}", Ulid::new()));
         let logger = AppLogger::with_limits(dir.clone(), 64 * 1024, 2);
+        let t0 = Utc::now();
 
-        for _ in 0..10 {
-            logger.log_entry("ERROR", "ui", "WebDAV 连接超时", None);
+        {
+            let mut guard = logger.state.lock().unwrap();
+            for _ in 0..6 {
+                logger.log_entry_with_guard(&mut guard, t0, "ERROR", "ui", "错误A", None);
+                logger.log_entry_with_guard(&mut guard, t0, "ERROR", "ui", "错误B", None);
+            }
+            // Advance beyond dedup window so suppressed counts flush
+            let t1 = t0 + Duration::seconds(DEDUP_WINDOW_SECS + 1);
+            logger.log_entry_with_guard(&mut guard, t1, "WARN", "ui", "窗口后新日志", None);
         }
-        logger.log_entry("WARN", "ui", "另一条提示", None);
 
         let content = fs::read_to_string(logger.active_file_path()).unwrap();
-        assert_eq!(content.matches("WebDAV 连接超时").count(), DEDUP_MAX_IMMEDIATE as usize);
-        assert!(content.contains("suppressed 7 duplicate log entries"));
-        assert!(content.contains("另一条提示"));
+        assert_eq!(content.matches("错误A").count(), DEDUP_MAX_IMMEDIATE as usize);
+        assert_eq!(content.matches("错误B").count(), DEDUP_MAX_IMMEDIATE as usize);
+        assert!(content.contains("suppressed 6 duplicate log entries"));
+        assert!(content.contains("窗口后新日志"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitizes_ansi_control_chars_and_redacts_secrets_and_user_paths() {
+        let raw = "\x1b[31mFAIL\x1b[0m\x07 Authorization: Bearer secretToken123 https://alice:hunter2@dav.example.com/dav password=mySecret99 token=\"abc-xyz\" {\"password\": \"jsonSecret42\", \"api_key\": \"k-999\"} at C:\\Users\\TestUser\\AppData\\paperkite.log and /Users/MacPerson/docs and /home/linuxdev/file";
+        let clean = sanitize_and_redact(raw, false);
+
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\x07'));
+        assert!(!clean.contains("secretToken123"));
+        assert!(!clean.contains("alice:hunter2"));
+        assert!(!clean.contains("mySecret99"));
+        assert!(!clean.contains("abc-xyz"));
+        assert!(!clean.contains("jsonSecret42"));
+        assert!(!clean.contains("k-999"));
+        assert!(!clean.contains("TestUser"));
+        assert!(!clean.contains("MacPerson"));
+        assert!(!clean.contains("linuxdev"));
+        assert!(clean.contains("Authorization: <redacted>"));
+        assert!(clean.contains("https://<redacted>@dav.example.com/dav"));
+        assert!(clean.contains("password=<redacted>"));
+        assert!(clean.contains("\"password\": <redacted>"));
+        assert!(clean.contains("\"api_key\": <redacted>"));
+        assert!(clean.contains("C:\\Users\\<user>\\AppData\\paperkite.log"));
+        assert!(clean.contains("/Users/<user>/docs"));
+        assert!(clean.contains("/home/<user>/file"));
     }
 
     #[test]

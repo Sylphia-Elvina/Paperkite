@@ -10,6 +10,7 @@ const apiMocks = vi.hoisted(() => ({
   resolveConflict: vi.fn(),
   saveSyncConfig: vi.fn(),
   testSyncConnection: vi.fn(),
+  clearRemoteSyncData: vi.fn(),
 }));
 
 vi.mock("@/api/tauri", () => ({
@@ -245,5 +246,82 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(apiMocks.triggerSync).toHaveBeenCalledTimes(1);
     sync.clearScheduledSync();
+  });
+
+  it("treats empty remoteBasePath as unconfigured and ineligible for remote clear", () => {
+    const sync = useSyncStore();
+    sync.config = { ...makeConfig(), remoteBasePath: "   " };
+    expect(sync.isConfigured).toBe(false);
+    expect(sync.hasSavedTarget).toBe(false);
+    expect(sync.uiState).toBe("unconfigured");
+
+    sync.config = { ...makeConfig(), enabled: false, remoteBasePath: "Paperkite" };
+    expect(sync.isConfigured).toBe(false);
+    expect(sync.hasSavedTarget).toBe(true);
+  });
+
+  it("clearRemoteSyncData clears timers, resets state, and reloads disabled config", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.lastSyncedAt = "2026-12-28T00:00:00Z";
+    sync.lastError = "上次同步异常";
+    sync.notifyLocalChange("other");
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Enter manual cooldown to confirm clearRemoteSyncData resets cooldown state as well
+    apiMocks.triggerSync.mockResolvedValueOnce({
+      pushed: 0,
+      pulled: 0,
+      deletedLocal: 0,
+      deletedRemote: 0,
+      conflicts: 0,
+      newRev: 1,
+      syncedAt: "2026-12-28T00:00:01Z",
+      message: "ok",
+    });
+    apiMocks.getSyncStatus.mockResolvedValueOnce(makeStatus());
+    apiMocks.listConflicts.mockResolvedValueOnce([]);
+    await sync.triggerSync(true);
+    expect(sync.manualCooldownActive).toBe(true);
+
+    const disabledCfg = { ...makeConfig(), enabled: false, lastSyncedAt: null, lastRev: 0 };
+    const disabledStatus: SyncStatusSnapshot = {
+      ...makeStatus(),
+      enabled: false,
+      state: "unconfigured",
+      lastSyncedAt: null,
+      lastRev: 0,
+    };
+    apiMocks.clearRemoteSyncData.mockResolvedValueOnce({
+      remotePath: "Paperkite",
+      baselineReset: true,
+      syncDisabled: true,
+    });
+    apiMocks.getSyncConfig.mockResolvedValueOnce(disabledCfg);
+    apiMocks.getSyncStatus.mockResolvedValueOnce(disabledStatus);
+    apiMocks.listConflicts.mockResolvedValueOnce([]);
+
+    const res = await sync.clearRemoteSyncData();
+    expect(res.remotePath).toBe("Paperkite");
+    expect(res.baselineReset).toBe(true);
+    expect(res.syncDisabled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(sync.manualCooldownActive).toBe(false);
+    expect(sync.lastSyncedAt).toBeNull();
+    expect(sync.lastError).toBeNull();
+    expect(sync.config?.enabled).toBe(false);
+    expect(sync.isConfigured).toBe(false);
+    expect(sync.hasSavedTarget).toBe(true);
+  });
+
+  it("clearRemoteSyncData propagates errors without wiping local sync state", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.lastSyncedAt = "2026-12-28T00:00:00Z";
+    apiMocks.clearRemoteSyncData.mockRejectedValueOnce(new Error("WebDAV 403"));
+
+    await expect(sync.clearRemoteSyncData()).rejects.toThrow("WebDAV 403");
+    expect(sync.config?.enabled).toBe(true);
+    expect(sync.lastSyncedAt).toBe("2026-12-28T00:00:00Z");
   });
 });

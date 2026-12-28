@@ -210,4 +210,101 @@ describe("useWorkspaceStore race & state invariants", () => {
     expect(ws.openBookIds).toEqual([]);
     expect(ui.surface).toBe("lobby");
   });
+
+  it("registerAutoSaveController wires lifecycle hooks, abandonment order, canResume guard, and unregister", async () => {
+    const ws = useWorkspaceStore();
+    const events: string[] = [];
+    let deleted = false;
+    let dirty = true;
+
+    const controller = {
+      flush: vi.fn(async () => {
+        events.push("controller.flush");
+        return true;
+      }),
+      hasPending: vi.fn(() => dirty),
+      suspend: vi.fn(() => {
+        events.push("suspend");
+      }),
+      reset: vi.fn((state?: "saved" | "dirty" | "saving") => {
+        events.push(`reset:${state}:deleted=${deleted}`);
+        dirty = false;
+      }),
+      waitForInFlight: vi.fn(async () => {
+        events.push("waitForInFlight");
+      }),
+      resume: vi.fn(() => {
+        events.push("resume");
+      }),
+    };
+
+    const customFlush = vi.fn(async () => {
+      events.push("custom.flush");
+      return true;
+    });
+
+    const unregister = ws.registerAutoSaveController(controller, {
+      getDocKey: () => "entity:en_1",
+      flush: customFlush,
+      onAbandon: () => {
+        deleted = true;
+        events.push("onAbandon");
+      },
+      canResume: () => !deleted,
+    });
+
+    expect(ws.isDocPendingSave("entity:en_1")).toBe(true);
+
+    const flushed = await ws.flushPendingSaves();
+    expect(flushed).toBe(true);
+    expect(customFlush).toHaveBeenCalledTimes(1);
+    expect(controller.flush).not.toHaveBeenCalled();
+
+    ws.suspendPendingSaves(["entity:en_1"]);
+    await ws.awaitInFlightPendingSaves(["entity:en_1"]);
+    ws.resumePendingSaves(["entity:en_1"]);
+    expect(controller.resume).toHaveBeenCalledTimes(1);
+
+    // Abandon must run onAbandon BEFORE controller.reset("saved") and block subsequent resume.
+    ws.abandonPendingSaves(["entity:en_1"]);
+    ws.resumePendingSaves(["entity:en_1"]);
+    expect(controller.resume).toHaveBeenCalledTimes(1);
+    expect(ws.isDocPendingSave("entity:en_1")).toBe(false);
+    expect(events).toEqual([
+      "custom.flush",
+      "suspend",
+      "waitForInFlight",
+      "resume",
+      "onAbandon",
+      "reset:saved:deleted=true",
+    ]);
+
+    // Unregister cleanly removes controller from registry.
+    dirty = true;
+    unregister();
+    expect(ws.isDocPendingSave("entity:en_1")).toBe(false);
+  });
+
+  it("registerAutoSaveController defaults flush to controller.flush and resumes unconditionally when canResume is omitted", async () => {
+    const ws = useWorkspaceStore();
+    const controller = {
+      flush: vi.fn(async () => true),
+      hasPending: vi.fn(() => false),
+      suspend: vi.fn(),
+      reset: vi.fn(),
+      waitForInFlight: vi.fn(async () => {}),
+      resume: vi.fn(),
+    };
+
+    const unregister = ws.registerAutoSaveController(controller, {
+      getDocKey: () => "outline:chap:ch_1",
+    });
+
+    await ws.flushPendingSaves();
+    expect(controller.flush).toHaveBeenCalledTimes(1);
+
+    ws.resumePendingSaves(["outline:chap:ch_1"]);
+    expect(controller.resume).toHaveBeenCalledTimes(1);
+    unregister();
+  });
 });

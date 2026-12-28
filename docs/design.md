@@ -97,7 +97,8 @@ flowchart TD
 - **后端并发事务与启动降级自救**：全后端写路径与回收站彻底清理（含单删、清空、过期清理）严格遵守 `book_lock -> workspace_lock -> snapshot_lock` 单向无环锁层级；回收站移入/还原、删卷及换封面/头像采用两阶段事务（先落盘备份/新资源、提交索引，最后清理旧源），且损坏或缺失 `meta.json` 时保护全部含载荷目录（章/大纲/设定/笔记/书）；`read_chapter` 对缺失 `.txt` 显式报错阻断假清空覆写；启动初始化失败进入安全保护降级态（`StartupHealth`），提供打开目录与备份损坏索引后从 `books/*/book.json` 重建的自救入口（高版本 `schemaVersion` 拒绝降级覆盖）。
 - **全文档双配额快照**：覆盖章节、三级大纲与本书笔记；满足定时/定量阈值或在同步覆写、冲突解决、批量替换、批量排版、快照恢复等破坏性操作前自动留档；手动留档与自动/系统备份独立配额滚动淘汰，互不挤占；彻底清理回收站或删除总纲/分卷时联动清除孤儿快照及同步基线。
 - **软删除回收站**：删除书籍、章节、设定、笔记均先进入回收站，按用户可配保留天数在启动与打开时自动清理。
-- **防膨胀运行日志**：独立于工作区并排除同步，自动捕获 Rust Panic、IPC 失败与前端未捕获异常，具备容量上限、滚动轮转与高频重复抑制。
+- **防膨胀脱敏运行日志**：独立于工作区并排除同步，自动捕获 Rust Panic（非阻塞 `try_lock` 防自死锁）、IPC 失败与前端未捕获异常，具备 32 键滑动去重窗、轮转失败降级截断死守 `4 MiB` 硬上限，以及 ANSI/控制字符/认证头/URL userinfo/密钥键值/OS 用户名路径脱敏。
+- **应用层与更新/资源安全边界**：Tauri 启用精确生产 CSP 与 `devCsp`；Markdown 渲染采用 `DOMPurify` 最小标签白名单（禁 `<img>`/表单/脚本/`style`/`iframe`/`svg`），设定预览与更新日志仅放行 `https://` 链接并统一拦截经 `open_external_url` 交由系统浏览器打开（移除 `http://` 与 `window.open` 兜底）；应用内更新锁定本仓库发布路径与逐跳 HTTPS 官方域重定向、下载至 `<appDataDir>/updates/upd_<ulid>` 并强制校验发版流水线生成的 `SHA256SUMS.txt`（缺清单或失配一律拒绝自动安装）；快照解压（`32 MiB`）、封面/头像读写与打包（精确文件名白名单 + `2 MiB`）、WebDAV 响应（清单 `16 MiB` / 文件 `64 MiB`）、ZIP Base64/解压/JSON（`180`/`128`/`32 MiB`）与 TXT 分章（`50 MiB` / `5,000` 章 / 正则 `2 MiB` 限额 / 禁零宽匹配）全链路强制资源上限与导入失败硬回滚；发版流水线实现 Android 编译与签名物理隔离（构建零注入 `ANDROID_KEY*`、脚本剥离非必需 env）并全量锁定 GitHub Actions 40 位 commit SHA 与 Rust/NDK/Build-Tools 版本。
 
 ---
 
@@ -134,7 +135,7 @@ sequenceDiagram
     App->>LocalState: 3. 更新本地同步基线
 ```
 
-- **防限流、并发安全、三路合并与协议边界**：支持自动/仅手动模式、防抖与最小同步间隔限流及 `429`/`503` 有上限（`<= 3600s`）指数退避；`sync-manifest.json` 拉取经 `read_json_bytes` 拦截高版本 `schemaVersion`，写入附加 `If-Match` / `If-None-Match: *` 乐观并发锁（遇 `412` 自动重试合并并在循环外累加落盘计数，仅提交成功后落盘本地基线）；新对象采用向后兼容的内容寻址不可变路径 `blobs/<sha256>`（清单登记可选 `remoteKey`，缺失时回退逻辑 `rel_path` 兼容存量云端书库），同步末尾**不再**自动 `DELETE` `blobs/*`，彻底消除跨端 GC 误删活跃对象竞态，冗余历史对象统一交由同步设置中的「清理历史对象」低频手动入口（先拉取非空远端清单，仅在默认 24 小时安全宽限期后清理未被引用且时间戳可确认的合法 `blobs/<64hex>`）；切换同步目标（`endpoint`/`remoteBasePath`/`username`）自动重置本地基线与 `sync-bases/`，未切换目标但远端清单缺失或为空且本地基线非空时中止同步防清空本地书库（提供手动「重置本地同步基线」恢复入口）；全路径下载强校验实测 SHA-256 与远端清单一致，变更子文件前前置预检核心索引 JSON（`workspace.json`/`profile.json`/`book.json`/`daily-stats.json`），并覆盖 `entities/*.json`/`notes/*.json` 的结构与 ID/bookId 校验（含 Case 3D）；网络下载/合并落盘及 Case 0 基线刷新均在写锁内复核磁盘 SHA-256 防 TOCTOU 覆盖实时输入与基线污染；头像/封面按 LWW 收敛，冲突文件名采用毫秒精度并兼容旧秒级格式解析，`resolve_conflict` 校验父书与 JSON ID 一致性并支持对孤立/损坏冲突直接 `discard_conflict` 丢弃；`hasConflict` 角标由本地目录扫描实时派生；凭证自动迁移仅限同源且 `username` 一致并在写配置成功后清理旧键；全部同步写/网络/冲突管理命令统一经 `async + spawn_blocking` 执行防阻塞 UI/安卓主线程；公网 WebDAV 强制 HTTPS 并禁止降级或跨源重定向。
+- **防限流、并发安全、三路合并与协议边界**：支持自动/仅手动模式、防抖与最小同步间隔限流及 `429`/`503` 有上限（`<= 3600s`）指数退避；`remoteBasePath` 强制必填非空（禁止落盘到 WebDAV 根目录）；`sync-manifest.json` 拉取经 `read_json_bytes` 拦截高版本 `schemaVersion`，写入附加 `If-Match` / `If-None-Match: *` 乐观并发锁（遇 `412` 自动重试合并并在循环外累加落盘计数，仅提交成功后落盘本地基线）；新对象采用向后兼容的内容寻址不可变路径 `blobs/<sha256>`（清单登记可选 `remoteKey`，缺失时回退逻辑 `rel_path` 兼容存量云端书库），同步末尾**不再**自动 `DELETE` `blobs/*`，彻底消除跨端 GC 误删活跃对象竞态，冗余历史对象统一交由同步设置「同步维护与数据清理」区的「清理历史对象」低频手动入口（先拉取非空远端清单，仅在默认 24 小时安全宽限期后清理未被引用且时间戳可确认的合法 `blobs/<64hex>`）；同区提供手动「清空云端全部同步数据」入口（直接整目录 `DELETE <remoteBasePath>/`，成功后自动联动重置本机基线并关闭同步开关，保留全部本地作品）；切换同步目标（`endpoint`/`remoteBasePath`/`username`）自动重置本地基线与 `sync-bases/`，未切换目标但远端清单缺失或为空且本地基线非空时中止同步防清空本地书库（提供手动「重置同步基线」恢复入口）；全路径下载强校验实测 SHA-256 与远端清单一致，变更子文件前前置预检核心索引 JSON（`workspace.json`/`profile.json`/`book.json`/`daily-stats.json`），并覆盖 `entities/*.json`/`notes/*.json` 的结构与 ID/bookId 校验（含 Case 3D）；网络下载/合并落盘及 Case 0 基线刷新均在写锁内复核磁盘 SHA-256 防 TOCTOU 覆盖实时输入与基线污染；头像/封面按 LWW 收敛，冲突文件名采用毫秒精度并兼容旧秒级格式解析，`resolve_conflict` 校验父书与 JSON ID 一致性并支持对孤立/损坏冲突直接 `discard_conflict` 丢弃；`hasConflict` 角标由本地目录扫描实时派生；凭证自动迁移仅限同源且 `username` 一致并在写配置成功后清理旧键；全部同步写/网络/冲突管理命令统一经 `async + spawn_blocking` 执行防阻塞 UI/安卓主线程；公网 WebDAV 强制 HTTPS 并禁止降级或跨源重定向。
 
 ---
 
@@ -152,7 +153,7 @@ sequenceDiagram
   - `paperkite-keystore`：WebDAV 凭证系统安全存储（`vaultLock` 事务串行化、`fd.sync()` 原子落盘、损坏先备份报错不静默清库、仅永久失效异常删单条）；
   - `paperkite-android-nav`：系统返回键按「浮层/模式 → 抽屉/子页 → 页面栈」逐级拦截；
   - `paperkite-android-ime`：Android 11+ 基于 `WindowInsetsCompat.Type.ime()` 精准避让软键盘并同步三主题原生窗口底色（Android 7–10 保持 `ADJUST_RESIZE`）；
-  - `paperkite-android-transfer`：基于系统 SAF（`ACTION_CREATE_DOCUMENT`）流式导出保存。
+  - `paperkite-android-transfer`：基于系统 SAF（`ACTION_CREATE_DOCUMENT`）流式导出保存，强制校验源文件 `canonicalFile` 位于受控 `exports-staging` 目录、清洗建议文件名并在写入失败时自动调用 `DocumentsContract.deleteDocument` 清理半成品文档。
 
 ---
 

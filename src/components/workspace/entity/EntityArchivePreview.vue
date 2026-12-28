@@ -3,7 +3,7 @@ import { computed } from "vue";
 import { Sparkles } from "@lucide/vue";
 import type { SummaryField } from "@/types/models";
 import { resolveEntityIcon } from "@/utils/entityIcons";
-import { renderSafeMarkdown } from "@/utils/markdown";
+import { handleSafeMarkdownLinkClick, renderSafeMarkdown } from "@/utils/markdown";
 
 const props = defineProps<{
   name: string;
@@ -80,6 +80,7 @@ const renderedDetailHtml = computed(() => renderSafeMarkdown(props.detailMarkdow
     <div
       v-if="detailMarkdown.trim()"
       class="pk-markdown archive-markdown"
+      @click="handleSafeMarkdownLinkClick"
       v-html="renderedDetailHtml"
     />
     <p v-else class="archive-empty-hint">暂无详细设定</p>

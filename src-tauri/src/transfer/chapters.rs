@@ -1,4 +1,4 @@
-use regex::Regex;
+use regex::RegexBuilder;
 
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::{BookMeta, ChapterMeta};
@@ -11,6 +11,10 @@ use super::{
     sanitize_filename, ExportFormat, ExportOptions, ExportOutput, ExportScope, Exporter,
     ImportChapterPreview, Importer, DEFAULT_CHAPTER_SPLIT_PATTERN,
 };
+
+pub const MAX_IMPORT_TXT_BYTES: usize = 50 * 1024 * 1024;
+pub const MAX_IMPORT_CHAPTER_COUNT: usize = 5_000;
+const MAX_SPLIT_REGEX_SIZE: usize = 2 * 1024 * 1024;
 
 pub struct TxtExporter;
 pub struct MarkdownExporter;
@@ -447,6 +451,13 @@ pub fn execute_import_txt(
     pattern: Option<&str>,
     fallback_title: Option<String>,
 ) -> PaperkiteResult<Vec<ChapterMeta>> {
+    let book = store.get_book_tree(book_id)?;
+    if let Some(ref vid) = volume_id {
+        if !book.volumes.iter().any(|v| v.id == *vid) {
+            return Err(PaperkiteError::NotFound(format!("目标分卷不存在: {vid}")));
+        }
+    }
+
     let fallback = fallback_title
         .as_deref()
         .map(str::trim)
@@ -454,9 +465,23 @@ pub fn execute_import_txt(
         .unwrap_or("导入章节");
     let chunks = split_chapters(raw_text, pattern, fallback)?;
     let mut created = Vec::with_capacity(chunks.len());
+    let mut created_ids = Vec::with_capacity(chunks.len());
     for (title, body) in chunks {
-        let ch = store.create_chapter(book_id, volume_id.clone(), title, Some(body))?;
-        created.push(ch);
+        match store.create_chapter(book_id, volume_id.clone(), title, Some(body)) {
+            Ok(ch) => {
+                created_ids.push(ch.id.clone());
+                created.push(ch);
+            }
+            Err(err) => {
+                if let Err(rb_err) = store.rollback_created_chapters(book_id, &created_ids) {
+                    crate::logging::log_backend_warn(
+                        "transfer",
+                        &format!("TXT 导入失败回滚新建章节出错 ({book_id}): {rb_err}"),
+                    );
+                }
+                return Err(err);
+            }
+        }
     }
     Ok(created)
 }
@@ -483,6 +508,12 @@ pub fn split_chapters(
     pattern: Option<&str>,
     fallback_title: &str,
 ) -> PaperkiteResult<Vec<(String, String)>> {
+    if raw_text.len() > MAX_IMPORT_TXT_BYTES {
+        return Err(PaperkiteError::InvalidInput(
+            "导入文本体积不能超过 50 MB".into(),
+        ));
+    }
+
     let normalized_raw = normalize_line_endings(raw_text);
     let normalized = normalized_raw.trim_start_matches('\u{feff}');
     if normalized.trim().is_empty() {
@@ -494,13 +525,32 @@ pub fn split_chapters(
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_CHAPTER_SPLIT_PATTERN);
 
-    let re = Regex::new(pat)
-        .map_err(|e| PaperkiteError::InvalidInput(format!("分章正则表达式无效: {e}")))?;
+    let re = RegexBuilder::new(pat)
+        .size_limit(MAX_SPLIT_REGEX_SIZE)
+        .dfa_size_limit(MAX_SPLIT_REGEX_SIZE)
+        .build()
+        .map_err(|e| PaperkiteError::InvalidInput(format!("分章正则表达式无效或过于复杂: {e}")))?;
 
-    let matches: Vec<(usize, usize, String)> = re
-        .find_iter(normalized)
-        .map(|m| (m.start(), m.end(), m.as_str().trim().to_string()))
-        .collect();
+    let mut matches: Vec<(usize, usize, String)> = Vec::new();
+    for m in re.find_iter(normalized) {
+        if m.start() == m.end() {
+            return Err(PaperkiteError::InvalidInput(
+                "分章正则表达式不允许匹配空字符串".into(),
+            ));
+        }
+        let title = m.as_str().trim().to_string();
+        if title.is_empty() {
+            return Err(PaperkiteError::InvalidInput(
+                "分章正则表达式匹配到了纯空白标题，请调整表达式".into(),
+            ));
+        }
+        matches.push((m.start(), m.end(), title));
+        if matches.len() > MAX_IMPORT_CHAPTER_COUNT {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "分章数量超过安全上限（最多 {MAX_IMPORT_CHAPTER_COUNT} 章），请调整分章规则或拆分文件"
+            )));
+        }
+    }
 
     if matches.is_empty() {
         return Ok(vec![(
@@ -524,5 +574,83 @@ pub fn split_chapters(
         result.push((title.clone(), body));
     }
 
+    if result.len() > MAX_IMPORT_CHAPTER_COUNT {
+        return Err(PaperkiteError::InvalidInput(format!(
+            "分章数量超过安全上限（最多 {MAX_IMPORT_CHAPTER_COUNT} 章），请调整分章规则或拆分文件"
+        )));
+    }
+
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_chapters_rejects_zero_width_regex_and_excessive_chapter_count() {
+        let err = split_chapters("正文测试", Some("(?m)^"), "导入章节").unwrap_err();
+        assert!(err.to_string().contains("空字符串"));
+
+        let mut many = String::new();
+        for i in 1..=(MAX_IMPORT_CHAPTER_COUNT + 2) {
+            many.push_str(&format!("第{i}章 测试\n内容\n"));
+        }
+        let err = split_chapters(&many, None, "导入章节").unwrap_err();
+        assert!(err.to_string().contains("安全上限"));
+    }
+
+    #[test]
+    fn execute_import_txt_rejects_nonexistent_volume_without_creating_chapters() {
+        let dir = std::env::temp_dir().join(format!("pk_txt_vol_{}", ulid::Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        let book = store
+            .create_book("测试作品".into(), "作者".into(), "".into())
+            .unwrap();
+
+        let err = execute_import_txt(
+            &store,
+            &book.id,
+            Some("vol_missing".into()),
+            "第一章 开始\n内容",
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("目标分卷不存在"));
+        assert!(store.get_book_tree(&book.id).unwrap().chapters.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_created_chapters_restores_book_workspace_and_daily_stats() {
+        let dir = std::env::temp_dir().join(format!("pk_txt_rb_{}", ulid::Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        let book = store
+            .create_book("测试作品".into(), "作者".into(), "".into())
+            .unwrap();
+
+        let ch1 = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("角色甲出发了。".into()))
+            .unwrap();
+        let ch2 = store
+            .create_chapter(&book.id, None, "第二章".into(), Some("角色乙抵达城门。".into()))
+            .unwrap();
+
+        assert!(store.get_daily_stats(&book.id).unwrap().entries[0].net_words > 0);
+        store
+            .rollback_created_chapters(&book.id, &[ch1.id.clone(), ch2.id.clone()])
+            .unwrap();
+
+        assert!(store.get_book_tree(&book.id).unwrap().chapters.is_empty());
+        assert_eq!(store.get_workspace().unwrap().books[0].total_words, 0);
+        let stats = store.get_daily_stats(&book.id).unwrap();
+        assert_eq!(stats.entries[0].net_words, 0);
+        assert_eq!(stats.entries[0].total_words, 0);
+        assert!(!store.chapter_path(&book.id, &ch1.id).unwrap().exists());
+        assert!(!store.chapter_path(&book.id, &ch2.id).unwrap().exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

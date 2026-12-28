@@ -84,7 +84,9 @@ impl SyncConfig {
     }
 
     pub fn is_configured(&self) -> bool {
-        !self.endpoint.trim().is_empty() && !self.username.trim().is_empty()
+        !self.endpoint.trim().is_empty()
+            && !self.username.trim().is_empty()
+            && normalize_remote_base_path(&self.remote_base_path).is_ok()
     }
 }
 
@@ -255,10 +257,27 @@ pub fn normalize_remote_base_path(raw: &str) -> PaperkiteResult<String> {
         .replace('\\', "/")
         .trim_matches('/')
         .to_string();
-    if cleaned.split('/').any(|seg| seg == "..") {
-        return Err(PaperkiteError::InvalidInput("远程目录路径不允许包含 ..".into()));
+    if cleaned.chars().any(|c| c.is_control()) {
+        return Err(PaperkiteError::InvalidInput(
+            "云端同步目录包含非法控制字符".into(),
+        ));
     }
-    Ok(cleaned)
+    let segments: Vec<&str> = cleaned
+        .split('/')
+        .map(str::trim)
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return Err(PaperkiteError::InvalidInput(
+            "云端同步目录不能为空，请填写专属同步目录名（如 Paperkite）".into(),
+        ));
+    }
+    if segments.iter().any(|seg| *seg == "." || *seg == "..") {
+        return Err(PaperkiteError::InvalidInput(
+            "云端同步目录不允许包含 . 或 ..".into(),
+        ));
+    }
+    Ok(segments.join("/"))
 }
 
 fn is_same_origin(a: &str, b: &str) -> bool {
@@ -402,6 +421,16 @@ impl WorkspaceStore {
         let bases_dir = self.sync_bases_dir();
         if bases_dir.exists() {
             fs::remove_dir_all(&bases_dir)?;
+        }
+        Ok(())
+    }
+
+    pub fn disable_sync_enabled(&self) -> PaperkiteResult<()> {
+        let _ws_guard = self.lock_workspace();
+        let mut cfg = self.load_sync_config()?;
+        if cfg.enabled {
+            cfg.enabled = false;
+            atomic_write_json(&self.sync_config_path(), &cfg)?;
         }
         Ok(())
     }

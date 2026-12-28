@@ -410,24 +410,14 @@ async function handleDelete() {
 }
 
 onMounted(() => {
-  unregisterFlusher = ws.registerPendingSaveFlusher(
-    () => saveNow(),
-    {
-      getDocKey: () => (activeNoteId.value ? `note:${activeNoteId.value}` : "note:new"),
-      isDirty: () => saver.hasPending(),
-      onSuspend: () => {
-        saver.suspend();
-      },
-      onAbandon: () => {
-        isDeleted = true;
-        saver.reset("saved");
-      },
-      waitForInFlight: () => saver.waitForInFlight(),
-      onResume: () => {
-        if (!isDeleted) saver.resume();
-      },
+  unregisterFlusher = ws.registerAutoSaveController(saver, {
+    getDocKey: () => (activeNoteId.value ? `note:${activeNoteId.value}` : "note:new"),
+    flush: () => saveNow(),
+    onAbandon: () => {
+      isDeleted = true;
     },
-  );
+    canResume: () => !isDeleted,
+  });
 });
 
 onBeforeUnmount(() => {

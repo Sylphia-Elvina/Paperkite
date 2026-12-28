@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const MIN_ASSET_BYTES = 1024 * 1024; // 1 MiB sanity threshold
+export const SHA256SUMS_FILENAME = "SHA256SUMS.txt";
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -99,6 +101,32 @@ export function collectAndValidateAssets(
 }
 
 /**
+ * Compute GNU coreutils formatted SHA256SUMS.txt ("<64-hex>  <basename>\n")
+ * sorted deterministically by asset basename.
+ */
+export function generateSha256SumsFile(assetPaths, outDir) {
+  if (!Array.isArray(assetPaths) || assetPaths.length === 0) {
+    throw new Error("At least one asset path is required to generate SHA256SUMS.txt");
+  }
+  if (!outDir) {
+    throw new Error("Output directory is required to generate SHA256SUMS.txt");
+  }
+  fs.mkdirSync(outDir, { recursive: true });
+  const rows = assetPaths
+    .map((assetPath) => {
+      const basename = path.basename(assetPath);
+      const data = fs.readFileSync(assetPath);
+      const digest = crypto.createHash("sha256").update(data).digest("hex").toLowerCase();
+      return { basename, line: `${digest}  ${basename}` };
+    })
+    .sort((a, b) => a.basename.localeCompare(b.basename));
+
+  const outFile = path.join(outDir, SHA256SUMS_FILENAME);
+  fs.writeFileSync(outFile, `${rows.map((r) => r.line).join("\n")}\n`, "utf8");
+  return outFile;
+}
+
+/**
  * Build deterministic `gh` CLI commands for creating or updating a GitHub Release.
  * Every command explicitly carries `--repo <repo>` so it never depends on a local `.git` directory.
  */
@@ -183,15 +211,16 @@ export function publishRelease({
   if (!tag) throw new Error("Missing --tag / GITHUB_REF_NAME");
   const resolvedVersion = version || (tag.startsWith("v") ? tag.slice(1) : tag);
 
-  const assets = collectAndValidateAssets(bundleDir, resolvedVersion, { allowDebugApk: false });
+  const validatedAssets = collectAndValidateAssets(bundleDir, resolvedVersion, { allowDebugApk: false });
   const notes = fetchAnnotatedTagNotes({ repo, tag, execGh });
   const releaseExists = checkReleaseExists({ repo, tag, execGh });
 
-  let tempDir = null;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "paperkite-release-"));
   let notesFile = null;
   try {
+    const checksumFile = generateSha256SumsFile(validatedAssets, tempDir);
+    const assets = [...validatedAssets, checksumFile];
     if (notes) {
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "paperkite-release-"));
       notesFile = path.join(tempDir, "notes.md");
       fs.writeFileSync(notesFile, `${notes}\n`, "utf8");
     }
@@ -211,7 +240,7 @@ export function publishRelease({
       for (const cmd of commands) {
         console.log("[dry-run] gh", cmd.join(" "));
       }
-      return { commands, assets, releaseExists, notes };
+      return { commands, assets, releaseExists, notes, checksumFile };
     }
 
     for (const cmd of commands) {
@@ -222,11 +251,9 @@ export function publishRelease({
       }
     }
 
-    return { commands, assets, releaseExists, notes };
+    return { commands, assets, releaseExists, notes, checksumFile };
   } finally {
-    if (tempDir) {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 

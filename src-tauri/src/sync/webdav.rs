@@ -12,13 +12,50 @@ use reqwest::{redirect, Method, StatusCode, Url};
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::sync::SyncManifest;
 use crate::storage::read_json_bytes;
-use crate::sync::config::normalize_endpoint;
+use crate::sync::config::{normalize_endpoint, normalize_remote_base_path};
 use crate::sync::path_filter::is_valid_blob_remote_key;
 use crate::sync::{RemoteBlobEntry, SyncProvider};
 
 const MANIFEST_FILENAME: &str = "sync-manifest.json";
 const MAX_RETRIES: u32 = 3;
 const MAX_PROPFIND_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REMOTE_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+fn read_reader_bounded<R: Read>(
+    reader: R,
+    max_bytes: usize,
+    label: &str,
+) -> PaperkiteResult<Vec<u8>> {
+    let mut raw = Vec::new();
+    reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| PaperkiteError::Sync(format!("读取{label}失败: {e}")))?;
+    if raw.len() > max_bytes {
+        return Err(PaperkiteError::Sync(format!(
+            "{label}体积超出安全上限（最大 {} MB）",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(raw)
+}
+
+fn read_response_bytes_bounded(
+    resp: reqwest::blocking::Response,
+    max_bytes: usize,
+    label: &str,
+) -> PaperkiteResult<Vec<u8>> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(PaperkiteError::Sync(format!(
+                "{label}体积超出安全上限（最大 {} MB）",
+                max_bytes / (1024 * 1024)
+            )));
+        }
+    }
+    read_reader_bounded(resp, max_bytes, label)
+}
 
 /// WebDAV implementation of `SyncProvider` tuned for Jianguoyun / Nextcloud / NAS.
 /// Uses single-request `sync-manifest.json` diffing, session-level MKCOL caching,
@@ -43,6 +80,7 @@ impl WebDavProvider {
         if cleaned_endpoint.is_empty() {
             return Err(PaperkiteError::InvalidInput("WebDAV 地址不能为空".into()));
         }
+        let cleaned_remote_base_path = normalize_remote_base_path(&remote_base_path)?;
         if username.trim().is_empty() {
             return Err(PaperkiteError::InvalidInput("WebDAV 用户名不能为空".into()));
         }
@@ -68,7 +106,7 @@ impl WebDavProvider {
         Ok(Self {
             client,
             endpoint: cleaned_endpoint,
-            remote_base_path: remote_base_path.trim().trim_matches('/').to_string(),
+            remote_base_path: cleaned_remote_base_path,
             username: username.trim().to_string(),
             password,
             known_dirs: Mutex::new(HashSet::new()),
@@ -357,9 +395,7 @@ impl SyncProvider for WebDavProvider {
             .get(ETAG)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string());
-        let body = resp
-            .bytes()
-            .map_err(|e| PaperkiteError::Sync(format!("读取远端同步清单响应失败: {e}")))?;
+        let body = read_response_bytes_bounded(resp, MAX_MANIFEST_BYTES, "远端同步清单响应")?;
         let manifest: SyncManifest = read_json_bytes(&body).map_err(|e| match e {
             PaperkiteError::UnsupportedSchemaVersion { .. } => e,
             other => PaperkiteError::Sync(format!("解析远端同步清单失败: {other}")),
@@ -390,10 +426,7 @@ impl SyncProvider for WebDavProvider {
                 status.as_u16()
             )));
         }
-        let bytes = resp
-            .bytes()
-            .map_err(|e| PaperkiteError::Sync(format!("读取远端文件内容失败: {e}")))?;
-        Ok(bytes.to_vec())
+        read_response_bytes_bounded(resp, MAX_REMOTE_FILE_BYTES, "远端文件内容")
     }
 
     fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
@@ -410,6 +443,34 @@ impl SyncProvider for WebDavProvider {
         Err(PaperkiteError::Sync(format!(
             "删除远端文件失败 ({}): {remote_path}",
             status.as_u16()
+        )))
+    }
+
+    fn delete_remote_root(&self) -> PaperkiteResult<()> {
+        if self.remote_base_path.trim().is_empty() {
+            return Err(PaperkiteError::InvalidInput(
+                "云端同步目录为空，已拒绝执行整目录删除以防误删网盘根目录".into(),
+            ));
+        }
+        let url = self.build_url("", true);
+        let resp = self.send_with_retry(|c| c.delete(&url))?;
+        let status = resp.status();
+        if status.is_success() || status == StatusCode::NOT_FOUND {
+            if let Ok(mut guard) = self.known_dirs.lock() {
+                guard.clear();
+            }
+            return Ok(());
+        }
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(PaperkiteError::Sync(format!(
+                "WebDAV 认证或权限失败 ({})，无法清空云端同步目录，请检查账号与应用密码",
+                status.as_u16()
+            )));
+        }
+        Err(PaperkiteError::Sync(format!(
+            "清空云端同步目录失败 ({}): {}",
+            status.as_u16(),
+            self.remote_base_path
         )))
     }
 
@@ -441,15 +502,7 @@ impl SyncProvider for WebDavProvider {
             )));
         }
 
-        let mut raw = Vec::new();
-        resp.take((MAX_PROPFIND_BODY_BYTES + 1) as u64)
-            .read_to_end(&mut raw)
-            .map_err(|e| PaperkiteError::Sync(format!("读取远端对象列表响应失败: {e}")))?;
-        if raw.len() > MAX_PROPFIND_BODY_BYTES {
-            return Err(PaperkiteError::Sync(
-                "远端对象列表响应体积超出安全上限，已中止清理".into(),
-            ));
-        }
+        let raw = read_response_bytes_bounded(resp, MAX_PROPFIND_BODY_BYTES, "远端对象列表响应")?;
         let xml = String::from_utf8(raw)
             .map_err(|_| PaperkiteError::Sync("远端对象列表响应不是有效的 UTF-8 XML".into()))?;
         let base_url_str = self.build_url("", true);
@@ -890,6 +943,22 @@ mod tests {
             provider.build_url("", true),
             "https://dav.jianguoyun.com/dav/Paperkite/%E6%88%91%E7%9A%84%E4%B9%A6%E5%BA%93/"
         );
+
+        // Empty or slash-only remote_base_path must be rejected so we never target WebDAV root.
+        assert!(WebDavProvider::new(
+            "https://dav.jianguoyun.com/dav/".into(),
+            "".into(),
+            "user@example.com".into(),
+            "secret".into(),
+        )
+        .is_err());
+        assert!(WebDavProvider::new(
+            "https://dav.jianguoyun.com/dav/".into(),
+            " / / ".into(),
+            "user@example.com".into(),
+            "secret".into(),
+        )
+        .is_err());
     }
 
     #[test]
@@ -988,5 +1057,14 @@ mod tests {
         assert_eq!(entries[2].remote_key, format!("blobs/{hex3}"));
         assert_eq!(entries[2].size_bytes, None);
         assert_eq!(entries[2].last_modified, None);
+    }
+
+    #[test]
+    fn bounded_reader_rejects_oversized_remote_payloads() {
+        let ok = read_reader_bounded(&b"hello"[..], 5, "测试响应").unwrap();
+        assert_eq!(ok, b"hello");
+
+        let err = read_reader_bounded(&b"hello!"[..], 5, "测试响应").unwrap_err();
+        assert!(err.to_string().contains("超出安全上限"));
     }
 }

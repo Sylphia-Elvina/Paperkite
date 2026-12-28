@@ -8,7 +8,7 @@ pub mod workspace;
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use serde::de::DeserializeOwned;
@@ -21,6 +21,8 @@ use crate::models::workspace::WorkspaceIndex;
 use crate::models::SCHEMA_VERSION;
 use crate::storage::snapshot::{SnapshotTarget, SnapshotTargetKind};
 use crate::util::safe_resolve_rel_path;
+
+pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Root manager for all local-first Paperkite files.
 /// Lock hierarchy (strict DAG, never re-enter same lock):
@@ -87,10 +89,28 @@ impl WorkspaceStore {
             )));
         };
         let full = safe_resolve_rel_path(&self.root, rel_path)?;
-        if !full.exists() {
+        let meta = match fs::metadata(&full) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(PaperkiteError::Io(err)),
+        };
+        if !meta.is_file() {
             return Ok(None);
         }
-        let bytes = fs::read(&full)?;
+        if meta.len() > MAX_IMAGE_BYTES as u64 {
+            return Err(PaperkiteError::InvalidInput(
+                "图片资源体积超过 2 MB 安全上限".into(),
+            ));
+        }
+        let file = File::open(&full)?;
+        let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_IMAGE_BYTES));
+        file.take(MAX_IMAGE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err(PaperkiteError::InvalidInput(
+                "图片资源体积超过 2 MB 安全上限".into(),
+            ));
+        }
         Ok(Some(format!("data:{mime};base64,{}", base64_encode(&bytes))))
     }
 
@@ -238,6 +258,163 @@ impl WorkspaceStore {
         }
         Ok(())
     }
+
+    /// Hard-removes a newly created book (bypassing trash) when a multi-step import fails midway.
+    /// Follows strict lock hierarchy: `book_lock -> workspace_lock -> snapshot_lock`.
+    pub(crate) fn rollback_created_book(&self, book_id: &str) -> PaperkiteResult<()> {
+        validate_id(book_id)?;
+        let book_lock = self.book_mutex(book_id)?;
+        let _bg = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _wg = self.lock_workspace();
+
+        let ws_path = self.workspace_index_path();
+        if ws_path.exists() {
+            match read_json_file::<WorkspaceIndex>(&ws_path) {
+                Ok(mut ws) => {
+                    ws.books.retain(|b| b.id != book_id);
+                    if let Err(err) = atomic_write_json(&ws_path, &ws) {
+                        crate::logging::log_backend_warn(
+                            "storage",
+                            &format!("回滚新建作品索引写盘失败 ({book_id}): {err}"),
+                        );
+                    }
+                }
+                Err(err) => {
+                    crate::logging::log_backend_warn(
+                        "storage",
+                        &format!("回滚新建作品读取工作区索引失败 ({book_id}): {err}"),
+                    );
+                }
+            }
+        }
+
+        let book_dir = self.book_dir(book_id)?;
+        if book_dir.exists() {
+            if let Err(err) = fs::remove_dir_all(&book_dir) {
+                crate::logging::log_backend_warn(
+                    "storage",
+                    &format!("回滚清理新建作品目录失败 ({book_id}): {err}"),
+                );
+            }
+        }
+        if let Err(err) = self.remove_sync_book_base(book_id) {
+            crate::logging::log_backend_warn(
+                "storage",
+                &format!("回滚清理作品同步基线失败 ({book_id}): {err}"),
+            );
+        }
+
+        let _sg = self.lock_snapshot();
+        if let Ok(snap_dir) = self.book_snapshots_dir(book_id) {
+            if snap_dir.exists() {
+                if let Err(err) = fs::remove_dir_all(&snap_dir) {
+                    crate::logging::log_backend_warn(
+                        "storage",
+                        &format!("回滚清理作品快照目录失败 ({book_id}): {err}"),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Hard-removes newly created chapters from an existing book (bypassing trash) when a batch
+    /// TXT import fails midway, restoring `book.json`, `daily-stats.json`, and `workspace.json`
+    /// word counts cleanly.
+    pub(crate) fn rollback_created_chapters(
+        &self,
+        book_id: &str,
+        chapter_ids: &[String],
+    ) -> PaperkiteResult<()> {
+        if chapter_ids.is_empty() {
+            return Ok(());
+        }
+        validate_id(book_id)?;
+        let book_lock = self.book_mutex(book_id)?;
+        let _bg = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        let meta_path = self.book_meta_path(book_id)?;
+        let mut total_words: Option<usize> = None;
+        if meta_path.exists() {
+            let mut book = read_json_file::<BookMeta>(&meta_path)?;
+            let removed_words: usize = book
+                .chapters
+                .iter()
+                .filter(|ch| chapter_ids.iter().any(|id| id == &ch.id))
+                .map(|ch| ch.word_count)
+                .sum();
+            book.chapters
+                .retain(|ch| !chapter_ids.iter().any(|id| id == &ch.id));
+            let words: usize = book.chapters.iter().map(|ch| ch.word_count).sum();
+            atomic_write_json(&meta_path, &book)?;
+            if removed_words > 0 {
+                if let Err(err) =
+                    self.record_daily_delta_unlocked(book_id, -(removed_words as i64), words, 0)
+                {
+                    crate::logging::log_backend_warn(
+                        "storage",
+                        &format!("回滚章节当日字数统计失败 ({book_id}): {err}"),
+                    );
+                }
+            }
+            total_words = Some(words);
+        }
+
+        for ch_id in chapter_ids {
+            if let Ok(ch_path) = self.chapter_path(book_id, ch_id) {
+                if ch_path.exists() {
+                    if let Err(err) = fs::remove_file(&ch_path) {
+                        crate::logging::log_backend_warn(
+                            "storage",
+                            &format!("回滚删除章节正文失败 ({book_id}/{ch_id}): {err}"),
+                        );
+                    }
+                }
+            }
+            if let Ok(ol_path) = self.outline_path(
+                book_id,
+                &OutlineScope::Chapter {
+                    chapter_id: ch_id.clone(),
+                },
+            ) {
+                if ol_path.exists() {
+                    if let Err(err) = fs::remove_file(&ol_path) {
+                        crate::logging::log_backend_warn(
+                            "storage",
+                            &format!("回滚删除章纲文件失败 ({book_id}/{ch_id}): {err}"),
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some(words) = total_words {
+            let _wg = self.lock_workspace();
+            let ws_path = self.workspace_index_path();
+            if ws_path.exists() {
+                match read_json_file::<WorkspaceIndex>(&ws_path) {
+                    Ok(mut ws) => {
+                        if let Some(summary) = ws.books.iter_mut().find(|b| b.id == book_id) {
+                            summary.total_words = words;
+                            if let Err(err) = atomic_write_json(&ws_path, &ws) {
+                                crate::logging::log_backend_warn(
+                                    "storage",
+                                    &format!("回滚刷新工作区字数索引失败 ({book_id}): {err}"),
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        crate::logging::log_backend_warn(
+                            "storage",
+                            &format!("回滚读取工作区字数索引失败 ({book_id}): {err}"),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn validate_id(id: &str) -> PaperkiteResult<()> {
@@ -336,25 +513,27 @@ pub fn allowed_image_mime_for_rel_path(rel_path: &str) -> Option<&'static str> {
         return None;
     }
     let parts: Vec<&str> = rel_path.split('/').collect();
-    let is_valid_loc = (parts.len() == 2 && parts[0] == "assets" && parts[1].starts_with("avatar."))
-        || (parts.len() == 3
-            && parts[0] == "books"
-            && validate_id(parts[1]).is_ok()
-            && parts[2].starts_with("cover."));
-    if !is_valid_loc {
+    let filename = if parts.len() == 2 && parts[0] == "assets" {
+        parts[1]
+    } else if parts.len() == 3 && parts[0] == "books" && validate_id(parts[1]).is_ok() {
+        parts[2]
+    } else {
         return None;
-    }
-    let ext = rel_path.rsplit('.').next()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "webp" => Some("image/webp"),
+    };
+    let lower = filename.to_ascii_lowercase();
+    let is_avatar = parts.len() == 2;
+    match (is_avatar, lower.as_str()) {
+        (true, "avatar.png") | (false, "cover.png") => Some("image/png"),
+        (true, "avatar.jpg")
+        | (true, "avatar.jpeg")
+        | (false, "cover.jpg")
+        | (false, "cover.jpeg") => Some("image/jpeg"),
+        (true, "avatar.webp") | (false, "cover.webp") => Some("image/webp"),
         _ => None,
     }
 }
 
 pub fn parse_image_data_url(data_url: &str) -> PaperkiteResult<(&'static str, Vec<u8>)> {
-    const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
     let trimmed = data_url.trim();
     let (ext, b64) = if let Some(rest) = trimmed.strip_prefix("data:") {
         let Some((header, body)) = rest.split_once(',') else {
@@ -954,6 +1133,36 @@ mod tests {
 
         let tree = store.get_book_tree(&book.id).unwrap();
         assert_eq!(tree.chapters[0].volume_id, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_rel_path_allowlist_and_read_asset_size_cap() {
+        assert_eq!(
+            allowed_image_mime_for_rel_path("assets/avatar.png"),
+            Some("image/png")
+        );
+        assert_eq!(
+            allowed_image_mime_for_rel_path("books/bk_test123/cover.webp"),
+            Some("image/webp")
+        );
+        assert_eq!(allowed_image_mime_for_rel_path("assets/avatar.evil.png"), None);
+        assert_eq!(
+            allowed_image_mime_for_rel_path("books/bk_test123/cover.extra.jpg"),
+            None
+        );
+        assert_eq!(allowed_image_mime_for_rel_path("books/bk_test123/book.json"), None);
+        assert_eq!(allowed_image_mime_for_rel_path("../assets/avatar.png"), None);
+
+        let dir = std::env::temp_dir().join(format!("pk_asset_cap_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        fs::create_dir_all(store.assets_dir()).unwrap();
+        let oversized = vec![0x89u8; MAX_IMAGE_BYTES + 16];
+        fs::write(store.assets_dir().join("avatar.png"), oversized).unwrap();
+
+        let err = store.read_asset_data_url("assets/avatar.png").unwrap_err();
+        assert!(err.to_string().contains("安全上限"));
 
         let _ = fs::remove_dir_all(&dir);
     }

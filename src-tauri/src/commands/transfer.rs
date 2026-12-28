@@ -168,12 +168,20 @@ pub async fn export_and_save(
     log_cmd_result(res)
 }
 
+const MAX_BUNDLE_BASE64_BYTES: usize = 180 * 1024 * 1024;
+
 #[tauri::command]
 pub async fn preview_import_book_bundle(
     zip_base64: String,
 ) -> PaperkiteResult<ImportBookBundlePreview> {
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let bytes = crate::storage::base64_decode(zip_base64.trim())?;
+        let trimmed = zip_base64.trim();
+        if trimmed.len() > MAX_BUNDLE_BASE64_BYTES {
+            return Err(PaperkiteError::InvalidInput(
+                "书包压缩文件体积超出安全上限，无法导入".into(),
+            ));
+        }
+        let bytes = crate::storage::base64_decode(trimmed)?;
         transfer::preview_import_book_bundle(&bytes)
     })
     .await
@@ -191,7 +199,13 @@ pub async fn execute_import_book_bundle(
     let store_owned = store.inner().clone();
     let opts = options.unwrap_or_default();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let bytes = crate::storage::base64_decode(zip_base64.trim())?;
+        let trimmed = zip_base64.trim();
+        if trimmed.len() > MAX_BUNDLE_BASE64_BYTES {
+            return Err(PaperkiteError::InvalidInput(
+                "书包压缩文件体积超出安全上限，无法导入".into(),
+            ));
+        }
+        let bytes = crate::storage::base64_decode(trimmed)?;
         transfer::execute_import_book_bundle(&store_owned, &bytes, &opts)
     })
     .await

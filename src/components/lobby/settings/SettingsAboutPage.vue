@@ -16,7 +16,11 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import type { UpdateCheckResult, UpdateDownloadProgress } from "@/types/models";
 import { copyTextToClipboard } from "@/utils/clipboard";
 import { formatErrorMessage } from "@/utils/error";
-import { renderSafeMarkdown } from "@/utils/markdown";
+import {
+  handleSafeMarkdownLinkClick,
+  renderSafeMarkdown,
+  sanitizeHttpsHref,
+} from "@/utils/markdown";
 
 const props = defineProps<{
   appInfo: AppInfo | null;
@@ -49,14 +53,9 @@ const renderedReleaseNotes = computed(() =>
 );
 
 function handleReleaseNotesClick(event: MouseEvent) {
-  const target = event.target as HTMLElement | null;
-  const anchor = target?.closest("a");
-  if (!anchor) return;
-  event.preventDefault();
-  const href = anchor.getAttribute("href")?.trim();
-  if (href && /^https?:\/\//i.test(href)) {
-    void openExternalLink(href);
-  }
+  handleSafeMarkdownLinkClick(event, {
+    openUrl: openExternalLink,
+  });
 }
 
 function formatBytesMb(bytes: number): string {
@@ -103,18 +102,20 @@ async function handleCheckUpdate() {
 }
 
 async function openExternalLink(url: string) {
+  const safeUrl = sanitizeHttpsHref(url);
+  if (!safeUrl) {
+    ws.showToast("链接地址无效或非安全 HTTPS 链接");
+    return;
+  }
   if (isTauriRuntime()) {
     try {
-      await api.openExternalUrl(url);
+      await api.openExternalUrl(safeUrl);
       return;
     } catch {
-      // Fall back to window.open / clipboard copy below
+      // Fall back to clipboard copy instead of window.open
     }
   }
-  const opened = window.open(url, "_blank", "noopener,noreferrer");
-  if (!opened) {
-    await handleCopyLink(url);
-  }
+  await handleCopyLink(safeUrl);
 }
 
 async function handleCopyLink(url: string) {
@@ -209,8 +210,11 @@ onBeforeUnmount(() => {
       <AlertTriangle :size="15" class="status-ico" />
       <div class="status-body">
         <div class="status-text">{{ updateError }}</div>
-        <div class="update-actions">
-          <button class="btn-ghost small" @click="openExternalLink(FALLBACK_RELEASES_URL)">
+        <div v-if="!updateResult?.hasUpdate" class="update-actions">
+          <button
+            class="btn-ghost small"
+            @click="openExternalLink(updateResult?.releaseUrl || FALLBACK_RELEASES_URL)"
+          >
             <ExternalLink :size="13" />
             <span>前往发布页</span>
           </button>
@@ -219,7 +223,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div
-      v-else-if="updateResult && updateResult.hasUpdate"
+      v-if="updateResult && updateResult.hasUpdate"
       class="update-status is-available"
     >
       <div class="available-head">

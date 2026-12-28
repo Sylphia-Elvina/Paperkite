@@ -5,6 +5,36 @@
 
 ---
 
+## 2026-12-28 — 未发布：开源分发前安全防线全量闭环（包 B）、云端同步清空与保存注册表收拢
+
+### 安全防线全量闭环（包 B，7 项）
+- **`P0-11` 精确 CSP、Markdown 严格白名单与外链统一拦截**（`src-tauri/tauri.conf.json`, `src/utils/markdown.ts`, `src/utils/markdown.test.ts`, `EntityArchivePreview.vue`, `MobileEntityPreviewSheet.vue`, `SettingsAboutPage.vue`）：
+  - 启用生产 `csp` 与开发 `devCsp`（放行本地资源、CodeMirror/Vue 内联样式、`data:`/`blob:` 本地图片及 Tauri `ipc:` 通道，禁对象/表单/外嵌）。
+  - `renderSafeMarkdown` 切换为显式最小安全标签与属性白名单（禁用 `<img>`、表单、脚本、`style`、`iframe`、`svg` 及 `data-*`/`aria-*`），仅允许无 userinfo 的 `https://` 链接并强制 `rel="noopener noreferrer"`；三处 `v-html` 视图统一接入 `handleSafeMarkdownLinkClick` 经后端 `open_external_url` 调起系统浏览器。
+- **`P0-12` 应用内更新安全与强制 `SHA256SUMS.txt` 校验**（`src-tauri/src/update.rs`, `.github/scripts/publish-release.mjs`, `.github/scripts/ci-scripts.test.ts`）：
+  - 发版脚本自动生成并上传 GNU coreutils 格式 `SHA256SUMS.txt`（拒绝外部预置清单）。
+  - 客户端锁定本仓发布路径、配置自定义逐跳 HTTPS 官方域重定向策略、限制 API（`2 MiB`）/清单（`64 KiB`）/安装包（`256 MiB`）体积上限、引入全局原子并发锁与 `<appDataDir>/updates/upd_<ulid>` 私有隔离目录（自动清扫超 24h 旧目录），并在 Windows 自动安装前强制计算比对 SHA-256（缺清单或失配一律拒绝安装并引导手动下载）。
+- **`P1-03` 残余与 `P1-04` 路径白名单、资源硬上限与导入失败原子回滚**（`storage/{mod,snapshot}.rs`, `sync/webdav.rs`, `transfer/{chapters,bundle}.rs`, `commands/transfer.rs`）：
+  - 封面导出改走 `allowed_image_mime_for_rel_path`（精确匹配 `avatar.*`/`cover.*`）+ `safe_resolve_rel_path` + `2 MiB` 上限；补齐本地图片（`2 MiB`）、快照解压（`32 MiB` 防 gzip 炸弹）、WebDAV 清单/文件（`16`/`64 MiB`）、ZIP Base64/单 JSON（`180`/`32 MiB`）与 TXT 分章（`50 MiB` / `5,000` 章 / 正则 `2 MiB` 限额 / 禁零宽匹配）上限。
+  - `bundle.rs` 预览与导入共享 `validate_and_parse_bundle`（不再 `.ok()` 静默吞错），并在内存预检通过后再落盘；TXT 与书包导入中途失败自动硬回滚新建章节或整书（遵守 `book -> workspace -> snapshot` 锁序，不进回收站）。
+- **`P1-06` 日志滑动去重窗、硬上限与全量脱敏**（`src-tauri/src/logging.rs`）：升级 32 键滑动去重窗防 A/B 交替绕过；轮转失败降级截断或跳过写入死守 `4 MiB` 硬上限；补齐 ANSI/控制字符、`Authorization`、URL userinfo、密钥键值与 OS 用户名路径脱敏，panic hook 改为 `try_lock` 防自死锁。
+- **`P1-16` Android SAF 导出受控目录校验与异常清理**（`PaperkiteAndroidTransferPlugin.kt`）：双阶段校验 `canonicalFile` 位于受控 `exports-staging` 目录，清洗建议文件名，并在写入流异常分支调用 `DocumentsContract.deleteDocument` 清理半成品 SAF 文档。
+- **`P1-17` 发版流水线物理隔离与锁版本**（`.github/workflows/release.yml`, `.github/scripts/android-release.mjs`, `.github/scripts/ci-scripts.test.ts`）：Android 构建拆分为零 Secrets 的 `build-unsigned` 与仅注入签名 Secrets 的 `sign`（脚本子进程剥离多余敏感 env，绝不透传 `ANDROID_KEYSTORE_BASE64`）；8 处 GitHub Actions 全量锁定官方 40 位 commit SHA，锁定 Rust `1.100.1`、NDK `30.`、Build-Tools `37.`，并补充 Windows `cargo clippy`。
+
+### 新增与优化
+- **新增「清空云端全部同步数据」与同步维护分区**（`src-tauri/src/sync/{config,webdav,mod}.rs`, `src-tauri/src/commands/sync.rs`, `src-tauri/src/lib.rs`, `src/types/models.ts`, `src/api/tauri.ts`, `src/stores/sync.ts`, `src/components/SyncSettingsModal.vue`, `src/stores/sync.test.ts`）：
+  - 新增 `SyncProvider::delete_remote_root`、`SyncManager::clear_remote_sync_data` 与 `clear_remote_sync_data` 异步 IPC 命令（IPC 总数增至 85）：对非空专属同步目录发整目录 `DELETE`（`2xx`/`404` 幂等成功，失败绝不误清本地状态），成功后自动重置本机同步基线并关闭 `enabled` 同步开关，完整保留本地作品与稿件。
+  - 同步设置弹窗拆分出独立「同步维护与数据清理」分区，以直白文案区分并承接「清理历史对象」「重置同步基线」「清空云端全部同步数据」三项维护能力（高危确认框明示完整云端路径并接入弹窗执行期 `isBusy` 禁关）。
+- **收拢五处编辑器保存注册表样板**（`src/stores/workspace.ts`, `src/stores/workspace/useChapterDraft.ts`, `src/components/workspace/{EntityTabEditor,NoteTabEditor,OutlineTabEditor}.vue`, `src/stores/workspace.test.ts`）：
+  - 在 `workspace.ts` 抽离统一辅助函数 `registerAutoSaveController`，封装 `isDirty`/`onSuspend`/`onAbandon`（先执行业务回调再 `reset("saved")`）/`waitForInFlight`/`onResume`（支持 `canResume` 守卫），替换全仓 5 处手写注册样板并补齐单测。
+
+### 变更与废弃原因
+- **废弃 `remoteBasePath` 为空（直写 WebDAV 根目录）的支持**（`src-tauri/src/sync/{config,webdav}.rs`, `src/stores/sync.ts`, `src/components/SyncSettingsModal.vue`）：原因——防止整目录清理误删用户网盘根目录，且当前无空目录存量用户；前后端统一校验云端同步目录必填且禁止 `.`/`..` 及空段。
+- **移除更新日志与外链打开的 `http://` 放行与 `window.open` 兜底**（`src/utils/markdown.ts`, `SettingsAboutPage.vue`）：原因——统一收口至仅 `https://` 并经后端 `open_external_url` 调起系统浏览器，失败回退剪贴板复制，彻底杜绝 WebView 内部跳出或明文降级链接。
+- **移除 Windows 自动更新无校验直装与共享 `%TEMP%\PaperkiteUpdate` 暂存路径**（`src-tauri/src/update.rs`）：原因——消除未验证二进制执行与共享临时目录劫持风险；历史未附 `SHA256SUMS.txt` 的旧版本不再走应用内一键安装，统一引导前往 GitHub 发布页手动下载。
+
+---
+
 ## 2026-12-28 — v1.3.5：交互锁定做减法、WebDAV 同步护栏与云端历史对象手动清理
 
 ### 交互减法与前端防复活收口

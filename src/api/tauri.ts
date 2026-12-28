@@ -7,6 +7,7 @@ import type {
   BookSummary,
   ChapterContent,
   ChapterMeta,
+  ClearRemoteSyncResult,
   ConflictItem,
   DailyStatsLog,
   EntityAppearance,
@@ -349,6 +350,7 @@ export const api = {
   resetSyncBaseline: () => invoke<void>("reset_sync_baseline"),
   pruneRemoteBlobs: (graceHours?: number | null) =>
     invoke<PruneRemoteBlobsReport>("prune_remote_blobs", { graceHours: graceHours ?? null }),
+  clearRemoteSyncData: () => invoke<ClearRemoteSyncResult>("clear_remote_sync_data"),
 
   getAuthorProfile: () => invoke<AuthorProfileView>("get_author_profile"),
   saveAuthorProfile: (params: {

@@ -466,20 +466,13 @@ watch(
 );
 
 onMounted(() => {
-  unregisterFlusher = ws.registerPendingSaveFlusher(() => saveNow(), {
+  unregisterFlusher = ws.registerAutoSaveController(saver, {
     getDocKey: () => (loadedScopeKey.value ? `outline:${loadedScopeKey.value}` : null),
-    isDirty: () => saver.hasPending(),
-    onSuspend: () => {
-      saver.suspend();
-    },
+    flush: () => saveNow(),
     onAbandon: () => {
       isDeleted = true;
-      saver.reset("saved");
     },
-    waitForInFlight: () => saver.waitForInFlight(),
-    onResume: () => {
-      if (!isDeleted) saver.resume();
-    },
+    canResume: () => !isDeleted,
   });
 });
 

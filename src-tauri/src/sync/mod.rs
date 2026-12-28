@@ -47,6 +47,14 @@ pub struct PruneRemoteBlobsReport {
     pub grace_hours: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearRemoteSyncResult {
+    pub remote_path: String,
+    pub baseline_reset: bool,
+    pub sync_disabled: bool,
+}
+
 /// Remote storage abstraction for BYOS synchronization.
 /// Phase 2 implements `WebDavProvider`; future providers (S3, Git, etc.) reuse the same trait.
 pub trait SyncProvider: Send + Sync {
@@ -62,6 +70,9 @@ pub trait SyncProvider: Send + Sync {
     fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>>;
     fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()>;
     fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()>;
+    fn delete_remote_root(&self) -> PaperkiteResult<()> {
+        Err(PaperkiteError::Sync("当前同步提供方不支持清空云端目录".into()))
+    }
     fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>>;
 }
 
@@ -379,6 +390,54 @@ impl SyncManager {
             Utc::now(),
         )
     }
+
+    pub fn clear_remote_sync_data(
+        &self,
+        store: &WorkspaceStore,
+    ) -> PaperkiteResult<ClearRemoteSyncResult> {
+        let _guard = self
+            .run_lock
+            .lock()
+            .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        let _active = self.mark_active();
+
+        let cfg = store.load_sync_config()?;
+        if !cfg.is_configured() {
+            return Err(PaperkiteError::InvalidInput(
+                "请先在同步设置中填写完整的 WebDAV 地址、云端目录与用户名".into(),
+            ));
+        }
+
+        let creds = SystemCredentialStore;
+        let password = creds
+            .get_password(&cfg.credential_account())?
+            .ok_or_else(|| {
+                PaperkiteError::Sync("系统安全凭证库中未找到 WebDAV 密码，请重新保存配置".into())
+            })?;
+        let provider = WebDavProvider::new(
+            cfg.endpoint,
+            cfg.remote_base_path.clone(),
+            cfg.username,
+            password,
+        )?;
+        clear_remote_sync_data_impl(store, &provider, &cfg.remote_base_path)
+    }
+}
+
+pub(crate) fn clear_remote_sync_data_impl(
+    store: &WorkspaceStore,
+    provider: &dyn SyncProvider,
+    remote_base_path: &str,
+) -> PaperkiteResult<ClearRemoteSyncResult> {
+    let normalized_path = normalize_remote_base_path(remote_base_path)?;
+    provider.delete_remote_root()?;
+    store.reset_sync_baseline()?;
+    store.disable_sync_enabled()?;
+    Ok(ClearRemoteSyncResult {
+        remote_path: normalized_path,
+        baseline_reset: true,
+        sync_disabled: true,
+    })
 }
 
 pub(crate) fn prune_remote_blobs_impl(
@@ -535,6 +594,13 @@ mod tests {
         fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
             let mut guard = self.files.lock().unwrap();
             guard.remove(remote_path);
+            Ok(())
+        }
+
+        fn delete_remote_root(&self) -> PaperkiteResult<()> {
+            *self.manifest.lock().unwrap() = None;
+            self.files.lock().unwrap().clear();
+            self.blob_times.lock().unwrap().clear();
             Ok(())
         }
 
@@ -2966,5 +3032,155 @@ mod tests {
         assert!(remaining.contains_key(&unknown_key));
         assert!(!remaining.contains_key(&old_ok_key));
         assert!(remaining.contains_key(&old_fail_key));
+    }
+
+    #[test]
+    fn remote_base_path_rejects_empty_and_dot_segments() {
+        assert!(normalize_remote_base_path("").is_err());
+        assert!(normalize_remote_base_path("   ").is_err());
+        assert!(normalize_remote_base_path("/").is_err());
+        assert!(normalize_remote_base_path("///").is_err());
+        assert!(normalize_remote_base_path(".").is_err());
+        assert!(normalize_remote_base_path("Paperkite/../other").is_err());
+        assert!(normalize_remote_base_path("Paperkite/./sub").is_err());
+        assert_eq!(
+            normalize_remote_base_path(" /Paperkite//novels/ ").unwrap(),
+            "Paperkite/novels"
+        );
+    }
+
+    #[test]
+    fn clear_remote_sync_data_deletes_cloud_resets_baseline_disables_sync_and_keeps_local_books() {
+        struct FailingClearProvider;
+        impl SyncProvider for FailingClearProvider {
+            fn provider_id(&self) -> &'static str {
+                "failing"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                Ok("ok".into())
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                Ok(None)
+            }
+            fn put_manifest(
+                &self,
+                _manifest: &SyncManifest,
+                _expected_etag: Option<&str>,
+                _create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                Ok(None)
+            }
+            fn download_file(&self, _remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                Err(PaperkiteError::NotFound("none".into()))
+            }
+            fn upload_file(&self, _remote_path: &str, _bytes: &[u8]) -> PaperkiteResult<()> {
+                Ok(())
+            }
+            fn delete_file(&self, _remote_path: &str) -> PaperkiteResult<()> {
+                Ok(())
+            }
+            fn delete_remote_root(&self) -> PaperkiteResult<()> {
+                Err(PaperkiteError::Sync("simulated network failure".into()))
+            }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                Ok(Vec::new())
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("paperkite_clear_remote_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let creds = MemoryCredentialStore::default();
+
+        // Empty remote_base_path must be rejected when saving config.
+        let empty_err = store.save_sync_config(
+            SaveSyncConfigInput {
+                enabled: false,
+                endpoint: "https://dav.example.com/dav".into(),
+                remote_base_path: "   ".into(),
+                username: "user@example.com".into(),
+                password: Some("pw".into()),
+                clear_password: false,
+                auto_sync: true,
+                sync_on_typing: true,
+                debounce_secs: 15,
+                min_interval_secs: 60,
+            },
+            &creds,
+        );
+        assert!(matches!(empty_err, Err(PaperkiteError::InvalidInput(_))));
+
+        // Valid config + synced local book.
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: "https://dav.example.com/dav".into(),
+                    remote_base_path: "/Paperkite/".into(),
+                    username: "user@example.com".into(),
+                    password: Some("pw".into()),
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+
+        let book = store
+            .create_book("本地保留作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("珍贵正文内容".into()))
+            .unwrap();
+
+        let cloud = MockCloud::default();
+        run_incremental_sync(&store, &cloud, "dev_1").unwrap();
+        assert!(store.sync_state_path().exists());
+        assert!(cloud.fetch_manifest().unwrap().is_some());
+
+        // Negative 1: empty remote path rejected before touching provider or local state.
+        assert!(matches!(
+            clear_remote_sync_data_impl(&store, &cloud, ""),
+            Err(PaperkiteError::InvalidInput(_))
+        ));
+        assert!(cloud.fetch_manifest().unwrap().is_some());
+        assert!(store.sync_state_path().exists());
+        assert!(store.load_sync_config().unwrap().enabled);
+
+        // Negative 2: remote delete failure must NOT reset baseline or disable sync.
+        let fail_err = clear_remote_sync_data_impl(&store, &FailingClearProvider, "Paperkite");
+        assert!(matches!(fail_err, Err(PaperkiteError::Sync(_))));
+        assert!(store.sync_state_path().exists());
+        assert!(store.load_sync_config().unwrap().enabled);
+
+        // Happy path: remote cleared, baseline reset, sync disabled, local book intact.
+        let result = clear_remote_sync_data_impl(&store, &cloud, "/Paperkite/").unwrap();
+        assert_eq!(
+            result,
+            ClearRemoteSyncResult {
+                remote_path: "Paperkite".into(),
+                baseline_reset: true,
+                sync_disabled: true,
+            }
+        );
+        assert!(cloud.fetch_manifest().unwrap().is_none());
+        assert!(cloud.files.lock().unwrap().is_empty());
+        assert!(!store.sync_state_path().exists());
+        assert!(!store.sync_bases_dir().exists());
+        assert!(!store.load_sync_config().unwrap().enabled);
+        assert_eq!(
+            store.read_chapter(&book.id, &ch.id).unwrap().content,
+            "珍贵正文内容"
+        );
+
+        // Re-syncing afterwards works cleanly as fresh first-time upload without protection error.
+        let rep = run_incremental_sync(&store, &cloud, "dev_1").unwrap();
+        assert!(rep.uploaded >= 3);
+        assert!(cloud.fetch_manifest().unwrap().is_some());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

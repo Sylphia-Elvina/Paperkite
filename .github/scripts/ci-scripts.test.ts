@@ -3,14 +3,18 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  buildSigningSubprocessEnv,
   compareVersionDirs,
   findSingleApk,
   parseAapt2Badging,
   resolveAndroidToolchain,
   resolveSigningMode,
   runAndroidBuild,
+  runAndroidBuildUnsigned,
   runAndroidPrepare,
+  runAndroidSign,
   setupAndroidEnv,
+  stripSigningEnv,
   syncAndroidLauncherIcons,
   validateApkMetadata,
   validateTauriProperties,
@@ -21,6 +25,7 @@ import {
   buildReleaseCommands,
   checkReleaseExists,
   collectAndValidateAssets,
+  generateSha256SumsFile,
   parseAnnotatedTagNotes,
   publishRelease,
 } from "./publish-release.mjs";
@@ -271,6 +276,52 @@ describe("android-release CI script", () => {
     }
   });
 
+  it("supports pinned NDK and build-tools prefixes and rejects missing pinned versions", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pk-sdk-pin-"));
+    try {
+      const { sdkRoot, stableBt } = createMockSdk(dir);
+      const pinned = resolveAndroidToolchain({
+        env: {
+          ANDROID_HOME: sdkRoot,
+          PAPERKITE_ANDROID_NDK_PREFIX: "28.",
+          PAPERKITE_ANDROID_BUILD_TOOLS_PREFIX: "37.",
+        },
+      });
+      expect(pinned.ndkDir).toBe(path.join(sdkRoot, "ndk/28.0.12433566"));
+      expect(pinned.buildToolsDir).toBe(stableBt);
+
+      expect(() =>
+        resolveAndroidToolchain({
+          env: { ANDROID_HOME: sdkRoot, PAPERKITE_ANDROID_NDK_PREFIX: "99." },
+        }),
+      ).toThrow(/pinned prefix "99\."/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("strips signing secrets from build/verify subprocess envs and minimizes apksigner sign env", () => {
+    const full = {
+      PATH: "/usr/bin",
+      ANDROID_KEYSTORE_BASE64: "secret-b64",
+      ANDROID_KEYSTORE_PASSWORD: "secret-ks-pass",
+      ANDROID_KEY_ALIAS: "paperkite",
+      ANDROID_KEY_PASSWORD: "secret-key-pass",
+    };
+    const clean = stripSigningEnv(full);
+    expect(clean.PATH).toBe("/usr/bin");
+    expect(clean.ANDROID_KEYSTORE_BASE64).toBeUndefined();
+    expect(clean.ANDROID_KEYSTORE_PASSWORD).toBeUndefined();
+    expect(clean.ANDROID_KEY_ALIAS).toBeUndefined();
+    expect(clean.ANDROID_KEY_PASSWORD).toBeUndefined();
+
+    const signEnv = buildSigningSubprocessEnv(full);
+    expect(signEnv.ANDROID_KEYSTORE_BASE64).toBeUndefined();
+    expect(signEnv.ANDROID_KEY_ALIAS).toBeUndefined();
+    expect(signEnv.ANDROID_KEYSTORE_PASSWORD).toBe("secret-ks-pass");
+    expect(signEnv.ANDROID_KEY_PASSWORD).toBe("secret-key-pass");
+  });
+
   it("enforces strict signing mode rules for tag releases, partial configs, and debug dispatches", () => {
     const fullSecrets = {
       ANDROID_KEYSTORE_BASE64: "YWJj",
@@ -413,9 +464,14 @@ describe("android-release CI script", () => {
           ANDROID_KEY_ALIAS: "paperkite",
           ANDROID_KEY_PASSWORD: "key-pass",
         },
-        exec: (cmd, args) => {
+        exec: (cmd, args, opts) => {
           if (args.includes("build")) {
             stepOrder.push("tauri-build");
+            // Signing secrets must never leak into Gradle/Tauri build subprocess
+            expect(opts?.env?.ANDROID_KEYSTORE_BASE64).toBeUndefined();
+            expect(opts?.env?.ANDROID_KEYSTORE_PASSWORD).toBeUndefined();
+            expect(opts?.env?.ANDROID_KEY_ALIAS).toBeUndefined();
+            expect(opts?.env?.ANDROID_KEY_PASSWORD).toBeUndefined();
             // Simulate Tauri generating tauri.properties and unsigned release APK during build
             const appDir = path.join(dir, "src-tauri/gen/android/app");
             const apkDir = path.join(appDir, "build/outputs/apk/universal/release");
@@ -429,12 +485,17 @@ describe("android-release CI script", () => {
           }
           if (cmd.includes("zipalign")) {
             stepOrder.push("zipalign");
+            expect(opts?.env?.ANDROID_KEYSTORE_BASE64).toBeUndefined();
+            expect(opts?.env?.ANDROID_KEYSTORE_PASSWORD).toBeUndefined();
             const alignedOut = args[args.length - 1];
             fs.writeFileSync(alignedOut, Buffer.alloc(4096));
             return;
           }
           if (cmd.includes("apksigner") && args[0] === "sign") {
             stepOrder.push("apksigner-sign");
+            expect(opts?.env?.ANDROID_KEYSTORE_BASE64).toBeUndefined();
+            expect(opts?.env?.ANDROID_KEYSTORE_PASSWORD).toBe("ks-pass");
+            expect(opts?.env?.ANDROID_KEY_PASSWORD).toBe("key-pass");
             capturedKsPath = args[args.indexOf("--ks") + 1];
             expect(fs.existsSync(capturedKsPath)).toBe(true);
             const outApk = args[args.indexOf("--out") + 1];
@@ -443,11 +504,13 @@ describe("android-release CI script", () => {
           }
           if (cmd.includes("apksigner") && args[0] === "verify") {
             stepOrder.push("apksigner-verify");
+            expect(opts?.env?.ANDROID_KEYSTORE_PASSWORD).toBeUndefined();
           }
         },
-        execCapture: (cmd, args) => {
+        execCapture: (cmd, args, opts) => {
           expect(cmd).toContain("aapt2");
           expect(args.slice(0, 2)).toEqual(["dump", "badging"]);
+          expect(opts?.env?.ANDROID_KEYSTORE_BASE64).toBeUndefined();
           stepOrder.push("aapt2-badging");
           return "package: name='io.paperkite.app' versionCode='1001002' versionName='1.1.2'\n";
         },
@@ -482,6 +545,57 @@ describe("android-release CI script", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("supports physically split build-unsigned and sign stages", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pk-android-split-"));
+    try {
+      const { sdkRoot, stableBt } = createMockSdk(dir);
+      const unsigned = runAndroidBuildUnsigned({
+        version: "1.3.6",
+        rootDir: dir,
+        env: { ANDROID_HOME: sdkRoot, ANDROID_BUILD_TOOLS: stableBt },
+        exec: (_cmd, args) => {
+          expect(args).toContain("build");
+          const appDir = path.join(dir, "src-tauri/gen/android/app");
+          const apkDir = path.join(appDir, "build/outputs/apk/universal/release");
+          fs.mkdirSync(apkDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(appDir, "tauri.properties"),
+            "tauri.android.versionName=1.3.6\ntauri.android.versionCode=1003006\n",
+          );
+          fs.writeFileSync(path.join(apkDir, "app-universal-release-unsigned.apk"), Buffer.alloc(4096));
+        },
+      });
+      expect(fs.existsSync(unsigned.unsignedApkPath)).toBe(true);
+
+      const signed = runAndroidSign({
+        version: "1.3.6",
+        rootDir: dir,
+        githubRef: "refs/tags/v1.3.6",
+        minBytes: 1024,
+        env: {
+          ANDROID_HOME: sdkRoot,
+          ANDROID_BUILD_TOOLS: stableBt,
+          ANDROID_KEYSTORE_BASE64: Buffer.from("ks-data").toString("base64"),
+          ANDROID_KEYSTORE_PASSWORD: "p1",
+          ANDROID_KEY_ALIAS: "paperkite",
+          ANDROID_KEY_PASSWORD: "p2",
+        },
+        exec: (cmd, args) => {
+          if (cmd.includes("zipalign")) fs.writeFileSync(args[args.length - 1], Buffer.alloc(4096));
+          if (cmd.includes("apksigner") && args[0] === "sign") {
+            fs.writeFileSync(args[args.indexOf("--out") + 1], Buffer.alloc(4096));
+          }
+        },
+        execCapture: () =>
+          "package: name='io.paperkite.app' versionCode='1003006' versionName='1.3.6'\n",
+      });
+      expect(signed.fileName).toBe("Paperkite_1.3.6_aarch64-release.apk");
+      expect(signed.versionCode).toBe(1003006);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("publish-release CI script", () => {
@@ -508,6 +622,13 @@ describe("publish-release CI script", () => {
 
       const ok = collectAndValidateAssets(dir, "1.1.1", { minBytes: 1024 });
       expect(ok).toHaveLength(2);
+
+      // Untrusted pre-existing SHA256SUMS.txt in bundleDir must be rejected
+      fs.writeFileSync(path.join(dir, "SHA256SUMS.txt"), "deadbeef  fake.exe\n");
+      expect(() => collectAndValidateAssets(dir, "1.1.1", { minBytes: 1024 })).toThrow(
+        /Unexpected files/,
+      );
+      fs.rmSync(path.join(dir, "SHA256SUMS.txt"));
 
       expect(() => collectAndValidateAssets(dir, "1.1.1")).toThrow(/unexpectedly small/);
 
@@ -617,11 +738,31 @@ describe("publish-release CI script", () => {
 
       expect(result.releaseExists).toBe(false);
       expect(result.notes).toBe("### 更新\n- 新特性");
+      expect(result.assets).toHaveLength(3);
+      expect(result.assets.some((a) => path.basename(a) === "SHA256SUMS.txt")).toBe(true);
       const releaseCall = calls.find((c) => c[0] === "release");
       expect(releaseCall).toBeTruthy();
       expect(releaseCall).toContain("--repo");
       expect(releaseCall).toContain("owner/repo");
       expect(releaseCall).toContain("--verify-tag");
+      expect(releaseCall?.some((arg) => arg.endsWith("SHA256SUMS.txt"))).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("generates deterministic GNU coreutils SHA256SUMS.txt sorted by filename", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pk-sums-"));
+    try {
+      const f1 = path.join(dir, "Paperkite_1.3.5_x64-setup.exe");
+      const f2 = path.join(dir, "Paperkite_1.3.5_aarch64-release.apk");
+      fs.writeFileSync(f1, "win-bytes");
+      fs.writeFileSync(f2, "apk-bytes");
+      const outFile = generateSha256SumsFile([f1, f2], path.join(dir, "out"));
+      const lines = fs.readFileSync(outFile, "utf8").trim().split("\n");
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/^[a-f0-9]{64}  Paperkite_1\.3\.5_aarch64-release\.apk$/);
+      expect(lines[1]).toMatch(/^[a-f0-9]{64}  Paperkite_1\.3\.5_x64-setup\.exe$/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -656,28 +797,52 @@ describe("release.yml workflow invariants", () => {
     expect(workflowText).toContain("node .github/scripts/verify-version.mjs");
     expect(workflowText).toContain('for script in .github/scripts/*.mjs; do');
     expect(workflowText).toContain("CI= npm run test");
+    expect(workflowText).toContain("cargo clippy --lib --manifest-path src-tauri/Cargo.toml");
     expect(workflowText).toContain("node .github/scripts/collect-windows.mjs");
     expect(workflowText).toContain("node .github/scripts/android-release.mjs setup-env");
     expect(workflowText).toContain("node .github/scripts/android-release.mjs prepare");
-    expect(workflowText).toContain("node .github/scripts/android-release.mjs build");
+    expect(workflowText).toContain("node .github/scripts/android-release.mjs build-unsigned");
+    expect(workflowText).toContain("node .github/scripts/android-release.mjs sign");
     expect(workflowText).toContain("node .github/scripts/publish-release.mjs");
     expect(workflowText).toMatch(/GH_REPO:\s*\$\{\{\s*github\.repository\s*\}\}/);
+  });
+
+  it("pins every third-party GitHub Action to an exact 40-char commit SHA and isolates Android signing secrets", () => {
+    const usesMatches = [...workflowText.matchAll(/uses:\s*([^\s#]+)/g)].map((m) => m[1]);
+    expect(usesMatches.length).toBeGreaterThanOrEqual(8);
+    for (const ref of usesMatches) {
+      expect(ref).toMatch(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/);
+    }
+    expect(workflowText).toMatch(/toolchain:\s*"1\.100\.1"/);
+    expect(workflowText).toMatch(/PAPERKITE_ANDROID_NDK_PREFIX:\s*"30\."/);
+    expect(workflowText).toMatch(/PAPERKITE_ANDROID_BUILD_TOOLS_PREFIX:\s*"37\."/);
+
+    // Verify Build unsigned Android APK step does NOT receive any ANDROID_KEY* secrets
+    const unsignedStepStart = workflowText.indexOf("- name: Build unsigned Android APK");
+    const signStepStart = workflowText.indexOf("- name: Sign & validate Android APK");
+    expect(unsignedStepStart).toBeGreaterThan(-1);
+    expect(signStepStart).toBeGreaterThan(unsignedStepStart);
+    const unsignedStepBlock = workflowText.slice(unsignedStepStart, signStepStart);
+    expect(unsignedStepBlock).not.toContain("ANDROID_KEY");
   });
 
   it("validates tauri.properties and APK metadata only after tauri android build", () => {
     const setupIdx = workflowText.indexOf("android-release.mjs setup-env");
     const prepareIdx = workflowText.indexOf("android-release.mjs prepare");
-    const buildIdx = workflowText.indexOf("android-release.mjs build");
+    const buildIdx = workflowText.indexOf("android-release.mjs build-unsigned");
+    const signIdx = workflowText.indexOf("android-release.mjs sign");
     expect(setupIdx).toBeGreaterThan(-1);
     expect(prepareIdx).toBeGreaterThan(setupIdx);
     expect(buildIdx).toBeGreaterThan(prepareIdx);
+    expect(signIdx).toBeGreaterThan(buildIdx);
 
-    const buildFnStart = androidScriptText.indexOf("export function runAndroidBuild");
+    const buildFnStart = androidScriptText.indexOf("export function runAndroidBuildUnsigned");
     const tauriBuildIdx = androidScriptText.indexOf('"tauri", "android", "build"', buildFnStart);
     const propsCheckIdx = androidScriptText.indexOf("validateTauriProperties(", buildFnStart);
-    const apkCheckIdx = androidScriptText.indexOf("validateApkMetadata(", buildFnStart);
+    const signFnStart = androidScriptText.indexOf("export function runAndroidSign");
+    const apkCheckIdx = androidScriptText.indexOf("validateApkMetadata(", signFnStart);
     expect(tauriBuildIdx).toBeGreaterThan(buildFnStart);
     expect(propsCheckIdx).toBeGreaterThan(tauriBuildIdx);
-    expect(apkCheckIdx).toBeGreaterThan(propsCheckIdx);
+    expect(apkCheckIdx).toBeGreaterThan(signFnStart);
   });
 });

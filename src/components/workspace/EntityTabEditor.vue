@@ -387,24 +387,14 @@ async function handleOpenAppearanceChapter(chapterId: string) {
 }
 
 onMounted(() => {
-  unregisterFlusher = ws.registerPendingSaveFlusher(
-    () => saveNow(),
-    {
-      getDocKey: () => (activeEntityId.value ? `entity:${activeEntityId.value}` : "entity:new"),
-      isDirty: () => saver.hasPending(),
-      onSuspend: () => {
-        saver.suspend();
-      },
-      onAbandon: () => {
-        isDeleted = true;
-        saver.reset("saved");
-      },
-      waitForInFlight: () => saver.waitForInFlight(),
-      onResume: () => {
-        if (!isDeleted) saver.resume();
-      },
+  unregisterFlusher = ws.registerAutoSaveController(saver, {
+    getDocKey: () => (activeEntityId.value ? `entity:${activeEntityId.value}` : "entity:new"),
+    flush: () => saveNow(),
+    onAbandon: () => {
+      isDeleted = true;
     },
-  );
+    canResume: () => !isDeleted,
+  });
 });
 
 onBeforeUnmount(() => {

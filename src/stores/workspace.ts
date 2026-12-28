@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import type { AutoSaveController } from "@/composables/useAutoSaveController";
 import { formatErrorMessage } from "@/utils/error";
 import { logError } from "@/utils/logger";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
@@ -35,6 +36,23 @@ export interface PendingSaveFlusherOptions {
   waitForInFlight?: () => Promise<void>;
   onResume?: () => void;
 }
+
+export type AutoSaveControllerLike = Pick<
+  AutoSaveController,
+  "flush" | "hasPending" | "suspend" | "reset" | "waitForInFlight" | "resume"
+>;
+
+export interface RegisterAutoSaveControllerOptions {
+  getDocKey: () => string | null;
+  flush?: () => Promise<boolean>;
+  onAbandon?: () => void;
+  canResume?: () => boolean;
+}
+
+export type RegisterAutoSaveControllerFn = (
+  controller: AutoSaveControllerLike,
+  options: RegisterAutoSaveControllerOptions,
+) => () => void;
 
 interface PendingSaveFlusherEntry extends PendingSaveFlusherOptions {
   flusher: () => Promise<boolean>;
@@ -88,6 +106,27 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     const entry: PendingSaveFlusherEntry = { flusher, ...options };
     pendingSaveFlushers.add(entry);
     return () => pendingSaveFlushers.delete(entry);
+  }
+
+  function registerAutoSaveController(
+    controller: AutoSaveControllerLike,
+    options: RegisterAutoSaveControllerOptions,
+  ): () => void {
+    return registerPendingSaveFlusher(options.flush ?? (() => controller.flush()), {
+      getDocKey: options.getDocKey,
+      isDirty: () => controller.hasPending(),
+      onSuspend: () => controller.suspend(),
+      onAbandon: () => {
+        options.onAbandon?.();
+        controller.reset("saved");
+      },
+      waitForInFlight: () => controller.waitForInFlight(),
+      onResume: () => {
+        if (options.canResume ? options.canResume() : true) {
+          controller.resume();
+        }
+      },
+    });
   }
 
   function suspendPendingSaves(docKeys: Iterable<string>) {
@@ -266,7 +305,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     snapshots,
     errorMessage,
     notifyMutation,
-    registerPendingSaveFlusher,
+    registerAutoSaveController,
   });
 
   async function flushPendingSaves(options?: {
@@ -849,6 +888,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     showToast,
     triggerToastAction,
     registerPendingSaveFlusher,
+    registerAutoSaveController,
     suspendPendingSaves,
     abandonPendingSaves,
     awaitInFlightPendingSaves,

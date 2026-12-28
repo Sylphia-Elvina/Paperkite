@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
 import { formatErrorMessage } from "@/utils/error";
 import type {
+  ClearRemoteSyncResult,
   ConflictItem,
   PruneRemoteBlobsReport,
   SaveSyncConfigInput,
@@ -45,15 +46,34 @@ export const useSyncStore = defineStore("sync", () => {
   const autoSyncPauseDepth = ref(0);
   const autoSyncPaused = computed(() => autoSyncPauseDepth.value > 0);
 
-  const isConfigured = computed(
-    () => Boolean(config.value?.enabled && config.value?.endpoint && config.value?.username),
+  const hasSavedTarget = computed(() =>
+    Boolean(
+      config.value?.endpoint?.trim() &&
+        config.value?.username?.trim() &&
+        config.value?.remoteBasePath?.trim() &&
+        config.value?.hasPassword,
+    ),
+  );
+
+  const isConfigured = computed(() =>
+    Boolean(
+      config.value?.enabled &&
+        config.value?.endpoint?.trim() &&
+        config.value?.username?.trim() &&
+        config.value?.remoteBasePath?.trim(),
+    ),
   );
 
   const conflictCount = computed(() => conflicts.value.length);
 
   const uiState = computed<SyncUiState>(() => {
     if (syncing.value) return "syncing";
-    if (!config.value?.enabled || !config.value?.endpoint || !config.value?.username) {
+    if (
+      !config.value?.enabled ||
+      !config.value?.endpoint?.trim() ||
+      !config.value?.username?.trim() ||
+      !config.value?.remoteBasePath?.trim()
+    ) {
       return "unconfigured";
     }
     if (conflicts.value.length > 0) return "conflict";
@@ -323,6 +343,22 @@ export const useSyncStore = defineStore("sync", () => {
     return api.pruneRemoteBlobs(graceHours);
   }
 
+  async function clearRemoteSyncData(): Promise<ClearRemoteSyncResult> {
+    const result = await api.clearRemoteSyncData();
+    clearScheduledSync();
+    lastSyncedAt.value = null;
+    lastError.value = null;
+    const [cfg, st, cf] = await Promise.all([
+      api.getSyncConfig(),
+      api.getSyncStatus(),
+      api.listConflicts(),
+    ]);
+    config.value = cfg;
+    status.value = st;
+    conflicts.value = cf;
+    return result;
+  }
+
   function pauseAutoSync() {
     autoSyncPauseDepth.value += 1;
     if (debounceTimer !== null) {
@@ -354,6 +390,7 @@ export const useSyncStore = defineStore("sync", () => {
       window.clearTimeout(manualCooldownTimer);
       manualCooldownTimer = null;
     }
+    manualCooldownActive.value = false;
   }
 
   return {
@@ -367,6 +404,7 @@ export const useSyncStore = defineStore("sync", () => {
     dirtySinceLastSync,
     manualCooldownActive,
     autoSyncPaused,
+    hasSavedTarget,
     isConfigured,
     conflictCount,
     uiState,
@@ -383,6 +421,7 @@ export const useSyncStore = defineStore("sync", () => {
     discardConflict,
     resetSyncBaseline,
     pruneRemoteBlobs,
+    clearRemoteSyncData,
     pauseAutoSync,
     resumeAutoSync,
     clearScheduledSync,

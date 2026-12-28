@@ -13,8 +13,11 @@ use crate::models::note::{NoteItem, NoteScope};
 use crate::models::{default_schema_version, Extensions, SCHEMA_VERSION};
 use crate::storage::entity::SaveEntityInput;
 use crate::storage::note::SaveNoteInput;
-use crate::storage::{base64_encode, count_novel_words, WorkspaceStore};
-use crate::util::normalize_line_endings;
+use crate::storage::{
+    allowed_image_mime_for_rel_path, base64_encode, count_novel_words, WorkspaceStore,
+    MAX_IMAGE_BYTES,
+};
+use crate::util::{normalize_line_endings, safe_resolve_rel_path};
 
 use super::chapters::ordered_book_chapters;
 use super::structured::{render_entities_text, render_notes_text};
@@ -23,6 +26,7 @@ use super::{sanitize_filename, ExportOptions};
 const BUNDLE_FORMAT_ID: &str = "paperkite-book-bundle";
 const MAX_BUNDLE_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_BUNDLE_ENTRY_COUNT: usize = 20_000;
+const MAX_BUNDLE_JSON_ENTRY_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,23 +180,50 @@ pub fn export_book_bundle_zip(
     let mut writer = ZipWriter::new(&mut cursor);
     let file_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-    // 1. Cover (if present)
+    // 1. Cover (if present) - strictly constrained to this book's allowed cover path & 2 MiB cap
     let mut cover_entry = None;
     if let Some(rel) = summary_entry.and_then(|b| b.cover_path.as_deref()) {
-        let cover_disk = store.root().join(rel);
-        if cover_disk.is_file() {
-            let ext = cover_disk
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("png")
-                .to_lowercase();
-            let zip_name = format!("cover.{ext}");
-            let bytes = std::fs::read(&cover_disk)?;
-            writer
-                .start_file(&zip_name, file_opts)
-                .map_err(|e| PaperkiteError::InvalidInput(format!("写入封面失败: {e}")))?;
-            writer.write_all(&bytes)?;
-            cover_entry = Some(zip_name);
+        let expected_prefix = format!("books/{book_id}/");
+        if !rel.starts_with(&expected_prefix) || allowed_image_mime_for_rel_path(rel).is_none() {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "书籍封面路径不在允许范围内，已拒绝导出: {rel}"
+            )));
+        }
+        let cover_disk = safe_resolve_rel_path(store.root(), rel)?;
+        match std::fs::metadata(&cover_disk) {
+            Ok(meta) if meta.is_file() => {
+                if meta.len() > MAX_IMAGE_BYTES as u64 {
+                    return Err(PaperkiteError::InvalidInput(
+                        "封面图片体积超过 2 MB 安全上限，无法导出".into(),
+                    ));
+                }
+                let ext = cover_disk
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp"))
+                    .ok_or_else(|| {
+                        PaperkiteError::InvalidInput("封面图片格式不受支持".into())
+                    })?;
+                let zip_name = format!("cover.{ext}");
+                let file = std::fs::File::open(&cover_disk)?;
+                let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_IMAGE_BYTES));
+                file.take(MAX_IMAGE_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > MAX_IMAGE_BYTES {
+                    return Err(PaperkiteError::InvalidInput(
+                        "封面图片体积超过 2 MB 安全上限，无法导出".into(),
+                    ));
+                }
+                writer
+                    .start_file(&zip_name, file_opts)
+                    .map_err(|e| PaperkiteError::InvalidInput(format!("写入封面失败: {e}")))?;
+                writer.write_all(&bytes)?;
+                cover_entry = Some(zip_name);
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(PaperkiteError::Io(err)),
         }
     }
 
@@ -463,55 +494,168 @@ fn parse_manifest(entries: &HashMap<String, Vec<u8>>) -> PaperkiteResult<BundleM
     Ok(manifest)
 }
 
-pub fn preview_import_book_bundle(zip_bytes: &[u8]) -> PaperkiteResult<ImportBookBundlePreview> {
+struct ValidatedBundle {
+    manifest: BundleManifest,
+    entries: HashMap<String, Vec<u8>>,
+    total_words: usize,
+    entities: Vec<EntityCard>,
+    notes: Vec<NoteItem>,
+    cover: Option<(&'static str, Vec<u8>)>,
+}
+
+fn cover_mime_for_bundle_entry(path: &str) -> PaperkiteResult<&'static str> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        Ok("image/png")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Ok("image/jpeg")
+    } else if lower.ends_with(".webp") {
+        Ok("image/webp")
+    } else {
+        Err(PaperkiteError::InvalidInput(format!(
+            "书包封面格式不受支持: {path}"
+        )))
+    }
+}
+
+fn validate_and_parse_bundle(
+    zip_bytes: &[u8],
+    validate_cover: bool,
+    validate_entities: bool,
+    validate_notes: bool,
+    validate_outlines: bool,
+) -> PaperkiteResult<ValidatedBundle> {
     let entries = read_zip_entries_safe(zip_bytes)?;
     let manifest = parse_manifest(&entries)?;
 
     let mut total_words = 0usize;
     for ch in &manifest.chapters {
-        if let Some(bytes) = entries.get(&ch.entry_path) {
-            let text = String::from_utf8_lossy(bytes);
-            total_words += count_novel_words(&text);
+        let bytes = entries.get(&ch.entry_path).ok_or_else(|| {
+            PaperkiteError::InvalidInput(format!(
+                "书包缺少清单声明的章节文件: {}",
+                ch.entry_path
+            ))
+        })?;
+        let text = String::from_utf8_lossy(bytes);
+        total_words += count_novel_words(&text);
+    }
+
+    if validate_outlines {
+        for bo in &manifest.book_outlines {
+            if !entries.contains_key(&bo.entry_path) {
+                return Err(PaperkiteError::InvalidInput(format!(
+                    "书包缺少清单声明的总纲文件: {}",
+                    bo.entry_path
+                )));
+            }
+        }
+        for vo in &manifest.volume_outlines {
+            if !entries.contains_key(&vo.entry_path) {
+                return Err(PaperkiteError::InvalidInput(format!(
+                    "书包缺少清单声明的卷纲文件: {}",
+                    vo.entry_path
+                )));
+            }
+        }
+        for co in &manifest.chapter_outlines {
+            if !entries.contains_key(&co.entry_path) {
+                return Err(PaperkiteError::InvalidInput(format!(
+                    "书包缺少清单声明的章纲文件: {}",
+                    co.entry_path
+                )));
+            }
         }
     }
 
-    let entity_count = manifest
-        .entities_json_entry
-        .as_deref()
-        .and_then(|p| entries.get(p))
-        .and_then(|bytes| serde_json::from_slice::<Vec<EntityCard>>(bytes).ok())
-        .map(|v| v.len())
-        .unwrap_or(0);
+    let entities = if validate_entities {
+        if let Some(path) = manifest.entities_json_entry.as_deref() {
+            let bytes = entries.get(path).ok_or_else(|| {
+                PaperkiteError::InvalidInput(format!("书包缺少设定数据文件: {path}"))
+            })?;
+            if bytes.len() > MAX_BUNDLE_JSON_ENTRY_BYTES {
+                return Err(PaperkiteError::InvalidInput(
+                    "书包设定数据文件体积超出安全上限".into(),
+                ));
+            }
+            serde_json::from_slice::<Vec<EntityCard>>(bytes).map_err(|e| {
+                PaperkiteError::InvalidInput(format!("书包设定数据（{path}）解析失败: {e}"))
+            })?
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
 
-    let note_count = manifest
-        .notes_json_entry
-        .as_deref()
-        .and_then(|p| entries.get(p))
-        .and_then(|bytes| serde_json::from_slice::<Vec<NoteItem>>(bytes).ok())
-        .map(|v| v.len())
-        .unwrap_or(0);
+    let notes = if validate_notes {
+        if let Some(path) = manifest.notes_json_entry.as_deref() {
+            let bytes = entries.get(path).ok_or_else(|| {
+                PaperkiteError::InvalidInput(format!("书包缺少笔记数据文件: {path}"))
+            })?;
+            if bytes.len() > MAX_BUNDLE_JSON_ENTRY_BYTES {
+                return Err(PaperkiteError::InvalidInput(
+                    "书包笔记数据文件体积超出安全上限".into(),
+                ));
+            }
+            serde_json::from_slice::<Vec<NoteItem>>(bytes).map_err(|e| {
+                PaperkiteError::InvalidInput(format!("书包笔记数据（{path}）解析失败: {e}"))
+            })?
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
 
-    let outline_count = manifest.book_outlines.len()
-        + manifest.volume_outlines.len()
-        + manifest.chapter_outlines.len();
+    let cover = if validate_cover {
+        if let Some(cover_path) = manifest.cover_entry.as_deref() {
+            let bytes = entries.get(cover_path).ok_or_else(|| {
+                PaperkiteError::InvalidInput(format!("书包缺少封面文件: {cover_path}"))
+            })?;
+            let mime = cover_mime_for_bundle_entry(cover_path)?;
+            if bytes.is_empty() {
+                return Err(PaperkiteError::InvalidInput("书包封面文件为空".into()));
+            }
+            if bytes.len() > MAX_IMAGE_BYTES {
+                return Err(PaperkiteError::InvalidInput(
+                    "书包封面体积超过 2 MB 安全上限".into(),
+                ));
+            }
+            Some((mime, bytes.clone()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
-    let has_cover = manifest
-        .cover_entry
-        .as_deref()
-        .map(|p| entries.contains_key(p))
-        .unwrap_or(false);
+    Ok(ValidatedBundle {
+        manifest,
+        entries,
+        total_words,
+        entities,
+        notes,
+        cover,
+    })
+}
+
+pub fn preview_import_book_bundle(zip_bytes: &[u8]) -> PaperkiteResult<ImportBookBundlePreview> {
+    let parsed = validate_and_parse_bundle(zip_bytes, true, true, true, true)?;
+    let outline_count = parsed.manifest.book_outlines.len()
+        + parsed.manifest.volume_outlines.len()
+        + parsed.manifest.chapter_outlines.len();
 
     Ok(ImportBookBundlePreview {
-        title: manifest.book.title,
-        author: manifest.book.author,
-        summary: manifest.book.summary,
-        volume_count: manifest.volumes.len(),
-        chapter_count: manifest.chapters.len(),
-        total_words,
-        entity_count,
+        title: parsed.manifest.book.title,
+        author: parsed.manifest.book.author,
+        summary: parsed.manifest.book.summary,
+        volume_count: parsed.manifest.volumes.len(),
+        chapter_count: parsed.manifest.chapters.len(),
+        total_words: parsed.total_words,
+        entity_count: parsed.entities.len(),
         outline_count,
-        note_count,
-        has_cover,
+        note_count: parsed.notes.len(),
+        has_cover: parsed.cover.is_some(),
     })
 }
 
@@ -520,191 +664,353 @@ pub fn execute_import_book_bundle(
     zip_bytes: &[u8],
     options: &ImportBookBundleOptions,
 ) -> PaperkiteResult<BookMeta> {
-    let entries = read_zip_entries_safe(zip_bytes)?;
-    let manifest = parse_manifest(&entries)?;
+    // Stage 1: Validate & parse all ZIP entries strictly in memory before touching disk
+    let parsed = validate_and_parse_bundle(
+        zip_bytes,
+        options.include_cover,
+        options.include_entities,
+        options.include_notes,
+        options.include_outlines,
+    )?;
 
     let final_title = options
         .title_override
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| manifest.book.title.trim());
+        .unwrap_or_else(|| parsed.manifest.book.title.trim());
     let final_title = if final_title.is_empty() {
         "导入作品"
     } else {
         final_title
     };
 
+    // Stage 2: Create book and populate all items; roll back completely on any error
     let created_book = store.create_book(
         final_title.to_string(),
-        manifest.book.author.clone(),
-        manifest.book.summary.clone(),
+        parsed.manifest.book.author.clone(),
+        parsed.manifest.book.summary.clone(),
     )?;
     let book_id = created_book.id.clone();
 
-    // Cover
-    if options.include_cover {
-        if let Some(cover_path) = manifest.cover_entry.as_deref() {
-            if let Some(cover_bytes) = entries.get(cover_path) {
-                let mime = if cover_path.ends_with(".jpg") || cover_path.ends_with(".jpeg") {
-                    "image/jpeg"
-                } else if cover_path.ends_with(".webp") {
-                    "image/webp"
-                } else {
-                    "image/png"
-                };
-                let data_url = format!("data:{mime};base64,{}", base64_encode(cover_bytes));
-                let _ = store.set_book_cover(&book_id, Some(data_url), false);
+    let populate_res = (|| -> PaperkiteResult<BookMeta> {
+        // Cover
+        if let Some((mime, ref cover_bytes)) = parsed.cover {
+            let data_url = format!("data:{mime};base64,{}", base64_encode(cover_bytes));
+            store.set_book_cover(&book_id, Some(data_url), false)?;
+        }
+
+        // Volumes
+        let mut vol_id_map: HashMap<String, String> = HashMap::new();
+        let mut volumes = parsed.manifest.volumes.clone();
+        volumes.sort_by_key(|v| v.order);
+        for vol in &volumes {
+            let new_vol = store.create_volume(&book_id, vol.title.clone())?;
+            if vol.collapsed {
+                store.update_volume(&book_id, &new_vol.id, None, Some(true))?;
+            }
+            vol_id_map.insert(vol.old_id.clone(), new_vol.id);
+        }
+
+        // Chapters
+        let mut ch_id_map: HashMap<String, String> = HashMap::new();
+        let mut chapters = parsed.manifest.chapters.clone();
+        chapters.sort_by_key(|c| c.order);
+        for ch in &chapters {
+            let content = parsed
+                .entries
+                .get(&ch.entry_path)
+                .map(|bytes| String::from_utf8_lossy(bytes).to_string())
+                .ok_or_else(|| {
+                    PaperkiteError::InvalidInput(format!("缺少章节文件: {}", ch.entry_path))
+                })?;
+            let target_vol_id = ch
+                .volume_old_id
+                .as_deref()
+                .and_then(|old| vol_id_map.get(old).cloned());
+            let new_ch =
+                store.create_chapter(&book_id, target_vol_id, ch.title.clone(), Some(content))?;
+            ch_id_map.insert(ch.old_id.clone(), new_ch.id);
+        }
+
+        // Restore book metadata extras (status, tag orders, numbering extensions)
+        let mut book = store.get_book_tree(&book_id)?;
+        book.status = parsed.manifest.book.status.clone();
+        if options.include_entities {
+            book.entity_tag_order = parsed.manifest.book.entity_tag_order.clone();
+        }
+        if options.include_notes {
+            book.note_tag_order = parsed.manifest.book.note_tag_order.clone();
+        }
+        book.extensions = parsed.manifest.book.extensions.clone();
+        store.save_book_tree(&book)?;
+
+        // Outlines
+        if options.include_outlines {
+            let mut book_outlines = parsed.manifest.book_outlines.clone();
+            book_outlines.sort_by_key(|o| o.order);
+            for bo in &book_outlines {
+                let new_bo = store.create_book_outline(&book_id, bo.title.clone())?;
+                if let Some(bytes) = parsed.entries.get(&bo.entry_path) {
+                    let text = String::from_utf8_lossy(bytes).to_string();
+                    store.save_outline_internal(
+                        &book_id,
+                        OutlineScope::Book {
+                            outline_id: new_bo.id,
+                        },
+                        text,
+                        false,
+                    )?;
+                }
+            }
+            for vo in &parsed.manifest.volume_outlines {
+                if let Some(new_vol_id) = vol_id_map.get(&vo.volume_old_id) {
+                    if let Some(bytes) = parsed.entries.get(&vo.entry_path) {
+                        let text = String::from_utf8_lossy(bytes).to_string();
+                        store.save_outline_internal(
+                            &book_id,
+                            OutlineScope::Volume {
+                                volume_id: new_vol_id.clone(),
+                            },
+                            text,
+                            false,
+                        )?;
+                    }
+                }
+            }
+            for co in &parsed.manifest.chapter_outlines {
+                if let Some(new_ch_id) = ch_id_map.get(&co.chapter_old_id) {
+                    if let Some(bytes) = parsed.entries.get(&co.entry_path) {
+                        let text = String::from_utf8_lossy(bytes).to_string();
+                        store.save_outline_internal(
+                            &book_id,
+                            OutlineScope::Chapter {
+                                chapter_id: new_ch_id.clone(),
+                            },
+                            text,
+                            false,
+                        )?;
+                    }
+                }
             }
         }
-    }
 
-    // Volumes
-    let mut vol_id_map: HashMap<String, String> = HashMap::new();
-    let mut volumes = manifest.volumes.clone();
-    volumes.sort_by_key(|v| v.order);
-    for vol in &volumes {
-        let new_vol = store.create_volume(&book_id, vol.title.clone())?;
-        if vol.collapsed {
-            let _ = store.update_volume(&book_id, &new_vol.id, None, Some(true));
-        }
-        vol_id_map.insert(vol.old_id.clone(), new_vol.id);
-    }
-
-    // Chapters
-    let mut ch_id_map: HashMap<String, String> = HashMap::new();
-    let mut chapters = manifest.chapters.clone();
-    chapters.sort_by_key(|c| c.order);
-    for ch in &chapters {
-        let content = entries
-            .get(&ch.entry_path)
-            .map(|bytes| String::from_utf8_lossy(bytes).to_string())
-            .unwrap_or_default();
-        let target_vol_id = ch
-            .volume_old_id
-            .as_deref()
-            .and_then(|old| vol_id_map.get(old).cloned());
-        let new_ch = store.create_chapter(&book_id, target_vol_id, ch.title.clone(), Some(content))?;
-        ch_id_map.insert(ch.old_id.clone(), new_ch.id);
-    }
-
-    // Restore book metadata extras (status, tag orders, numbering extensions)
-    let mut book = store.get_book_tree(&book_id)?;
-    book.status = manifest.book.status.clone();
-    if options.include_entities {
-        book.entity_tag_order = manifest.book.entity_tag_order.clone();
-    }
-    if options.include_notes {
-        book.note_tag_order = manifest.book.note_tag_order.clone();
-    }
-    book.extensions = manifest.book.extensions.clone();
-    store.save_book_tree(&book)?;
-
-    // Outlines
-    if options.include_outlines {
-        let mut book_outlines = manifest.book_outlines.clone();
-        book_outlines.sort_by_key(|o| o.order);
-        for bo in &book_outlines {
-            let new_bo = store.create_book_outline(&book_id, bo.title.clone())?;
-            if let Some(bytes) = entries.get(&bo.entry_path) {
-                let text = String::from_utf8_lossy(bytes).to_string();
-                store.save_outline_internal(
+        // Entities
+        if options.include_entities && !parsed.entities.is_empty() {
+            let mut created_ids = Vec::with_capacity(parsed.entities.len());
+            for card in parsed.entities {
+                let saved = store.save_entity(
                     &book_id,
-                    OutlineScope::Book {
-                        outline_id: new_bo.id,
-                    },
-                    text,
-                    false,
-                )?;
-            }
-        }
-        for vo in &manifest.volume_outlines {
-            if let Some(new_vol_id) = vol_id_map.get(&vo.volume_old_id) {
-                if let Some(bytes) = entries.get(&vo.entry_path) {
-                    let text = String::from_utf8_lossy(bytes).to_string();
-                    store.save_outline_internal(
-                        &book_id,
-                        OutlineScope::Volume {
-                            volume_id: new_vol_id.clone(),
-                        },
-                        text,
-                        false,
-                    )?;
-                }
-            }
-        }
-        for co in &manifest.chapter_outlines {
-            if let Some(new_ch_id) = ch_id_map.get(&co.chapter_old_id) {
-                if let Some(bytes) = entries.get(&co.entry_path) {
-                    let text = String::from_utf8_lossy(bytes).to_string();
-                    store.save_outline_internal(
-                        &book_id,
-                        OutlineScope::Chapter {
-                            chapter_id: new_ch_id.clone(),
-                        },
-                        text,
-                        false,
-                    )?;
-                }
-            }
-        }
-    }
-
-    // Entities
-    if options.include_entities {
-        if let Some(path) = manifest.entities_json_entry.as_deref() {
-            if let Some(bytes) = entries.get(path) {
-                let entities: Vec<EntityCard> = serde_json::from_slice(bytes)?;
-                let mut created_ids = Vec::with_capacity(entities.len());
-                for card in entities {
-                    let saved = store.save_entity(
-                        &book_id,
-                        SaveEntityInput {
-                            id: None,
-                            name: card.name,
-                            icon: card.icon,
-                            aliases: card.aliases,
-                            highlight_enabled: card.highlight_enabled,
-                            color_token: card.color_token,
-                            summary_fields: card.summary_fields,
-                            detail_markdown: card.detail_markdown,
-                            tags: card.tags,
-                            extensions: card.extensions,
-                        },
-                    )?;
-                    created_ids.push(saved.id);
-                }
-                if !created_ids.is_empty() {
-                    let _ = store.reorder_entities(&book_id, &created_ids);
-                }
-            }
-        }
-    }
-
-    // Notes
-    if options.include_notes {
-        if let Some(path) = manifest.notes_json_entry.as_deref() {
-            if let Some(bytes) = entries.get(path) {
-                let notes: Vec<NoteItem> = serde_json::from_slice(bytes)?;
-                let mut created_ids = Vec::with_capacity(notes.len());
-                for note in notes {
-                    let saved = store.save_note(SaveNoteInput {
+                    SaveEntityInput {
                         id: None,
-                        scope: NoteScope::Book,
-                        book_id: Some(book_id.clone()),
-                        title: note.title,
-                        tags: note.tags,
-                        content: note.content,
-                        extensions: note.extensions,
-                    })?;
-                    created_ids.push(saved.id);
-                }
-                if !created_ids.is_empty() {
-                    let _ = store.reorder_notes(NoteScope::Book, Some(&book_id), &created_ids);
-                }
+                        name: card.name,
+                        icon: card.icon,
+                        aliases: card.aliases,
+                        highlight_enabled: card.highlight_enabled,
+                        color_token: card.color_token,
+                        summary_fields: card.summary_fields,
+                        detail_markdown: card.detail_markdown,
+                        tags: card.tags,
+                        extensions: card.extensions,
+                    },
+                )?;
+                created_ids.push(saved.id);
+            }
+            if !created_ids.is_empty() {
+                store.reorder_entities(&book_id, &created_ids)?;
             }
         }
+
+        // Notes
+        if options.include_notes && !parsed.notes.is_empty() {
+            let mut created_ids = Vec::with_capacity(parsed.notes.len());
+            for note in parsed.notes {
+                let saved = store.save_note(SaveNoteInput {
+                    id: None,
+                    scope: NoteScope::Book,
+                    book_id: Some(book_id.clone()),
+                    title: note.title,
+                    tags: note.tags,
+                    content: note.content,
+                    extensions: note.extensions,
+                })?;
+                created_ids.push(saved.id);
+            }
+            if !created_ids.is_empty() {
+                store.reorder_notes(NoteScope::Book, Some(&book_id), &created_ids)?;
+            }
+        }
+
+        store.get_book_tree(&book_id)
+    })();
+
+    if let Err(err) = populate_res {
+        if let Err(rb_err) = store.rollback_created_book(&book_id) {
+            crate::logging::log_backend_warn(
+                "transfer",
+                &format!("书包导入失败回滚新建作品出错 ({book_id}): {rb_err}"),
+            );
+        }
+        return Err(err);
     }
 
-    store.get_book_tree(&book_id)
+    populate_res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_custom_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            for (name, data) in files {
+                writer.start_file(*name, opts).unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn export_bundle_rejects_disallowed_cover_path() {
+        let dir = std::env::temp_dir().join(format!("pk_bundle_cover_{}", ulid::Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        let book = store
+            .create_book("封面越界测试".into(), "作者".into(), "".into())
+            .unwrap();
+
+        // Ensure target sensitive files actually exist so get_workspace() does not strip cover_path
+        std::fs::write(store.profile_path(), b"{\"nickname\":\"secret\"}").unwrap();
+        std::fs::create_dir_all(store.assets_dir()).unwrap();
+        std::fs::write(store.assets_dir().join("avatar.png"), b"\x89PNG").unwrap();
+
+        // Tamper workspace.json cover_path to point to profile.json
+        let mut ws = store.get_workspace().unwrap();
+        ws.books[0].cover_path = Some("profile.json".into());
+        store.save_workspace(&ws).unwrap();
+
+        let err = export_book_bundle_zip(&store, &book.id, &ExportOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("不在允许范围内"));
+
+        // Also reject pointing a book's cover to assets/avatar.png (wrong scope)
+        let mut ws = store.get_workspace().unwrap();
+        ws.books[0].cover_path = Some("assets/avatar.png".into());
+        store.save_workspace(&ws).unwrap();
+
+        let err = export_book_bundle_zip(&store, &book.id, &ExportOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("不在允许范围内"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_and_import_reject_corrupt_entities_and_rollback_cleanly() {
+        let dir = std::env::temp_dir().join(format!("pk_bundle_bad_{}", ulid::Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+
+        let manifest = serde_json::json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "format": BUNDLE_FORMAT_ID,
+            "book": {
+                "title": "坏书包测试",
+                "author": "测试作者",
+                "summary": "",
+                "status": "ongoing",
+                "entityTagOrder": [],
+                "noteTagOrder": [],
+                "extensions": {}
+            },
+            "volumes": [],
+            "chapters": [
+                {
+                    "oldId": "ch_1",
+                    "volumeOldId": null,
+                    "title": "第一章",
+                    "order": 0,
+                    "entryPath": "chapters/0001_ch1.txt"
+                }
+            ],
+            "bookOutlines": [],
+            "volumeOutlines": [],
+            "chapterOutlines": [],
+            "coverEntry": null,
+            "entitiesJsonEntry": "entities/entities.json",
+            "notesJsonEntry": null
+        });
+        let zip_bytes = build_custom_zip(&[
+            ("manifest.json", manifest.to_string().as_bytes()),
+            ("chapters/0001_ch1.txt", "正文".as_bytes()),
+            ("entities/entities.json", b"{not-valid-json"),
+        ]);
+
+        assert!(preview_import_book_bundle(&zip_bytes).is_err());
+        assert!(execute_import_book_bundle(
+            &store,
+            &zip_bytes,
+            &ImportBookBundleOptions::default()
+        )
+        .is_err());
+        assert!(store.get_workspace().unwrap().books.is_empty());
+
+        // Test Stage-2 disk write failure rollback: chapter with empty title triggers create_chapter error
+        let empty_ch_manifest = serde_json::json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "format": BUNDLE_FORMAT_ID,
+            "book": {
+                "title": "中途失败回滚测试",
+                "author": "测试作者",
+                "summary": "",
+                "status": "ongoing",
+                "entityTagOrder": [],
+                "noteTagOrder": [],
+                "extensions": {}
+            },
+            "volumes": [],
+            "chapters": [
+                {
+                    "oldId": "ch_1",
+                    "volumeOldId": null,
+                    "title": "第一章",
+                    "order": 0,
+                    "entryPath": "chapters/0001_ch1.txt"
+                },
+                {
+                    "oldId": "ch_2",
+                    "volumeOldId": null,
+                    "title": "   ",
+                    "order": 1,
+                    "entryPath": "chapters/0002_ch2.txt"
+                }
+            ],
+            "bookOutlines": [],
+            "volumeOutlines": [],
+            "chapterOutlines": [],
+            "coverEntry": null,
+            "entitiesJsonEntry": null,
+            "notesJsonEntry": null
+        });
+        let rollback_zip = build_custom_zip(&[
+            ("manifest.json", empty_ch_manifest.to_string().as_bytes()),
+            ("chapters/0001_ch1.txt", "第一章正文".as_bytes()),
+            ("chapters/0002_ch2.txt", "第二章正文".as_bytes()),
+        ]);
+
+        assert!(execute_import_book_bundle(
+            &store,
+            &rollback_zip,
+            &ImportBookBundleOptions::default()
+        )
+        .is_err());
+        assert!(store.get_workspace().unwrap().books.is_empty());
+        let books_dir_count = std::fs::read_dir(store.books_dir())
+            .map(|rd| rd.count())
+            .unwrap_or(0);
+        assert_eq!(books_dir_count, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
