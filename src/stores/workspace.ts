@@ -32,6 +32,8 @@ export interface PendingSaveFlusherOptions {
   isDirty?: () => boolean;
   onSuspend?: () => void;
   onAbandon?: () => void;
+  waitForInFlight?: () => Promise<void>;
+  onResume?: () => void;
 }
 
 interface PendingSaveFlusherEntry extends PendingSaveFlusherOptions {
@@ -105,6 +107,32 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       const key = entry.getDocKey?.();
       if (key && keySet.has(key)) {
         entry.onAbandon?.();
+      }
+    }
+  }
+
+  async function awaitInFlightPendingSaves(docKeys: Iterable<string>): Promise<void> {
+    const keySet = new Set(docKeys);
+    if (keySet.size === 0) return;
+    const waits: Array<Promise<void>> = [];
+    for (const entry of pendingSaveFlushers) {
+      const key = entry.getDocKey?.();
+      if (key && keySet.has(key) && entry.waitForInFlight) {
+        waits.push(Promise.resolve().then(() => entry.waitForInFlight!()).catch(() => {}));
+      }
+    }
+    if (waits.length > 0) {
+      await Promise.all(waits);
+    }
+  }
+
+  function resumePendingSaves(docKeys: Iterable<string>) {
+    const keySet = new Set(docKeys);
+    if (keySet.size === 0) return;
+    for (const entry of pendingSaveFlushers) {
+      const key = entry.getDocKey?.();
+      if (key && keySet.has(key)) {
+        entry.onResume?.();
       }
     }
   }
@@ -292,6 +320,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     flushPendingSaves,
     suspendPendingSaves,
     abandonPendingSaves,
+    awaitInFlightPendingSaves,
+    resumePendingSaves,
     applyRestoredChapterContent: draft.applyRestoredChapterContent,
     refreshCurrentBookTree,
     refreshBookCovers,
@@ -305,6 +335,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   // Domain 3: Per-book unified document tabs
   const tabs = useWorkspaceTabs({
     currentBook,
+    currentChapterId: draft.currentChapterId,
     entityById: contentActions.entityById,
     bookNotes,
     flushAndNotifyLeaveIfDirty: flushAllAndNotifyLeaveIfDirty,
@@ -319,6 +350,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     trashItems,
     getGlobalNumbering: () => ui.numbering,
     flushPendingSaves,
+    suspendPendingSaves,
+    abandonPendingSaves,
     refreshCurrentBookTree,
     openChapterTab: tabs.openChapterTab,
     closeTab: tabs.closeTab,
@@ -336,7 +369,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     flushPendingSaves,
     suspendPendingSaves,
     abandonPendingSaves,
+    awaitInFlightPendingSaves,
+    resumePendingSaves,
     syncChapterOutlineFromTab: draft.syncChapterOutlineFromTab,
+    onOutlineCleared: (targetId) => useModalLauncherStore().notifyOutlineRestored(targetId),
     onOutlinesCleared: () => useModalLauncherStore().notifyAllOutlinesUpdated(),
     refreshCurrentBookTree,
     updateTabTitle: tabs.updateTabTitle,
@@ -409,10 +445,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   async function reloadAfterSync() {
     if (!isTauriRuntime()) return;
     const seq = ++reloadSeq;
-    const initialBookId = currentBook.value?.id ?? null;
-    const initialChapterId = draft.currentChapterId.value;
-    const initialChapterEditVer = draft.chapterEditVersion.value;
-    const initialOutlineEditVer = draft.outlineEditVersion.value;
     try {
       const [ws, profile, trash, tCfg, stats] = await Promise.all([
         api.getWorkspace(),
@@ -450,6 +482,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         if (draft.currentChapterId.value) {
           const cid = draft.currentChapterId.value;
           if (book.chapters.some((c) => c.id === cid)) {
+            const wasChapterClean = draft.saveState.value === "saved";
+            const chapterVerBefore = draft.chapterEditVersion.value;
+            const wasOutlineClean = draft.outlineSaveState.value === "saved";
+            const outlineVerBefore = draft.outlineEditVersion.value;
             const [chDoc, outlineDoc, snapList] = await Promise.all([
               api.readChapter(bid, cid),
               api.readOutline(bid, { chapter: { chapterId: cid } }),
@@ -458,16 +494,17 @@ export const useWorkspaceStore = defineStore("workspace", () => {
             if (seq !== reloadSeq || currentBook.value?.id !== bid || draft.currentChapterId.value !== cid) {
               return;
             }
-            const sameTarget = initialBookId === bid && initialChapterId === cid;
             if (
+              wasChapterClean &&
               draft.saveState.value === "saved" &&
-              (!sameTarget || draft.chapterEditVersion.value === initialChapterEditVer)
+              draft.chapterEditVersion.value === chapterVerBefore
             ) {
               draft.chapterContent.value = chDoc.content;
             }
             if (
+              wasOutlineClean &&
               draft.outlineSaveState.value === "saved" &&
-              (!sameTarget || draft.outlineEditVersion.value === initialOutlineEditVer)
+              draft.outlineEditVersion.value === outlineVerBefore
             ) {
               draft.chapterOutline.value = outlineDoc.content;
             }
@@ -519,14 +556,15 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       ui.enterMobileBookHub();
       return;
     }
+    if (currentBook.value?.id !== bookId) {
+      await selectBook(bookId, true);
+    }
+    if (currentBook.value?.id !== bookId) return;
     if (!openBookIds.value.includes(bookId)) {
       openBookIds.value = [...openBookIds.value, bookId];
     }
     ui.navDirection = "none";
     ui.surface = "book";
-    if (currentBook.value?.id !== bookId) {
-      await selectBook(bookId, true);
-    }
   }
 
   async function refreshBookNotes() {
@@ -653,12 +691,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     ]);
     if (seq !== bookLoadSeq) return;
     currentBook.value = book;
+    draft.clearActiveChapterState();
     entities.value = ents;
     bookNotes.value = notes;
     draft.applyDailyStats(stats);
 
     if (!restoreDesktopTabs) {
-      draft.clearActiveChapterState();
       return;
     }
 
@@ -782,6 +820,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     registerPendingSaveFlusher,
     suspendPendingSaves,
     abandonPendingSaves,
+    awaitInFlightPendingSaves,
+    resumePendingSaves,
     isDocPendingSave,
     trackPendingBackgroundSave,
     registerMutationListener,
@@ -813,6 +853,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     openOutlineTab: tabs.openOutlineTab,
     openNoteTab: tabs.openNoteTab,
     activateTab: tabs.activateTab,
+    updateTabTitle: tabs.updateTabTitle,
     closeTab: tabs.closeTab,
     closeOtherTabs: tabs.closeOtherTabs,
     closeAllTabs: tabs.closeAllTabs,

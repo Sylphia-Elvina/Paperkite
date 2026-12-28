@@ -186,4 +186,103 @@ describe("useWorkspaceTabs", () => {
     expect(tabs.currentBookTabs.value.map((t) => t.key)).toEqual(["chapter:ch_1", "chapter:ch_2"]);
     expect(tabs.activeTabKey.value).toBe("chapter:ch_2");
   });
+
+  it("guards against slow chapter read hijacking a newer tab and avoids re-reading active chapter", async () => {
+    const book = makeBook();
+    const currentBook = ref<BookMeta | null>(book);
+    const currentChapterId = ref<string | null>(null);
+    const entities = ref<EntityCard[]>([]);
+    const entityById = computed(() => new Map(entities.value.map((e) => [e.id, e])));
+    const bookNotes = ref<NoteItem[]>([
+      {
+        schemaVersion: 1,
+        id: "nt_1",
+        scope: "book",
+        bookId: "bk_1",
+        title: "笔记甲",
+        tags: [],
+        content: "",
+        createdAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+        extensions: {},
+      },
+    ]);
+    let resolveSlowChapter!: () => void;
+    const selectChapter = vi.fn(async (id: string) => {
+      if (id === "ch_1") {
+        await new Promise<void>((res) => {
+          resolveSlowChapter = res;
+        });
+      }
+      currentChapterId.value = id;
+    });
+
+    const tabs = useWorkspaceTabs({
+      currentBook,
+      currentChapterId,
+      entityById,
+      bookNotes,
+      flushAndNotifyLeaveIfDirty: vi.fn(async () => true),
+      selectChapter,
+      clearActiveChapterState: vi.fn(),
+    });
+
+    const slowOpen = tabs.openChapterTab("ch_1");
+    await Promise.resolve();
+    await tabs.openNoteTab("nt_1");
+    expect(tabs.activeTabKey.value).toBe("note:nt_1");
+
+    resolveSlowChapter();
+    await slowOpen;
+    // Slow chapter load must NOT hijack the newly opened note tab.
+    expect(tabs.activeTabKey.value).toBe("note:nt_1");
+
+    // Clicking an already-active chapter must NOT re-trigger selectChapter.
+    selectChapter.mockClear();
+    await tabs.openChapterTab("ch_2");
+    expect(selectChapter).toHaveBeenCalledTimes(1);
+    await tabs.openChapterTab("ch_2");
+    expect(selectChapter).toHaveBeenCalledTimes(1);
+  });
+
+  it("recomputes latest tab list after await in closeTab so newly opened tabs are not lost", async () => {
+    const book = makeBook();
+    const currentBook = ref<BookMeta | null>(book);
+    const currentChapterId = ref<string | null>("ch_1");
+    let resolveFlush!: (ok: boolean) => void;
+    let trapNextFlush = false;
+    const flushAndNotifyLeaveIfDirty = vi.fn(async () => {
+      if (trapNextFlush) {
+        trapNextFlush = false;
+        return await new Promise<boolean>((res) => {
+          resolveFlush = res;
+        });
+      }
+      return true;
+    });
+
+    const tabs = useWorkspaceTabs({
+      currentBook,
+      currentChapterId,
+      entityById: computed(() => new Map()),
+      bookNotes: ref([]),
+      flushAndNotifyLeaveIfDirty,
+      selectChapter: vi.fn(async (id: string) => {
+        currentChapterId.value = id;
+      }),
+      clearActiveChapterState: vi.fn(),
+    });
+
+    await tabs.openChapterTab("ch_1");
+    trapNextFlush = true;
+    const closePromise = tabs.closeTab("chapter:ch_1");
+    await Promise.resolve();
+
+    // Another tab is opened while closeTab is waiting on flush -> closeTab seq becomes stale and exits safely.
+    await tabs.openEntityTab("new");
+    resolveFlush(true);
+    await closePromise;
+    expect(tabs.currentBookTabs.value.map((t) => t.key)).toEqual(["chapter:ch_1", "entity:new"]);
+    expect(tabs.activeTabKey.value).toBe("entity:new");
+  });
 });

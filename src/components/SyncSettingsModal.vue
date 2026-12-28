@@ -5,11 +5,13 @@ import {
   Cloud,
   KeyRound,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Wifi,
   X,
   AlertCircle,
 } from "@lucide/vue";
+import { useDialogStore } from "@/stores/dialog";
 import { useSyncStore } from "@/stores/sync";
 import { formatShortDateTime } from "@/utils/dateFormat";
 import { formatErrorMessage } from "@/utils/error";
@@ -22,6 +24,7 @@ const emit = defineEmits<{
 
 const sync = useSyncStore();
 const ws = useWorkspaceStore();
+const dialog = useDialogStore();
 
 const enabled = ref(false);
 const endpoint = ref("https://dav.jianguoyun.com/dav/");
@@ -37,6 +40,7 @@ const minIntervalSecs = ref(60);
 const saving = ref(false);
 const testing = ref(false);
 const syncingNow = ref(false);
+const resettingBaseline = ref(false);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
 const actionError = ref<string | null>(null);
 const showGuide = ref(false);
@@ -136,6 +140,28 @@ async function handleSyncNow() {
   }
 }
 
+async function handleResetBaseline() {
+  if (resettingBaseline.value || sync.syncing) return;
+  const ok = await dialog.confirm({
+    title: "重置本地同步基线",
+    message:
+      "将清空本机同步基线记录（不会删除任何本地作品或稿件）。下次同步会按首次建链方式安全比对并保留合并两端内容，适用于远端同步清单丢失后的恢复。确认继续吗？",
+    confirmText: "确认重置",
+    danger: true,
+  });
+  if (!ok) return;
+  resettingBaseline.value = true;
+  actionError.value = null;
+  try {
+    await sync.resetSyncBaseline();
+    ws.showToast("已重置本地同步基线");
+  } catch (err) {
+    actionError.value = extractErr(err);
+  } finally {
+    resettingBaseline.value = false;
+  }
+}
+
 function formatTime(iso: string | null): string {
   return formatShortDateTime(iso, { includeSeconds: true, emptyFallback: "尚未同步" });
 }
@@ -188,6 +214,15 @@ onMounted(async () => {
                 "
               >
                 {{ sync.conflictCount }} 处冲突待合并
+              </button>
+              <button
+                class="secondary-btn"
+                title="清空本机同步基线记录，保留所有本地书库文件"
+                :disabled="resettingBaseline || syncingNow || sync.syncing"
+                @click="handleResetBaseline"
+              >
+                <RotateCcw :size="13" />
+                <span>{{ resettingBaseline ? "重置中…" : "重置同步基线" }}</span>
               </button>
               <button
                 class="secondary-btn"

@@ -77,32 +77,25 @@ impl WorkspaceStore {
         if trimmed_name.is_empty() {
             return Err(PaperkiteError::InvalidInput("设定名称不能为空".into()));
         }
+        let _ = self.get_book_tree(book_id)?;
 
         let now = Utc::now();
         let (id, created_at, order) = match input.id {
             Some(existing_id) if !existing_id.trim().is_empty() => {
                 let path = self.entity_path(book_id, &existing_id)?;
-                if path.exists() {
-                    let existing = match read_json_file::<EntityCard>(&path) {
-                        Ok(card) => Some(card),
-                        Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => {
-                            return Err(err);
-                        }
-                        Err(_) => None,
-                    };
-                    let created = existing.as_ref().map(|c| c.created_at).unwrap_or(now);
-                    let ord = existing.and_then(|c| c.order);
-                    (existing_id, created, ord)
-                } else {
-                    let next_top = self
-                        .list_entities(book_id)?
-                        .iter()
-                        .filter_map(|c| c.order)
-                        .min()
-                        .map(|m| m - 1)
-                        .unwrap_or(-1);
-                    (existing_id, now, Some(next_top))
+                if !path.exists() {
+                    return Err(PaperkiteError::NotFound(format!("entity {existing_id}")));
                 }
+                let existing = match read_json_file::<EntityCard>(&path) {
+                    Ok(card) => Some(card),
+                    Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => {
+                        return Err(err);
+                    }
+                    Err(_) => None,
+                };
+                let created = existing.as_ref().map(|c| c.created_at).unwrap_or(now);
+                let ord = existing.and_then(|c| c.order);
+                (existing_id, created, ord)
             }
             _ => {
                 let next_top = self

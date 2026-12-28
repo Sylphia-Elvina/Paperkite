@@ -42,8 +42,12 @@ async function runQuery() {
   loading.value = true;
   errorText.value = null;
   try {
-    await ws.flushPendingSaves();
+    const flushed = await ws.flushPendingSaves();
     if (seq !== querySeq || ws.currentBook?.id !== bookId) return;
+    if (!flushed) {
+      errorText.value = "当前修改尚未保存成功，请先保存后再刷新出场章节";
+      return;
+    }
     const res = await api.findEntityAppearances(bookId, entityId);
     if (seq !== querySeq || ws.currentBook?.id !== bookId) return;
     appearances.value = res;

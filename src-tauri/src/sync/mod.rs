@@ -113,8 +113,22 @@ impl SyncManager {
         store: &WorkspaceStore,
         input: SaveSyncConfigInput,
     ) -> PaperkiteResult<SyncConfigView> {
+        let _guard = self
+            .run_lock
+            .lock()
+            .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        let _active = self.mark_active();
         let creds = SystemCredentialStore;
         store.save_sync_config(input, &creds)
+    }
+
+    pub fn reset_sync_baseline(&self, store: &WorkspaceStore) -> PaperkiteResult<()> {
+        let _guard = self
+            .run_lock
+            .lock()
+            .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        let _active = self.mark_active();
+        store.reset_sync_baseline()
     }
 
     pub fn test_connection(
@@ -278,6 +292,19 @@ impl SyncManager {
         let _active = self.mark_active();
         conflict::resolve_conflict(store, conflict_id, resolved_content)
     }
+
+    pub fn discard_conflict(
+        &self,
+        store: &WorkspaceStore,
+        conflict_id: &str,
+    ) -> PaperkiteResult<()> {
+        let _guard = self
+            .run_lock
+            .lock()
+            .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        let _active = self.mark_active();
+        conflict::discard_conflict(store, conflict_id)
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +316,7 @@ mod tests {
 
     use super::*;
     use crate::sync::credentials::MemoryCredentialStore;
+    use crate::util::sha256_hex;
 
     #[derive(Default, Clone)]
     struct MockCloud {
@@ -548,8 +576,13 @@ mod tests {
             "B端离线修改的三章内容"
         );
         let ch3_rel = format!("books/{book_id}/chapters/{}.txt", ch3.id);
+        let (manifest, _) = cloud.fetch_manifest().unwrap().unwrap();
+        let ch3_remote_key = manifest.files[&ch3_rel]
+            .remote_key
+            .as_deref()
+            .unwrap_or(&ch3_rel);
         assert_eq!(
-            String::from_utf8(cloud.download_file(&ch3_rel).unwrap()).unwrap(),
+            String::from_utf8(cloud.download_file(ch3_remote_key).unwrap()).unwrap(),
             "B端离线修改的三章内容"
         );
 
@@ -724,6 +757,7 @@ mod tests {
             store_to_edit: WorkspaceStore,
             book_id: String,
             chapter_id: String,
+            target_remote_key: String,
             triggered: Arc<Mutex<bool>>,
         }
 
@@ -747,7 +781,7 @@ mod tests {
             }
             fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
                 let bytes = self.inner.download_file(remote_path)?;
-                if remote_path.ends_with(&format!("{}.txt", self.chapter_id)) {
+                if remote_path == self.target_remote_key {
                     let mut done = self.triggered.lock().unwrap();
                     if !*done {
                         *done = true;
@@ -789,11 +823,20 @@ mod tests {
         run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
 
         // Device B syncs, but user saves a new local edit while download_file is in flight.
+        let ch_rel = format!("books/{}/chapters/{}.txt", book.id, ch.id);
+        let target_remote_key = {
+            let (m, _) = cloud.fetch_manifest().unwrap().unwrap();
+            m.files[&ch_rel]
+                .remote_key
+                .clone()
+                .unwrap_or_else(|| ch_rel.clone())
+        };
         let hook_provider = DownloadEditHookProvider {
             inner: cloud.clone(),
             store_to_edit: store_b.clone(),
             book_id: book.id.clone(),
             chapter_id: ch.id.clone(),
+            target_remote_key,
             triggered: Arc::new(Mutex::new(false)),
         };
         run_incremental_sync(&store_b, &hook_provider, "dev_b").unwrap();
@@ -810,8 +853,11 @@ mod tests {
 
         // Verify uploaded manifest hash always matches uploaded cloud bytes.
         let (manifest, _) = cloud.fetch_manifest().unwrap().unwrap();
-        let ch_rel = format!("books/{}/chapters/{}.txt", book.id, ch.id);
-        let cloud_bytes = cloud.download_file(&ch_rel).unwrap();
+        let ch_remote_key = manifest.files[&ch_rel]
+            .remote_key
+            .as_deref()
+            .unwrap_or(&ch_rel);
+        let cloud_bytes = cloud.download_file(ch_remote_key).unwrap();
         assert_eq!(
             manifest.files[&ch_rel].sha256,
             crate::util::sha256_hex(&cloud_bytes)
@@ -1045,6 +1091,7 @@ mod tests {
                     updated_at: Utc::now() + Duration::seconds(10),
                     size: corrupt.len() as u64,
                     deleted: false,
+                    remote_key: None,
                 },
             );
             *etag = "\"mock-etag-corrupt\"".into();
@@ -1168,13 +1215,21 @@ mod tests {
         store_a.save_chapter(&book.id, &ch.id, "远端清单记录的版本".into()).unwrap();
         run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
 
-        // Simulate concurrent overwrite of the remote object without updating manifest yet.
+        // Simulate corrupt/tampered remote object without updating manifest hash.
         let ch_rel = format!("books/{}/chapters/{}.txt", book.id, ch.id);
+        let remote_obj_key = {
+            let guard = cloud.manifest.lock().unwrap();
+            let (m, _) = guard.as_ref().unwrap();
+            m.files
+                .get(&ch_rel)
+                .and_then(|e| e.remote_key.clone())
+                .unwrap_or_else(|| ch_rel.clone())
+        };
         cloud
             .files
             .lock()
             .unwrap()
-            .insert(ch_rel, "已被并发改写但未更新清单的内容".as_bytes().to_vec());
+            .insert(remote_obj_key, "已被并发改写但未更新清单的内容".as_bytes().to_vec());
 
         // Device B also edits locally -> Case 3 downloads mismatched bytes -> must abort with SyncPreconditionFailed.
         store_b.save_chapter(&book.id, &ch.id, "本地待保留新稿".into()).unwrap();
@@ -1230,6 +1285,7 @@ mod tests {
                     updated_at: chrono::Utc::now(),
                     size: corrupt_bytes.len() as u64,
                     deleted: false,
+                    remote_key: None,
                 },
             );
         }
@@ -1267,6 +1323,7 @@ mod tests {
                     updated_at: chrono::Utc::now(),
                     size: original_book_json.len() as u64,
                     deleted: false,
+                    remote_key: None,
                 },
             );
             manifest.files.insert(
@@ -1276,6 +1333,7 @@ mod tests {
                     updated_at: chrono::Utc::now(),
                     size: future_ws.len() as u64,
                     deleted: false,
+                    remote_key: None,
                 },
             );
         }
@@ -1386,6 +1444,1022 @@ mod tests {
         conflict::resolve_conflict(&store, prof_conflict_rel, profile_json).unwrap();
         assert!(!root.join(prof_conflict_rel).exists());
         assert_eq!(store.get_author_profile().unwrap().nickname, "测试作者");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn switching_sync_target_resets_baseline_and_preserves_local_files_on_empty_remote() {
+        let root = std::env::temp_dir().join(format!("paperkite_switch_target_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let creds = MemoryCredentialStore::default();
+        let cloud_1 = MockCloud::default();
+        let cloud_2 = MockCloud::default();
+
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("本地稿件内容".into()))
+            .unwrap();
+        let note = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: crate::models::note::NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "笔记内容".into(),
+                extensions: Default::default(),
+            })
+            .unwrap();
+
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: "https://dav.example.com/dav/".into(),
+                    remote_base_path: "/dir1".into(),
+                    username: "user1".into(),
+                    password: Some("pw-1".into()),
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        run_incremental_sync(&store, &cloud_1, "dev_a").unwrap();
+        assert!(store.sync_state_path().exists());
+        assert!(store.sync_bases_dir().exists());
+
+        // Switching remote_base_path resets baseline.
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: "https://dav.example.com/dav/".into(),
+                    remote_base_path: "/dir2".into(),
+                    username: "user1".into(),
+                    password: None,
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        assert!(!store.sync_state_path().exists());
+        assert!(!store.sync_bases_dir().exists());
+
+        // Syncing against an empty remote preserves all local files and uploads them.
+        let rep = run_incremental_sync(&store, &cloud_2, "dev_a").unwrap();
+        assert_eq!(rep.deleted_local, 0);
+        assert!(rep.uploaded >= 3);
+        assert_eq!(
+            store.read_chapter(&book.id, &ch.id).unwrap().content,
+            "本地稿件内容"
+        );
+        let (m2, _) = cloud_2.fetch_manifest().unwrap().unwrap();
+        let ch_rel = format!("books/{}/chapters/{}.txt", book.id, ch.id);
+        let note_rel = format!("books/{}/notes/{}.json", book.id, note.id);
+        assert!(m2.files.contains_key("workspace.json"));
+        assert!(m2.files.contains_key(&ch_rel));
+        assert!(m2.files.contains_key(&note_rel));
+
+        // Switching endpoint also resets baseline.
+        assert!(store.sync_state_path().exists());
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: "https://other.example.com/dav/".into(),
+                    remote_base_path: "/dir2".into(),
+                    username: "user1".into(),
+                    password: Some("pw-2".into()),
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        assert!(!store.sync_state_path().exists());
+        assert!(!store.sync_bases_dir().exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_remote_manifest_with_nonempty_base_aborts_without_wiping_local() {
+        let root = std::env::temp_dir().join(format!("paperkite_missing_manifest_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let cloud = MockCloud::default();
+
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("不能丢失的正文".into()))
+            .unwrap();
+        run_incremental_sync(&store, &cloud, "dev_a").unwrap();
+
+        // Simulate remote manifest being accidentally deleted.
+        *cloud.manifest.lock().unwrap() = None;
+
+        let err = run_incremental_sync(&store, &cloud, "dev_a").unwrap_err();
+        assert!(matches!(err, PaperkiteError::Sync(_)), "got {err:?}");
+        assert_eq!(
+            store.read_chapter(&book.id, &ch.id).unwrap().content,
+            "不能丢失的正文"
+        );
+
+        // Resetting baseline allows clean re-upload to recover.
+        store.reset_sync_baseline().unwrap();
+        let rep = run_incremental_sync(&store, &cloud, "dev_a").unwrap();
+        assert!(rep.uploaded >= 3);
+        let (manifest, _) = cloud.fetch_manifest().unwrap().unwrap();
+        let ch_rel = format!("books/{}/chapters/{}.txt", book.id, ch.id);
+        assert!(manifest.files.contains_key(&ch_rel));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn immutable_blob_uploads_avoid_deadlock_on_412_same_file_and_cross_file_concurrency() {
+        struct RaceHookProvider {
+            inner: MockCloud,
+            injected: Arc<Mutex<bool>>,
+            on_before_first_put: Arc<dyn Fn() + Send + Sync>,
+        }
+        impl SyncProvider for RaceHookProvider {
+            fn provider_id(&self) -> &'static str {
+                "blob-race-mock"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                self.inner.test_connection()
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                self.inner.fetch_manifest()
+            }
+            fn put_manifest(
+                &self,
+                manifest: &SyncManifest,
+                expected_etag: Option<&str>,
+                create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                let mut done = self.injected.lock().unwrap();
+                if !*done {
+                    *done = true;
+                    drop(done);
+                    (self.on_before_first_put)();
+                }
+                self.inner.put_manifest(manifest, expected_etag, create_only)
+            }
+            fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                self.inner.download_file(remote_path)
+            }
+            fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+                self.inner.upload_file(remote_path, bytes)
+            }
+            fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
+                self.inner.delete_file(remote_path)
+            }
+        }
+
+        // Scenario A: Same-file chapter concurrent edit under 412 race.
+        let root_a1 = std::env::temp_dir().join(format!("paperkite_blob_a1_{}", Ulid::new()));
+        let root_b1 = std::env::temp_dir().join(format!("paperkite_blob_b1_{}", Ulid::new()));
+        let store_a1 = WorkspaceStore::new(root_a1.clone());
+        let store_b1 = WorkspaceStore::new(root_b1.clone());
+        store_a1.ensure_initialized().unwrap();
+        store_b1.ensure_initialized().unwrap();
+        let cloud1 = MockCloud::default();
+
+        let book1 = store_a1
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch1 = store_a1
+            .create_chapter(&book1.id, None, "第一章".into(), Some("初版正文".into()))
+            .unwrap();
+        run_incremental_sync(&store_a1, &cloud1, "dev_a").unwrap();
+        run_incremental_sync(&store_b1, &cloud1, "dev_b").unwrap();
+
+        let ch1_rel = format!("books/{}/chapters/{}.txt", book1.id, ch1.id);
+        let initial_ch1_key = cloud1
+            .fetch_manifest()
+            .unwrap()
+            .unwrap()
+            .0
+            .files[&ch1_rel]
+            .remote_key
+            .clone()
+            .unwrap();
+
+        store_a1
+            .save_chapter(&book1.id, &ch1.id, "设备A新版正文".into())
+            .unwrap();
+        store_b1
+            .save_chapter(&book1.id, &ch1.id, "设备B新版正文".into())
+            .unwrap();
+
+        let b1_clone = store_b1.clone();
+        let c1_clone = cloud1.clone();
+        let race1 = RaceHookProvider {
+            inner: cloud1.clone(),
+            injected: Arc::new(Mutex::new(false)),
+            on_before_first_put: Arc::new(move || {
+                run_incremental_sync(&b1_clone, &c1_clone, "dev_b").unwrap();
+            }),
+        };
+
+        let rep_a1 = run_incremental_sync(&store_a1, &race1, "dev_a").unwrap();
+        assert_eq!(rep_a1.conflicts_created, 1);
+
+        let conflicts1 = conflict::list_conflicts(&store_a1, Some(&book1.id)).unwrap();
+        assert_eq!(conflicts1.len(), 1);
+        let mut texts = vec![
+            conflicts1[0].current_content.clone(),
+            conflicts1[0].conflict_content.clone(),
+        ];
+        texts.sort();
+        assert_eq!(texts, vec!["设备A新版正文", "设备B新版正文"]);
+
+        let (m1, _) = cloud1.fetch_manifest().unwrap().unwrap();
+        let files1 = cloud1.files.lock().unwrap();
+        assert!(
+            !files1.contains_key(&initial_ch1_key),
+            "replaced chapter blob must be garbage-collected"
+        );
+        for (rel, entry) in m1.files.iter().filter(|(_, e)| !e.deleted) {
+            let key = entry.remote_key.as_deref().unwrap_or(rel);
+            let bytes = files1.get(key).expect("referenced blob must remain");
+            assert_eq!(sha256_hex(bytes), entry.sha256);
+        }
+        drop(files1);
+
+        let _ = fs::remove_dir_all(&root_a1);
+        let _ = fs::remove_dir_all(&root_b1);
+
+        // Scenario B: Cross-file concurrency — A merges book.json while B edits profile.json.
+        let root_a2 = std::env::temp_dir().join(format!("paperkite_blob_a2_{}", Ulid::new()));
+        let root_b2 = std::env::temp_dir().join(format!("paperkite_blob_b2_{}", Ulid::new()));
+        let store_a2 = WorkspaceStore::new(root_a2.clone());
+        let store_b2 = WorkspaceStore::new(root_b2.clone());
+        store_a2.ensure_initialized().unwrap();
+        store_b2.ensure_initialized().unwrap();
+        let cloud2 = MockCloud::default();
+
+        store_a2
+            .save_author_profile("初始作者".into(), "".into(), None, false)
+            .unwrap();
+        let book2 = store_a2
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        run_incremental_sync(&store_a2, &cloud2, "dev_a").unwrap();
+        run_incremental_sync(&store_b2, &cloud2, "dev_b").unwrap();
+
+        let book2_rel = format!("books/{}/book.json", book2.id);
+        let (init_m2, _) = cloud2.fetch_manifest().unwrap().unwrap();
+        let initial_profile_key = init_m2.files["profile.json"].remote_key.clone().unwrap();
+        let initial_book_key = init_m2.files[&book2_rel].remote_key.clone().unwrap();
+
+        // B adds ch_b first so A will trigger a 3B merge of book.json;
+        // then during A's first put_manifest hook, B updates profile.json and commits.
+        let ch_b = store_b2
+            .create_chapter(&book2.id, None, "B端新章".into(), Some("B正文".into()))
+            .unwrap();
+        run_incremental_sync(&store_b2, &cloud2, "dev_b").unwrap();
+
+        let ch_a = store_a2
+            .create_chapter(&book2.id, None, "A端新章".into(), Some("A正文".into()))
+            .unwrap();
+
+        let b2_clone = store_b2.clone();
+        let c2_clone = cloud2.clone();
+        let race2 = RaceHookProvider {
+            inner: cloud2.clone(),
+            injected: Arc::new(Mutex::new(false)),
+            on_before_first_put: Arc::new(move || {
+                b2_clone
+                    .save_author_profile("B端新昵称".into(), "".into(), None, false)
+                    .unwrap();
+                run_incremental_sync(&b2_clone, &c2_clone, "dev_b").unwrap();
+            }),
+        };
+
+        let rep_a2 = run_incremental_sync(&store_a2, &race2, "dev_a").unwrap();
+        assert!(rep_a2.merged >= 1);
+        run_incremental_sync(&store_b2, &cloud2, "dev_b").unwrap();
+
+        let tree_a2 = store_a2.get_book_tree(&book2.id).unwrap();
+        let tree_b2 = store_b2.get_book_tree(&book2.id).unwrap();
+        assert!(tree_a2.chapters.iter().any(|c| c.id == ch_a.id));
+        assert!(tree_a2.chapters.iter().any(|c| c.id == ch_b.id));
+        assert!(tree_b2.chapters.iter().any(|c| c.id == ch_a.id));
+        assert!(tree_b2.chapters.iter().any(|c| c.id == ch_b.id));
+        assert_eq!(store_a2.get_author_profile().unwrap().nickname, "B端新昵称");
+        assert_eq!(store_b2.get_author_profile().unwrap().nickname, "B端新昵称");
+
+        let (m2, _) = cloud2.fetch_manifest().unwrap().unwrap();
+        let files2 = cloud2.files.lock().unwrap();
+        assert!(
+            !files2.contains_key(&initial_profile_key),
+            "replaced profile blob must be garbage-collected"
+        );
+        assert!(
+            !files2.contains_key(&initial_book_key),
+            "replaced book blob must be garbage-collected"
+        );
+        for (rel, entry) in m2.files.iter().filter(|(_, e)| !e.deleted) {
+            let key = entry.remote_key.as_deref().unwrap_or(rel);
+            let bytes = files2.get(key).expect("referenced blob must remain");
+            assert_eq!(sha256_hex(bytes), entry.sha256);
+        }
+        drop(files2);
+
+        let _ = fs::remove_dir_all(&root_a2);
+        let _ = fs::remove_dir_all(&root_b2);
+    }
+
+    #[test]
+    fn case0_does_not_pollute_sync_base_when_book_json_mutated_concurrently() {
+        struct MutateBookOnDownloadProvider {
+            inner: MockCloud,
+            store_to_mutate: WorkspaceStore,
+            book_id: String,
+            trigger_key: String,
+            fired: Arc<Mutex<bool>>,
+        }
+        impl SyncProvider for MutateBookOnDownloadProvider {
+            fn provider_id(&self) -> &'static str {
+                "case0-mutate-mock"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                self.inner.test_connection()
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                self.inner.fetch_manifest()
+            }
+            fn put_manifest(
+                &self,
+                manifest: &SyncManifest,
+                expected_etag: Option<&str>,
+                create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                self.inner.put_manifest(manifest, expected_etag, create_only)
+            }
+            fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                let bytes = self.inner.download_file(remote_path)?;
+                if remote_path == self.trigger_key {
+                    let mut done = self.fired.lock().unwrap();
+                    if !*done {
+                        *done = true;
+                        self.store_to_mutate
+                            .update_book(
+                                &self.book_id,
+                                Some("并发改写标题".into()),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                            )
+                            .unwrap();
+                    }
+                }
+                Ok(bytes)
+            }
+            fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+                self.inner.upload_file(remote_path, bytes)
+            }
+            fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
+                self.inner.delete_file(remote_path)
+            }
+        }
+
+        // Part 1 (P1-1): Case 0 must skip staging sync base if book.json changed since scan.
+        let root_a = std::env::temp_dir().join(format!("paperkite_case0_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_case0_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+        let cloud = MockCloud::default();
+
+        let book = store_a
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("初版正文".into()))
+            .unwrap();
+        let ent = store_a
+            .save_entity(
+                &book.id,
+                crate::storage::entity::SaveEntityInput {
+                    id: None,
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "初始设定".into(),
+                    tags: vec![],
+                    extensions: Default::default(),
+                },
+            )
+            .unwrap();
+        let note = store_a
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: crate::models::note::NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "初始笔记".into(),
+                extensions: Default::default(),
+            })
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Update only ch1 on cloud so Case 1 downloads ch1 (priority 0) while book.json stays in Case 0 (priority 1).
+        let ch_rel = format!("books/{}/chapters/{}.txt", book.id, ch.id);
+        let new_ch_bytes = b"remote updated ch1".to_vec();
+        let new_ch_sha = sha256_hex(&new_ch_bytes);
+        let new_ch_key = format!("blobs/{new_ch_sha}");
+        cloud.upload_file(&new_ch_key, &new_ch_bytes).unwrap();
+        {
+            let mut guard = cloud.manifest.lock().unwrap();
+            let (m, etag) = guard.as_mut().unwrap();
+            m.rev += 1;
+            m.files.insert(
+                ch_rel.clone(),
+                crate::models::sync::SyncFileEntry {
+                    sha256: new_ch_sha,
+                    updated_at: Utc::now() + Duration::seconds(5),
+                    size: new_ch_bytes.len() as u64,
+                    deleted: false,
+                    remote_key: Some(new_ch_key.clone()),
+                },
+            );
+            *etag = "\"mock-etag-ch-only\"".into();
+        }
+        let _ = fs::remove_file(store_b.sync_book_base_path(&book.id).unwrap());
+
+        let hook = MutateBookOnDownloadProvider {
+            inner: cloud.clone(),
+            store_to_mutate: store_b.clone(),
+            book_id: book.id.clone(),
+            trigger_key: new_ch_key,
+            fired: Arc::new(Mutex::new(false)),
+        };
+        run_incremental_sync(&store_b, &hook, "dev_b").unwrap();
+        assert!(
+            store_b.read_sync_book_base(&book.id).is_none(),
+            "Case 0 must not persist concurrently mutated book.json as sync base"
+        );
+
+        // Part 2 (P1-3): Corrupt or mismatched ID/bookId in entities/*.json & notes/*.json
+        // must abort sync in both Case 1 and Case 3D without overwriting primary files.
+        let ent_rel = format!("books/{}/entities/{}.json", book.id, ent.id);
+        let note_rel = format!("books/{}/notes/{}.json", book.id, note.id);
+        let ent_orig_raw = fs::read_to_string(store_b.entity_path(&book.id, &ent.id).unwrap()).unwrap();
+        let note_orig_raw = fs::read_to_string(store_b.book_note_path(&book.id, &note.id).unwrap()).unwrap();
+
+        let inject_remote_file = |rel: &str, bytes: &[u8], tag: &str| {
+            let sha = sha256_hex(bytes);
+            let key = format!("blobs/{sha}");
+            cloud.upload_file(&key, bytes).unwrap();
+            let mut guard = cloud.manifest.lock().unwrap();
+            let (m, etag) = guard.as_mut().unwrap();
+            m.rev += 1;
+            m.files.insert(
+                rel.to_string(),
+                crate::models::sync::SyncFileEntry {
+                    sha256: sha,
+                    updated_at: Utc::now() + Duration::seconds(10),
+                    size: bytes.len() as u64,
+                    deleted: false,
+                    remote_key: Some(key),
+                },
+            );
+            *etag = format!("\"{tag}\"");
+        };
+
+        let saved_ent_entry = cloud.fetch_manifest().unwrap().unwrap().0.files[&ent_rel].clone();
+        let saved_note_entry = cloud.fetch_manifest().unwrap().unwrap().0.files[&note_rel].clone();
+
+        // Case 1: corrupt entity
+        inject_remote_file(&ent_rel, b"{corrupt-entity", "c1-bad-ent");
+        assert!(matches!(
+            run_incremental_sync(&store_b, &cloud, "dev_b"),
+            Err(PaperkiteError::Sync(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(store_b.entity_path(&book.id, &ent.id).unwrap()).unwrap(),
+            ent_orig_raw
+        );
+
+        // Case 1: entity ID mismatch
+        let mut wrong_ent = ent.clone();
+        wrong_ent.id = "ent_wrong_id".into();
+        inject_remote_file(
+            &ent_rel,
+            serde_json::to_vec(&wrong_ent).unwrap().as_slice(),
+            "c1-id-ent",
+        );
+        assert!(matches!(
+            run_incremental_sync(&store_b, &cloud, "dev_b"),
+            Err(PaperkiteError::Sync(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(store_b.entity_path(&book.id, &ent.id).unwrap()).unwrap(),
+            ent_orig_raw
+        );
+
+        // Restore valid entity entry in manifest
+        cloud.manifest.lock().unwrap().as_mut().unwrap().0.files.insert(ent_rel.clone(), saved_ent_entry.clone());
+
+        // Case 1: corrupt note
+        inject_remote_file(&note_rel, b"{corrupt-note", "c1-bad-note");
+        assert!(matches!(
+            run_incremental_sync(&store_b, &cloud, "dev_b"),
+            Err(PaperkiteError::Sync(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(store_b.book_note_path(&book.id, &note.id).unwrap()).unwrap(),
+            note_orig_raw
+        );
+
+        // Case 1: note book_id mismatch
+        let mut wrong_note = note.clone();
+        wrong_note.book_id = Some("bk_other".into());
+        inject_remote_file(
+            &note_rel,
+            serde_json::to_vec(&wrong_note).unwrap().as_slice(),
+            "c1-bid-note",
+        );
+        assert!(matches!(
+            run_incremental_sync(&store_b, &cloud, "dev_b"),
+            Err(PaperkiteError::Sync(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(store_b.book_note_path(&book.id, &note.id).unwrap()).unwrap(),
+            note_orig_raw
+        );
+
+        // Restore valid note entry in manifest
+        cloud.manifest.lock().unwrap().as_mut().unwrap().0.files.insert(note_rel.clone(), saved_note_entry.clone());
+
+        // Now modify local entity & note to exercise Case 3D validation.
+        store_b
+            .save_entity(
+                &book.id,
+                crate::storage::entity::SaveEntityInput {
+                    id: Some(ent.id.clone()),
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "本地新设定".into(),
+                    tags: vec![],
+                    extensions: Default::default(),
+                },
+            )
+            .unwrap();
+        store_b
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: Some(note.id.clone()),
+                scope: crate::models::note::NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "本地新笔记".into(),
+                extensions: Default::default(),
+            })
+            .unwrap();
+        let ent_local_raw = fs::read_to_string(store_b.entity_path(&book.id, &ent.id).unwrap()).unwrap();
+        let note_local_raw = fs::read_to_string(store_b.book_note_path(&book.id, &note.id).unwrap()).unwrap();
+
+        // Case 3D: entity corrupt & id mismatch
+        inject_remote_file(&ent_rel, b"{corrupt-3d-ent", "c3-bad-ent");
+        assert!(matches!(
+            run_incremental_sync(&store_b, &cloud, "dev_b"),
+            Err(PaperkiteError::Sync(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(store_b.entity_path(&book.id, &ent.id).unwrap()).unwrap(),
+            ent_local_raw
+        );
+        inject_remote_file(
+            &ent_rel,
+            serde_json::to_vec(&wrong_ent).unwrap().as_slice(),
+            "c3-id-ent",
+        );
+        assert!(matches!(
+            run_incremental_sync(&store_b, &cloud, "dev_b"),
+            Err(PaperkiteError::Sync(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(store_b.entity_path(&book.id, &ent.id).unwrap()).unwrap(),
+            ent_local_raw
+        );
+        cloud.manifest.lock().unwrap().as_mut().unwrap().0.files.insert(ent_rel, saved_ent_entry);
+
+        // Case 3D: note corrupt & book_id mismatch
+        inject_remote_file(&note_rel, b"{corrupt-3d-note", "c3-bad-note");
+        assert!(matches!(
+            run_incremental_sync(&store_b, &cloud, "dev_b"),
+            Err(PaperkiteError::Sync(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(store_b.book_note_path(&book.id, &note.id).unwrap()).unwrap(),
+            note_local_raw
+        );
+        inject_remote_file(
+            &note_rel,
+            serde_json::to_vec(&wrong_note).unwrap().as_slice(),
+            "c3-bid-note",
+        );
+        assert!(matches!(
+            run_incremental_sync(&store_b, &cloud, "dev_b"),
+            Err(PaperkiteError::Sync(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(store_b.book_note_path(&book.id, &note.id).unwrap()).unwrap(),
+            note_local_raw
+        );
+        assert!(conflict::list_conflicts(&store_b, Some(&book.id)).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn preflight_corrupt_book_json_prevents_partial_child_file_deletion() {
+        let root_a = std::env::temp_dir().join(format!("paperkite_preflight_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_preflight_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+        let cloud = MockCloud::default();
+
+        let book = store_a
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let _ch1 = store_a
+            .create_chapter(&book.id, None, "第一章".into(), Some("章节一内容".into()))
+            .unwrap();
+        let ch2 = store_a
+            .create_chapter(&book.id, None, "第二章".into(), Some("章节二内容".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Remotely mark ch2 as deleted AND corrupt book.json (with matching sha256).
+        let ch2_rel = format!("books/{}/chapters/{}.txt", book.id, ch2.id);
+        let book_rel = format!("books/{}/book.json", book.id);
+        let corrupt_book = b"{corrupt-book-json".to_vec();
+        let corrupt_sha = sha256_hex(&corrupt_book);
+        let corrupt_key = format!("blobs/{corrupt_sha}");
+        cloud.upload_file(&corrupt_key, &corrupt_book).unwrap();
+        {
+            let mut guard = cloud.manifest.lock().unwrap();
+            let (m, etag) = guard.as_mut().unwrap();
+            m.rev += 1;
+            m.files.insert(
+                ch2_rel,
+                crate::models::sync::SyncFileEntry {
+                    sha256: String::new(),
+                    updated_at: Utc::now() + Duration::seconds(5),
+                    size: 0,
+                    deleted: true,
+                    remote_key: None,
+                },
+            );
+            m.files.insert(
+                book_rel,
+                crate::models::sync::SyncFileEntry {
+                    sha256: corrupt_sha,
+                    updated_at: Utc::now() + Duration::seconds(5),
+                    size: corrupt_book.len() as u64,
+                    deleted: false,
+                    remote_key: Some(corrupt_key),
+                },
+            );
+            *etag = "\"mock-etag-preflight\"".into();
+        }
+
+        let err = run_incremental_sync(&store_b, &cloud, "dev_b").unwrap_err();
+        assert!(matches!(err, PaperkiteError::Sync(_)), "got {err:?}");
+        assert!(
+            store_b.chapter_path(&book.id, &ch2.id).unwrap().exists(),
+            "preflight validation must abort before deleting local child chapter"
+        );
+        assert_eq!(
+            store_b.read_chapter(&book.id, &ch2.id).unwrap().content,
+            "章节二内容"
+        );
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn save_sync_config_blocks_cross_origin_password_migration_and_preserves_old_on_write_failure() {
+        let root = std::env::temp_dir().join(format!("paperkite_cred_mig_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let creds = MemoryCredentialStore::default();
+
+        // 1. Save initial config.
+        let ep1 = "https://dav.example.com/dav/";
+        let key1 = crate::sync::credentials::SystemCredentialStore::account_key(ep1, "user1");
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: ep1.into(),
+                    remote_base_path: "/dir1".into(),
+                    username: "user1".into(),
+                    password: Some("secret-1".into()),
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        assert_eq!(creds.get_password(&key1).unwrap().as_deref(), Some("secret-1"));
+
+        // 2. Same-origin path + username change migrates password and removes old key.
+        let key2 = crate::sync::credentials::SystemCredentialStore::account_key(ep1, "user2");
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: ep1.into(),
+                    remote_base_path: "/dir2".into(),
+                    username: "user2".into(),
+                    password: None,
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        assert_eq!(creds.get_password(&key2).unwrap().as_deref(), Some("secret-1"));
+        assert_eq!(creds.get_password(&key1).unwrap(), None);
+
+        // 3. Cross-origin host change must NOT migrate old password.
+        let ep_other = "https://other.example.com/dav/";
+        let key_other =
+            crate::sync::credentials::SystemCredentialStore::account_key(ep_other, "user2");
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: ep_other.into(),
+                    remote_base_path: "/dir2".into(),
+                    username: "user2".into(),
+                    password: None,
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        assert_eq!(creds.get_password(&key_other).unwrap(), None);
+        assert_eq!(creds.get_password(&key2).unwrap().as_deref(), Some("secret-1"));
+
+        // 4. Scheme downgrade (https -> http on loopback) must NOT migrate password.
+        let ep_https_local = "https://127.0.0.1:8080/dav/";
+        let ep_http_local = "http://127.0.0.1:8080/dav/";
+        let key_https_local =
+            crate::sync::credentials::SystemCredentialStore::account_key(ep_https_local, "localu");
+        let key_http_local =
+            crate::sync::credentials::SystemCredentialStore::account_key(ep_http_local, "localu");
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: ep_https_local.into(),
+                    remote_base_path: "/dav".into(),
+                    username: "localu".into(),
+                    password: Some("local-secret".into()),
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: ep_http_local.into(),
+                    remote_base_path: "/dav".into(),
+                    username: "localu".into(),
+                    password: None,
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        assert_eq!(creds.get_password(&key_http_local).unwrap(), None);
+        assert_eq!(
+            creds.get_password(&key_https_local).unwrap().as_deref(),
+            Some("local-secret")
+        );
+
+        // 5. Write failure preserves old credential (do not delete old key before config write succeeds).
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: ep_https_local.into(),
+                    remote_base_path: "/dav".into(),
+                    username: "localu".into(),
+                    password: Some("keep-me".into()),
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        let cfg_path = store.sync_config_path();
+        fs::remove_file(&cfg_path).unwrap();
+        fs::create_dir_all(cfg_path.join("blocker")).unwrap();
+
+        let err = store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: ep_https_local.into(),
+                    remote_base_path: "/dav".into(),
+                    username: "localu2".into(),
+                    password: Some("new-secret".into()),
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap_err();
+        let _ = err;
+        assert_eq!(
+            creds.get_password(&key_https_local).unwrap().as_deref(),
+            Some("keep-me")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn conflict_discard_and_deleted_book_guard() {
+        let root = std::env::temp_dir().join(format!("paperkite_conflict_del_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("正文".into()))
+            .unwrap();
+        let bo = store.create_book_outline(&book.id, "总纲一".into()).unwrap();
+        let ent = store
+            .save_entity(
+                &book.id,
+                crate::storage::entity::SaveEntityInput {
+                    id: None,
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "设定".into(),
+                    tags: vec![],
+                    extensions: Default::default(),
+                },
+            )
+            .unwrap();
+        let note = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: crate::models::note::NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "笔记".into(),
+                extensions: Default::default(),
+            })
+            .unwrap();
+
+        let ch_conflict = format!(
+            "books/{}/chapters/{}.conflict.remote.20261228T000000Z.txt",
+            book.id, ch.id
+        );
+        let outline_conflict = format!(
+            "books/{}/outlines/book_{}.conflict.remote.20261228T000000Z.md",
+            book.id, bo.id
+        );
+        let ent_conflict = format!(
+            "books/{}/entities/{}.conflict.remote.20261228T000000Z.json",
+            book.id, ent.id
+        );
+        let note_conflict = format!(
+            "books/{}/notes/{}.conflict.remote.20261228T000000Z.json",
+            book.id, note.id
+        );
+        let bad_utf8_conflict = format!(
+            "books/{}/outlines/book_{}.conflict.badutf8.20261228T000001Z.md",
+            book.id, bo.id
+        );
+
+        let ent_json = serde_json::to_string(&ent).unwrap();
+        let note_json = serde_json::to_string(&note).unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&ch_conflict), b"remote ch").unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&outline_conflict), b"remote outline").unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&ent_conflict), ent_json.as_bytes()).unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&note_conflict), note_json.as_bytes()).unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&bad_utf8_conflict), &[0xff, 0xfe, 0x80]).unwrap();
+
+        // Deleting chapter marks its conflict target_missing == true; non-UTF-8 reports read_error.
+        store.move_chapter_to_trash(&book.id, &ch.id).unwrap();
+        let listed = conflict::list_conflicts(&store, Some(&book.id)).unwrap();
+        let ch_item = listed.iter().find(|c| c.id == ch_conflict).unwrap();
+        assert!(ch_item.target_missing);
+        let bad_item = listed.iter().find(|c| c.id == bad_utf8_conflict).unwrap();
+        assert!(bad_item.read_error.is_some());
+
+        // Move parent book to trash; recreate standalone orphan conflict copies outside the trashed book.
+        store.move_book_to_trash(&book.id).unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&outline_conflict), b"orphan outline").unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&ent_conflict), ent_json.as_bytes()).unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&note_conflict), note_json.as_bytes()).unwrap();
+
+        let orphans = conflict::list_conflicts(&store, Some(&book.id)).unwrap();
+        assert_eq!(orphans.len(), 3);
+        assert!(orphans.iter().all(|c| c.target_missing));
+
+        // resolve_conflict must refuse writing back into a deleted book directory.
+        assert!(conflict::resolve_conflict(&store, &outline_conflict, "x".into()).is_err());
+        assert!(conflict::resolve_conflict(&store, &ent_conflict, ent_json).is_err());
+        assert!(conflict::resolve_conflict(&store, &note_conflict, note_json).is_err());
+        assert!(!store
+            .outline_path(
+                &book.id,
+                &crate::models::book::OutlineScope::Book {
+                    outline_id: bo.id.clone(),
+                },
+            )
+            .unwrap()
+            .exists());
+        assert!(!store.entity_path(&book.id, &ent.id).unwrap().exists());
+        assert!(!store.book_note_path(&book.id, &note.id).unwrap().exists());
+        assert!(!store.book_meta_path(&book.id).unwrap().exists());
+
+        // discard_conflict cleanly removes orphaned conflict copies.
+        conflict::discard_conflict(&store, &outline_conflict).unwrap();
+        conflict::discard_conflict(&store, &ent_conflict).unwrap();
+        conflict::discard_conflict(&store, &note_conflict).unwrap();
+        assert!(conflict::list_conflicts(&store, Some(&book.id)).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

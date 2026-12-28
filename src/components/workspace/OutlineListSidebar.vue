@@ -18,7 +18,6 @@ import {
   Trash2,
   Upload,
 } from "@lucide/vue";
-import { api } from "@/api/tauri";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
 import BatchMoveVolumeModal from "@/components/workspace/BatchMoveVolumeModal.vue";
 import CreateItemModal, {
@@ -388,11 +387,11 @@ async function handleClearScopedOutline(scope: OutlineScope, label: string) {
     danger: true,
   });
   if (!ok) return;
-  await api.saveOutline(ws.currentBook.id, scope, "");
-  if ("chapter" in scope) {
-    ws.syncChapterOutlineFromTab(scope.chapter.chapterId, "");
+  try {
+    await ws.batchClearOutlines([scope]);
+  } catch (err) {
+    ws.setError(err);
   }
-  ws.showToast("已清空大纲内容");
 }
 
 async function handleSelectTargetVolume(targetVolumeId: string | null) {

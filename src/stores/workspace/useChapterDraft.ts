@@ -258,6 +258,10 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
       return;
     }
 
+    const sameChapter = currentChapterId.value === chapterId;
+    const chVerBefore = chapterSaver.editVersion.value;
+    const outVerBefore = outlineSaver.editVersion.value;
+
     const [chDoc, outlineDoc] = await Promise.all([
       api.readChapter(bookId, chapterId),
       api.readOutline(bookId, { chapter: { chapterId } }),
@@ -266,11 +270,21 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
       return;
     }
     currentChapterId.value = chapterId;
-    chapterContent.value = chDoc.content;
-    chapterOutline.value = outlineDoc.content;
-    chapterSaver.reset("saved");
-    outlineSaver.reset("saved");
-    chapterDirtySinceLeave = false;
+    const chapterEditedDuringRead =
+      sameChapter && (chapterSaver.hasPending() || chapterSaver.editVersion.value !== chVerBefore);
+    const outlineEditedDuringRead =
+      sameChapter && (outlineSaver.hasPending() || outlineSaver.editVersion.value !== outVerBefore);
+    if (!chapterEditedDuringRead) {
+      chapterContent.value = chDoc.content;
+      chapterSaver.reset("saved");
+    }
+    if (!outlineEditedDuringRead) {
+      chapterOutline.value = outlineDoc.content;
+      outlineSaver.reset("saved");
+    }
+    if (!chapterEditedDuringRead && !outlineEditedDuringRead) {
+      chapterDirtySinceLeave = false;
+    }
 
     try {
       const snapList = await api.listSnapshots(bookId, chapterId);

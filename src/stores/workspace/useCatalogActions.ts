@@ -18,9 +18,11 @@ export interface UseCatalogActionsDeps {
   trashItems: Ref<TrashItem[]>;
   getGlobalNumbering: () => CatalogNumberingConfig;
   flushPendingSaves: () => Promise<boolean>;
+  suspendPendingSaves?: (docKeys: Iterable<string>) => void;
+  abandonPendingSaves?: (docKeys: Iterable<string>) => void;
   refreshCurrentBookTree: () => Promise<void>;
   openChapterTab: (chapterId: string) => Promise<void>;
-  closeTab: (tabKey: string) => Promise<void>;
+  closeTab: (tabKey: string, options?: { skipFlush?: boolean }) => Promise<void>;
   updateTabTitle: (tabKey: string, title: string) => void;
   showToast: (
     msg: string,
@@ -236,17 +238,23 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     const removedChapterIds = deleteChapters
       ? deps.currentBook.value.chapters.filter((c) => c.volumeId === volumeId).map((c) => c.id)
       : [];
+    const targetKeys = [
+      `outline:vol:${volumeId}`,
+      ...removedChapterIds.flatMap((cid) => [`chapter:${cid}`, `outline:chap:${cid}`]),
+    ];
+    deps.suspendPendingSaves?.(targetKeys);
     deps.currentBook.value = await api.deleteVolume(
       deps.currentBook.value.id,
       volumeId,
       deleteChapters,
     );
+    deps.abandonPendingSaves?.(targetKeys);
     deps.workspace.value = await api.getWorkspace();
     deps.trashItems.value = await api.listTrash();
-    await deps.closeTab(`outline:vol:${volumeId}`);
+    await deps.closeTab(`outline:vol:${volumeId}`, { skipFlush: true });
     for (const cid of removedChapterIds) {
-      await deps.closeTab(`chapter:${cid}`);
-      await deps.closeTab(`outline:chap:${cid}`);
+      await deps.closeTab(`chapter:${cid}`, { skipFlush: true });
+      await deps.closeTab(`outline:chap:${cid}`, { skipFlush: true });
     }
     deps.showToast(deleteChapters ? "分卷及章节已移入回收站" : "分卷已移除，章节保留为无卷章节");
     deps.notifyMutation();
@@ -355,11 +363,14 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     if (!flushed) {
       throw new Error("当前存在未保存成功的修改，请先保存后再删除");
     }
+    const targetKeys = [`chapter:${chapterId}`, `outline:chap:${chapterId}`];
+    deps.suspendPendingSaves?.(targetKeys);
     await api.deleteChapter(deps.currentBook.value.id, chapterId);
+    deps.abandonPendingSaves?.(targetKeys);
     await deps.refreshCurrentBookTree();
     deps.trashItems.value = await api.listTrash();
-    await deps.closeTab(`chapter:${chapterId}`);
-    await deps.closeTab(`outline:chap:${chapterId}`);
+    await deps.closeTab(`chapter:${chapterId}`, { skipFlush: true });
+    await deps.closeTab(`outline:chap:${chapterId}`, { skipFlush: true });
     deps.showToast("章节已移入回收站");
     deps.notifyMutation();
   }
@@ -425,10 +436,13 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
     let firstError: unknown = null;
     try {
       for (const cid of chapterIds) {
+        const targetKeys = [`chapter:${cid}`, `outline:chap:${cid}`];
+        deps.suspendPendingSaves?.(targetKeys);
         await api.deleteChapter(bookId, cid);
+        deps.abandonPendingSaves?.(targetKeys);
         deletedCount += 1;
-        await deps.closeTab(`chapter:${cid}`);
-        await deps.closeTab(`outline:chap:${cid}`);
+        await deps.closeTab(`chapter:${cid}`, { skipFlush: true });
+        await deps.closeTab(`outline:chap:${cid}`, { skipFlush: true });
       }
     } catch (err) {
       firstError = err;

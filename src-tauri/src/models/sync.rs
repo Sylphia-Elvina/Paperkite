@@ -12,6 +12,10 @@ pub struct SyncFileEntry {
     pub size: u64,
     #[serde(default)]
     pub deleted: bool,
+    /// Optional content-addressed remote object path (e.g. `blobs/<sha256>`).
+    /// When absent, clients fall back to the logical relative path for backward compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

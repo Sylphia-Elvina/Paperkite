@@ -73,6 +73,8 @@ function createHarness() {
   const flushPendingSaves = vi.fn().mockResolvedValue(true);
   const suspendPendingSaves = vi.fn();
   const abandonPendingSaves = vi.fn();
+  const awaitInFlightPendingSaves = vi.fn().mockResolvedValue(undefined);
+  const resumePendingSaves = vi.fn();
   const closeTab = vi.fn().mockResolvedValue(undefined);
   const entities = ref<EntityCard[]>([makeEntity("ent_1", "角色甲", ["标签一"])]);
   const bookNotes = ref<NoteItem[]>([makeNote("nt_1", "笔记甲", ["标签一"])]);
@@ -90,6 +92,8 @@ function createHarness() {
     flushPendingSaves,
     suspendPendingSaves,
     abandonPendingSaves,
+    awaitInFlightPendingSaves,
+    resumePendingSaves,
     refreshCurrentBookTree: vi.fn().mockResolvedValue(undefined),
     refreshBookCovers: vi.fn().mockResolvedValue(undefined),
     replaceTabKey: vi.fn(),
@@ -106,6 +110,8 @@ function createHarness() {
     flushPendingSaves,
     suspendPendingSaves,
     abandonPendingSaves,
+    awaitInFlightPendingSaves,
+    resumePendingSaves,
     closeTab,
   };
 }
@@ -159,5 +165,39 @@ describe("useBookContentActions", () => {
         tags: ["标签一", "标签二"],
       }),
     );
+  });
+
+  it("waits for in-flight save before deleteEntity and resumes timer if delete fails", async () => {
+    const h = createHarness();
+    const order: string[] = [];
+    h.suspendPendingSaves.mockImplementation(() => order.push("suspend"));
+    h.awaitInFlightPendingSaves.mockImplementation(async () => {
+      order.push("await-in-flight");
+    });
+    apiMocks.deleteEntity.mockImplementationOnce(async () => {
+      order.push("delete-api");
+      throw new Error("磁盘错误");
+    });
+
+    await expect(h.actions.deleteEntity("ent_1")).rejects.toThrow("磁盘错误");
+    expect(order).toEqual(["suspend", "await-in-flight", "delete-api"]);
+    expect(h.resumePendingSaves).toHaveBeenCalledWith(["entity:ent_1"]);
+    expect(h.abandonPendingSaves).not.toHaveBeenCalled();
+  });
+
+  it("refreshes partial deletions and resumes remaining keys when batchDeleteNotes fails mid-way", async () => {
+    const h = createHarness();
+    apiMocks.deleteNote
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("第二条失败"));
+    apiMocks.listNotes.mockResolvedValueOnce([makeNote("nt_2", "笔记乙")]);
+
+    await expect(h.actions.batchDeleteNotes(["nt_1", "nt_2"])).rejects.toThrow("第二条失败");
+
+    expect(h.abandonPendingSaves).toHaveBeenCalledWith(["note:nt_1"]);
+    expect(h.resumePendingSaves).toHaveBeenCalledWith(["note:nt_2"]);
+    expect(apiMocks.listNotes).toHaveBeenCalledWith("book", "bk_1");
+    expect(apiMocks.listTrash).toHaveBeenCalledTimes(1);
+    expect(h.bookNotes.value.map((n) => n.id)).toEqual(["nt_2"]);
   });
 });

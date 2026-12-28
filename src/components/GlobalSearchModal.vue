@@ -55,8 +55,12 @@ async function runSearch() {
   const seq = ++searchSeq;
   searching.value = true;
   try {
-    await ws.flushPendingSaves();
+    const flushed = await ws.flushPendingSaves();
     if (seq !== searchSeq) return;
+    if (!flushed) {
+      ws.setError("当前修改尚未保存成功，请先保存后再执行全局搜索");
+      return;
+    }
     const res = await api.searchWorkspace({
       query: q,
       scope: scope.value,

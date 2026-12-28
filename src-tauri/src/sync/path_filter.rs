@@ -169,6 +169,27 @@ pub(crate) fn parse_outline_rel_path(rel_path: &str) -> Option<(String, String)>
     None
 }
 
+pub(crate) fn is_valid_blob_remote_key(key: &str) -> bool {
+    key.strip_prefix("blobs/").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+pub(crate) fn parse_book_entity_rel_path(rel_path: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    if parts.len() == 4
+        && parts[0] == "books"
+        && parts[2] == "entities"
+        && validate_id(parts[1]).is_ok()
+    {
+        let entity_id = parts[3].strip_suffix(".json")?;
+        if validate_id(entity_id).is_ok() {
+            return Some((parts[1].to_string(), entity_id.to_string()));
+        }
+    }
+    None
+}
+
 pub(crate) fn parse_book_note_rel_path(rel_path: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = rel_path.split('/').collect();
     if parts.len() == 4

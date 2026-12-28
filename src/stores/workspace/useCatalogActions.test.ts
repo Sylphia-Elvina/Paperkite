@@ -360,13 +360,13 @@ describe("useCatalogActions delete guards & tab cleanup", () => {
     await actions.deleteVolume("vol_1", true);
 
     expect(deleteVolumeMock).toHaveBeenCalledWith("bk_1", "vol_1", true);
-    expect(closeTab).toHaveBeenCalledWith("outline:vol:vol_1");
-    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1");
-    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1");
-    expect(closeTab).toHaveBeenCalledWith("chapter:ch_2");
-    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_2");
-    expect(closeTab).toHaveBeenCalledWith("chapter:ch_3");
-    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_3");
+    expect(closeTab).toHaveBeenCalledWith("outline:vol:vol_1", { skipFlush: true });
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1", { skipFlush: true });
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1", { skipFlush: true });
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_2", { skipFlush: true });
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_2", { skipFlush: true });
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_3", { skipFlush: true });
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_3", { skipFlush: true });
   });
 
   it("deleteChapter closes chapter and chapter outline tabs", async () => {
@@ -376,8 +376,8 @@ describe("useCatalogActions delete guards & tab cleanup", () => {
     await actions.deleteChapter("ch_1");
 
     expect(deleteChapterMock).toHaveBeenCalledWith("bk_1", "ch_1");
-    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1");
-    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1");
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1", { skipFlush: true });
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1", { skipFlush: true });
   });
 
   it("batchDeleteChapters closes tabs and refreshes tree/trash even when a middle deletion fails", async () => {
@@ -388,9 +388,9 @@ describe("useCatalogActions delete guards & tab cleanup", () => {
 
     await expect(actions.batchDeleteChapters(["ch_1", "ch_2"])).rejects.toThrow("磁盘写入失败");
 
-    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1");
-    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1");
-    expect(closeTab).not.toHaveBeenCalledWith("chapter:ch_2");
+    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1", { skipFlush: true });
+    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1", { skipFlush: true });
+    expect(closeTab).not.toHaveBeenCalledWith("chapter:ch_2", { skipFlush: true });
     expect(refreshCurrentBookTree).toHaveBeenCalledTimes(1);
     expect(listTrashMock).toHaveBeenCalledTimes(1);
     expect(notifyMutation).toHaveBeenCalledTimes(1);

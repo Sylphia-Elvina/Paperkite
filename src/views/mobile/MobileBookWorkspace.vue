@@ -38,6 +38,8 @@ const hubRef = ref<InstanceType<typeof MobileBookHubView> | null>(null);
 const entityEditorRef = ref<InstanceType<typeof EntityTabEditor> | null>(null);
 const outlineEditorRef = ref<InstanceType<typeof OutlineTabEditor> | null>(null);
 const noteEditorRef = ref<InstanceType<typeof NoteTabEditor> | null>(null);
+const chapterViewRef = ref<InstanceType<typeof MobileChapterEditorView> | null>(null);
+const detailLeftDrawerRef = ref<InstanceType<typeof MobileLeftDrawer> | null>(null);
 
 const detailDocTitle = ref("");
 const detailDocContent = ref("");
@@ -269,11 +271,23 @@ function handleBackPress(): boolean {
       return true;
     }
     if (ui.mobileLeftDetail) {
-      ui.backFromMobileLeftDetail();
+      if (ui.mobileBookPage === "chapter" && chapterViewRef.value) {
+        void chapterViewRef.value.handleBackFromDrawerDetail();
+      } else if (detailLeftDrawerRef.value) {
+        void detailLeftDrawerRef.value.handleBackFromDrawerDetail();
+      } else {
+        ui.backFromMobileLeftDetail();
+      }
       return true;
     }
     if (ui.mobileLeftDrawerOpen) {
-      ui.closeMobileLeftDrawer();
+      if (ui.mobileBookPage === "chapter" && chapterViewRef.value) {
+        void chapterViewRef.value.handleCloseDrawer();
+      } else if (detailLeftDrawerRef.value) {
+        void detailLeftDrawerRef.value.handleCloseDrawer();
+      } else {
+        ui.closeMobileLeftDrawer();
+      }
       return true;
     }
     void handlePopMobilePage();
@@ -314,6 +328,7 @@ defineExpose({
       <!-- Level 3A: Full-Screen Chapter Writing Stage -->
       <MobileChapterEditorView
         v-else-if="ui.mobileBookPage === 'chapter'"
+        ref="chapterViewRef"
         :key="activePageKey"
         @open-snapshots="(req) => emit('open-snapshots', req)"
         @open-trash="emit('open-trash')"
@@ -445,6 +460,7 @@ defineExpose({
           />
 
           <MobileLeftDrawer
+            ref="detailLeftDrawerRef"
             @open-conflict="(chId) => emit('open-conflict', chId)"
             @open-snapshots="(req) => emit('open-snapshots', req)"
           />

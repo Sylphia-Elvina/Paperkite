@@ -462,6 +462,8 @@ export interface ConflictItem {
   conflictContent: string;
   currentWordCount: number;
   conflictWordCount: number;
+  targetMissing?: boolean;
+  readError?: string | null;
 }
 
 export type UpdateCheckStatus = "up_to_date" | "update_available" | "no_release";

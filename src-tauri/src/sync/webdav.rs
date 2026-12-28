@@ -9,6 +9,7 @@ use reqwest::{redirect, Method, StatusCode, Url};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::sync::SyncManifest;
+use crate::storage::read_json_bytes;
 use crate::sync::config::normalize_endpoint;
 use crate::sync::SyncProvider;
 
@@ -241,10 +242,10 @@ impl WebDavProvider {
             return Ok(etag);
         }
 
-        // Some WebDAV servers return 409 Conflict or 404 when parent directory disappeared.
+        // Some WebDAV servers return 409 Conflict or 404 when parent or ancestor directories disappeared.
         if status == StatusCode::CONFLICT || status == StatusCode::NOT_FOUND {
             if let Ok(mut guard) = self.known_dirs.lock() {
-                guard.remove(parent_dir);
+                guard.clear();
             }
             self.ensure_dir_chain(parent_dir)?;
             let retry_resp = self.send_with_retry(build_put)?;
@@ -355,8 +356,10 @@ impl SyncProvider for WebDavProvider {
         let body = resp
             .bytes()
             .map_err(|e| PaperkiteError::Sync(format!("读取远端同步清单响应失败: {e}")))?;
-        let manifest: SyncManifest = serde_json::from_slice(&body)
-            .map_err(|e| PaperkiteError::Sync(format!("解析远端同步清单失败: {e}")))?;
+        let manifest: SyncManifest = read_json_bytes(&body).map_err(|e| match e {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => e,
+            other => PaperkiteError::Sync(format!("解析远端同步清单失败: {other}")),
+        })?;
         Ok(Some((manifest, etag)))
     }
 

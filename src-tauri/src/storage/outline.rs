@@ -210,11 +210,11 @@ impl WorkspaceStore {
                 return Err(PaperkiteError::NotFound(format!("book outline {outline_id}")));
             }
             let path = self.outline_path(book_id, &scope)?;
+            book.updated_at = Utc::now();
+            self.save_book_tree_unlocked(&book)?;
             if path.exists() {
                 let _ = fs::remove_file(&path);
             }
-            book.updated_at = Utc::now();
-            self.save_book_tree_unlocked(&book)?;
             book
         };
         let _ = self.remove_target_snapshots(book_id, &SnapshotTarget::outline_from_scope(&scope));

@@ -131,6 +131,8 @@ pub fn run() {
             commands::get_sync_status,
             commands::list_conflicts,
             commands::resolve_conflict,
+            commands::discard_conflict,
+            commands::reset_sync_baseline,
             commands::get_author_profile,
             commands::save_author_profile,
             commands::set_book_cover,

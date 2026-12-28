@@ -10,7 +10,7 @@ import {
 } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { OutlineScope } from "@/types/models";
-import { outlineScopeToSnapshotTargetId } from "@/utils/outlineScope";
+import { outlineScopeToKey, outlineScopeToSnapshotTargetId } from "@/utils/outlineScope";
 
 const SYSTEM_SNAPSHOT_REASON = "pre-batch-format";
 
@@ -68,17 +68,18 @@ export function useBatchFormatting() {
 
       for (const ch of chapters) {
         if (ws.currentBook?.id !== bookId) break;
-        const isCurrent = ws.currentChapterId === ch.id;
-        const editVerBefore = isCurrent ? ws.chapterEditVersion : null;
-        if (isCurrent && ws.saveState !== "saved") {
+        const wasCurrent = ws.currentChapterId === ch.id;
+        const editVerBefore = wasCurrent ? ws.chapterEditVersion : null;
+        if (wasCurrent && ws.saveState !== "saved") {
           continue;
         }
         const doc = await api.readChapter(bookId, ch.id);
         if (ws.currentBook?.id !== bookId) break;
         if (
           ws.currentChapterId === ch.id &&
-          (ws.saveState !== "saved" ||
-            (editVerBefore !== null && ws.chapterEditVersion !== editVerBefore))
+          (!wasCurrent ||
+            ws.saveState !== "saved" ||
+            ws.chapterEditVersion !== editVerBefore)
         ) {
           continue;
         }
@@ -88,18 +89,19 @@ export function useBatchFormatting() {
         if (ws.currentBook?.id !== bookId) break;
         if (
           ws.currentChapterId === ch.id &&
-          (ws.saveState !== "saved" ||
-            (editVerBefore !== null && ws.chapterEditVersion !== editVerBefore))
+          (!wasCurrent ||
+            ws.saveState !== "saved" ||
+            ws.chapterEditVersion !== editVerBefore)
         ) {
           continue;
         }
         await api.saveChapter(bookId, ch.id, next, 0);
         changedCount += 1;
-        if (ws.currentChapterId === ch.id) {
+        if (wasCurrent && ws.currentChapterId === ch.id && editVerBefore !== null) {
           currentChapterNext = {
             chapterId: ch.id,
             content: next,
-            editVersion: editVerBefore ?? ws.chapterEditVersion,
+            editVersion: editVerBefore,
           };
         }
       }
@@ -167,19 +169,27 @@ export function useBatchFormatting() {
 
       for (const scope of scopes) {
         if (ws.currentBook?.id !== bookId) break;
-        const isCurrentChapterOutline =
+        const docKey = `outline:${outlineScopeToKey(scope)}`;
+        if (ws.isDocPendingSave(docKey)) {
+          continue;
+        }
+        const wasCurrentChapterOutline =
           "chapter" in scope && ws.currentChapterId === scope.chapter.chapterId;
-        const editVerBefore = isCurrentChapterOutline ? ws.outlineEditVersion : null;
-        if (isCurrentChapterOutline && ws.outlineSaveState !== "saved") {
+        const editVerBefore = wasCurrentChapterOutline ? ws.outlineEditVersion : null;
+        if (wasCurrentChapterOutline && ws.outlineSaveState !== "saved") {
           continue;
         }
         const doc = await api.readOutline(bookId, scope);
         if (ws.currentBook?.id !== bookId) break;
+        if (ws.isDocPendingSave(docKey)) {
+          continue;
+        }
         if (
           "chapter" in scope &&
           ws.currentChapterId === scope.chapter.chapterId &&
-          (ws.outlineSaveState !== "saved" ||
-            (editVerBefore !== null && ws.outlineEditVersion !== editVerBefore))
+          (!wasCurrentChapterOutline ||
+            ws.outlineSaveState !== "saved" ||
+            ws.outlineEditVersion !== editVerBefore)
         ) {
           continue;
         }
@@ -189,21 +199,30 @@ export function useBatchFormatting() {
         const targetId = outlineScopeToSnapshotTargetId(scope);
         await api.createSystemSnapshot(bookId, targetId, SYSTEM_SNAPSHOT_REASON, "outline");
         if (ws.currentBook?.id !== bookId) break;
+        if (ws.isDocPendingSave(docKey)) {
+          continue;
+        }
         if (
           "chapter" in scope &&
           ws.currentChapterId === scope.chapter.chapterId &&
-          (ws.outlineSaveState !== "saved" ||
-            (editVerBefore !== null && ws.outlineEditVersion !== editVerBefore))
+          (!wasCurrentChapterOutline ||
+            ws.outlineSaveState !== "saved" ||
+            ws.outlineEditVersion !== editVerBefore)
         ) {
           continue;
         }
         await api.saveOutline(bookId, scope, next);
         changedCount += 1;
-        if ("chapter" in scope && ws.currentChapterId === scope.chapter.chapterId) {
+        if (
+          wasCurrentChapterOutline &&
+          "chapter" in scope &&
+          ws.currentChapterId === scope.chapter.chapterId &&
+          editVerBefore !== null
+        ) {
           currentChapterOutlineNext = {
             chapterId: scope.chapter.chapterId,
             content: next,
-            editVersion: editVerBefore ?? ws.outlineEditVersion,
+            editVersion: editVerBefore,
           };
         }
       }
@@ -265,12 +284,16 @@ export function useBatchFormatting() {
       for (const note of freshNotes) {
         if (ws.currentBook?.id !== bookId) break;
         if (ws.isDocPendingSave(`note:${note.id}`)) continue;
+        const storeBefore = ws.bookNotes.find((n) => n.id === note.id);
+        if (storeBefore && storeBefore.updatedAt !== note.updatedAt) continue;
         if (!note.content) continue;
         const next = formatDocumentContent(note.content, rule);
         if (next === note.content) continue;
         await api.createSystemSnapshot(bookId, note.id, SYSTEM_SNAPSHOT_REASON, "note");
         if (ws.currentBook?.id !== bookId) break;
         if (ws.isDocPendingSave(`note:${note.id}`)) continue;
+        const storeAfter = ws.bookNotes.find((n) => n.id === note.id);
+        if (!storeAfter || storeAfter.updatedAt !== note.updatedAt) continue;
         await api.saveNote({
           id: note.id,
           scope: "book",

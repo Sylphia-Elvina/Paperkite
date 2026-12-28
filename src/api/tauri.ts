@@ -343,6 +343,9 @@ export const api = {
     invoke<ConflictItem[]>("list_conflicts", { bookId: bookId ?? null }),
   resolveConflict: (conflictId: string, resolvedContent: string) =>
     invoke<void>("resolve_conflict", { conflictId, resolvedContent }),
+  discardConflict: (conflictId: string) =>
+    invoke<void>("discard_conflict", { conflictId }),
+  resetSyncBaseline: () => invoke<void>("reset_sync_baseline"),
 
   getAuthorProfile: () => invoke<AuthorProfileView>("get_author_profile"),
   saveAuthorProfile: (params: {

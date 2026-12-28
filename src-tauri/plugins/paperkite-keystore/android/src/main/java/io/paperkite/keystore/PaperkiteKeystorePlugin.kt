@@ -246,6 +246,8 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
                         if (fromLegacy) {
                             vault.put(key, encoded)
                             writeVaultLocked(vault)
+                        }
+                        if (legacyPrefs().contains(key)) {
                             removeLegacyKeyLocked(key)
                         }
                     } catch (_: KeyPermanentlyInvalidatedException) {

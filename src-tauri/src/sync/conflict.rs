@@ -44,6 +44,10 @@ pub struct ConflictItem {
     pub conflict_content: String,
     pub current_word_count: usize,
     pub conflict_word_count: usize,
+    #[serde(default)]
+    pub target_missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_error: Option<String>,
 }
 
 /// Builds a conflict copy relative path:
@@ -192,12 +196,25 @@ pub fn list_conflicts(
         let conflict_abs = safe_resolve_rel_path(store.root(), &rel)?;
         let target_abs = safe_resolve_rel_path(store.root(), &target_path)?;
 
-        let conflict_content = fs::read_to_string(&conflict_abs).unwrap_or_default();
-        let current_content = if target_abs.exists() {
-            fs::read_to_string(&target_abs).unwrap_or_default()
-        } else {
-            String::new()
+        let (conflict_content, mut read_error) = match fs::read_to_string(&conflict_abs) {
+            Ok(text) => (text, None),
+            Err(err) => (String::new(), Some(format!("读取冲突副本失败: {err}"))),
         };
+        let (current_content, target_file_missing) = match fs::read_to_string(&target_abs) {
+            Ok(text) => (text, false),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (String::new(), true),
+            Err(err) => {
+                let msg = format!("读取当前文件失败: {err}");
+                read_error = Some(match read_error {
+                    Some(prev) => format!("{prev}；{msg}"),
+                    None => msg,
+                });
+                (String::new(), false)
+            }
+        };
+        let target_missing = target_file_missing
+            || (book_id.is_some() && book_title.is_none())
+            || (kind == ConflictKind::Chapter && chapter_title.is_none());
 
         let created_at = fs::metadata(&conflict_abs)
             .and_then(|m| m.modified())
@@ -220,6 +237,8 @@ pub fn list_conflicts(
             conflict_word_count: count_novel_words(&conflict_content),
             current_content,
             conflict_content,
+            target_missing,
+            read_error,
         });
     }
 
@@ -273,6 +292,7 @@ pub fn resolve_conflict(
         let bid = parts[1];
         let book_lock = store.book_mutex(bid)?;
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = store.get_book_tree(bid)?;
         if let Some(scope_key) = parts[3].strip_suffix(".md") {
             if parse_outline_scope_key(scope_key).is_ok() && target_abs.exists() {
                 let old = fs::read_to_string(&target_abs).unwrap_or_default();
@@ -303,6 +323,7 @@ pub fn resolve_conflict(
         }
         let book_lock = store.book_mutex(bid)?;
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = store.get_book_tree(bid)?;
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     } else if parts.len() == 4 && parts[0] == "books" && parts[2] == "notes" {
         let bid = parts[1];
@@ -321,6 +342,7 @@ pub fn resolve_conflict(
         }
         let book_lock = store.book_mutex(bid)?;
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = store.get_book_tree(bid)?;
         if validate_id(file_stem).is_ok() && target_abs.exists() {
             if let Ok(old_bytes) = fs::read(&target_abs) {
                 if let Ok(old_note) = serde_json::from_slice::<NoteItem>(&old_bytes) {
@@ -387,6 +409,7 @@ pub fn resolve_conflict(
         })?;
         let book_lock = store.book_mutex(bid)?;
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = store.get_book_tree(bid)?;
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     } else if is_binary_asset_rel_path(&target_rel) {
         return Err(PaperkiteError::InvalidInput(
@@ -403,5 +426,25 @@ pub fn resolve_conflict(
         fs::remove_file(&conflict_abs)?;
     }
 
+    Ok(())
+}
+
+/// Discards a conflict copy directly (for example when its primary file or parent book was deleted).
+pub fn discard_conflict(store: &WorkspaceStore, conflict_id: &str) -> PaperkiteResult<()> {
+    if !is_conflict_filename(conflict_id) {
+        return Err(PaperkiteError::InvalidInput("无效的冲突文件标识".into()));
+    }
+    let target_rel = parse_target_from_conflict_rel_path(conflict_id)
+        .ok_or_else(|| PaperkiteError::InvalidInput("无法解析冲突对应的主文件路径".into()))?;
+    if !is_syncable_rel_path(&target_rel) {
+        return Err(PaperkiteError::InvalidInput(format!(
+            "冲突对应的主文件路径不在同步白名单内: {target_rel}"
+        )));
+    }
+    let conflict_abs = safe_resolve_rel_path(store.root(), conflict_id)?;
+    if !conflict_abs.exists() {
+        return Err(PaperkiteError::NotFound(conflict_id.to_string()));
+    }
+    fs::remove_file(&conflict_abs)?;
     Ok(())
 }

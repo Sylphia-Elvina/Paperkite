@@ -1,6 +1,7 @@
 import { computed, type Ref } from "vue";
 import { api } from "@/api/tauri";
 import type { BookMeta, EntityCard, NoteItem, OutlineScope } from "@/types/models";
+import { outlineScopeToSnapshotTargetId } from "@/utils/outlineScope";
 
 export interface UseOutlineAndTagActionsDeps {
   currentBook: Ref<BookMeta | null>;
@@ -10,11 +11,14 @@ export interface UseOutlineAndTagActionsDeps {
   flushPendingSaves?: (options?: { excludeDocKeys?: Iterable<string> }) => Promise<boolean>;
   suspendPendingSaves?: (docKeys: Iterable<string>) => void;
   abandonPendingSaves?: (docKeys: Iterable<string>) => void;
+  awaitInFlightPendingSaves?: (docKeys: Iterable<string>) => Promise<void>;
+  resumePendingSaves?: (docKeys: Iterable<string>) => void;
   syncChapterOutlineFromTab: (
     chapterId: string,
     content: string,
     options?: { bookId?: string; force?: boolean },
   ) => void;
+  onOutlineCleared?: (targetId: string) => void;
   onOutlinesCleared?: () => void;
   refreshCurrentBookTree: () => Promise<void>;
   updateTabTitle: (tabKey: string, title: string) => void;
@@ -68,7 +72,17 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
     await ensureFlushed([targetKey]);
     if (deps.currentBook.value?.id !== bookId) return;
     deps.suspendPendingSaves?.([targetKey]);
-    deps.currentBook.value = await api.deleteBookOutline(bookId, outlineId);
+    await deps.awaitInFlightPendingSaves?.([targetKey]);
+    if (deps.currentBook.value?.id !== bookId) {
+      deps.resumePendingSaves?.([targetKey]);
+      return;
+    }
+    try {
+      deps.currentBook.value = await api.deleteBookOutline(bookId, outlineId);
+    } catch (err) {
+      deps.resumePendingSaves?.([targetKey]);
+      throw err;
+    }
     deps.abandonPendingSaves?.([targetKey]);
     await deps.closeTab(targetKey, { skipFlush: true });
     deps.showToast("已删除总纲");
@@ -82,21 +96,30 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
     await ensureFlushed(targetKeys);
     if (deps.currentBook.value?.id !== bookId) return;
     deps.suspendPendingSaves?.(targetKeys);
-    let deletedCount = 0;
+    await deps.awaitInFlightPendingSaves?.(targetKeys);
+    if (deps.currentBook.value?.id !== bookId) {
+      deps.resumePendingSaves?.(targetKeys);
+      return;
+    }
+    const deletedKeys = new Set<string>();
     let firstError: unknown = null;
     for (const id of outlineIds) {
       const targetKey = `outline:book:${id}`;
       try {
         deps.currentBook.value = await api.deleteBookOutline(bookId, id);
+        deletedKeys.add(targetKey);
         deps.abandonPendingSaves?.([targetKey]);
         await deps.closeTab(targetKey, { skipFlush: true });
-        deletedCount += 1;
       } catch (err) {
         if (!firstError) firstError = err;
       }
     }
-    if (deletedCount > 0) {
-      deps.showToast(`已删除 ${deletedCount} 份总纲`);
+    const remainingKeys = targetKeys.filter((k) => !deletedKeys.has(k));
+    if (remainingKeys.length > 0) {
+      deps.resumePendingSaves?.(remainingKeys);
+    }
+    if (deletedKeys.size > 0) {
+      deps.showToast(`已删除 ${deletedKeys.size} 份总纲`);
       deps.notifyMutation();
     }
     if (firstError) {
@@ -107,16 +130,18 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
 
   async function batchClearOutlines(scopes: OutlineScope[]) {
     if (!deps.currentBook.value || scopes.length === 0) return;
-    await ensureFlushed();
     const bookId = deps.currentBook.value.id;
+    await ensureFlushed();
+    if (deps.currentBook.value?.id !== bookId) return;
     let clearedCount = 0;
     let firstError: unknown = null;
     for (const scope of scopes) {
       try {
         await api.saveOutline(bookId, scope, "");
         if ("chapter" in scope && deps.currentChapterId.value === scope.chapter.chapterId) {
-          deps.syncChapterOutlineFromTab(scope.chapter.chapterId, "");
+          deps.syncChapterOutlineFromTab(scope.chapter.chapterId, "", { bookId, force: true });
         }
+        deps.onOutlineCleared?.(outlineScopeToSnapshotTargetId(scope));
         clearedCount += 1;
       } catch (err) {
         if (!firstError) firstError = err;
@@ -124,7 +149,9 @@ export function useOutlineAndTagActions(deps: UseOutlineAndTagActionsDeps) {
     }
     if (clearedCount > 0) {
       deps.onOutlinesCleared?.();
-      deps.showToast(`已清空 ${clearedCount} 篇大纲内容`);
+      deps.showToast(
+        clearedCount === 1 ? "已清空大纲内容" : `已清空 ${clearedCount} 篇大纲内容`,
+      );
       deps.notifyMutation();
     }
     if (firstError) throw firstError;

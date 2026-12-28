@@ -368,11 +368,27 @@ impl WorkspaceStore {
             return Ok(false);
         }
         let meta_path = item_dir.join("meta.json");
-        // Protect orphaned rollback-preserved book directories that lack finalized meta.json.
-        if !meta_path.exists() && item_dir.join("book").exists() {
-            return Ok(false);
-        }
-        let meta = read_json_file::<TrashItem>(&meta_path).ok();
+        let meta = if meta_path.exists() {
+            match read_json_file::<TrashItem>(&meta_path) {
+                Ok(item) => Some(item),
+                Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => {
+                    return Err(err);
+                }
+                Err(_) => {
+                    // Protect book directories whose trash metadata is corrupted.
+                    if item_dir.join("book").exists() {
+                        return Ok(false);
+                    }
+                    None
+                }
+            }
+        } else {
+            // Protect orphaned rollback-preserved book directories that lack finalized meta.json.
+            if item_dir.join("book").exists() {
+                return Ok(false);
+            }
+            None
+        };
         let note_ref = meta
             .as_ref()
             .and_then(|item| read_trash_note_ref(item_dir, item));
@@ -575,6 +591,9 @@ impl WorkspaceStore {
             }
         }
 
+        // Delete meta.json before removing the directory so a partial cleanup failure
+        // never leaves stale metadata that could later purge the restored item's live artifacts.
+        let _ = fs::remove_file(&meta_path);
         let _ = fs::remove_dir_all(&item_dir);
         Ok(item)
     }
@@ -612,25 +631,46 @@ impl WorkspaceStore {
         match item.kind {
             TrashItemKind::Book => {
                 if let Some(ref bid) = item.book_id {
-                    let _ = self.remove_book_snapshots(bid);
-                    let _ = self.remove_sync_book_base(bid);
+                    let live_exists = self.book_dir(bid).map(|p| p.exists()).unwrap_or(true);
+                    if !live_exists {
+                        let _ = self.remove_book_snapshots(bid);
+                        let _ = self.remove_sync_book_base(bid);
+                    }
                 }
             }
             TrashItemKind::Chapter => {
                 if let (Some(ref bid), Some(ref ch)) = (&item.book_id, &item.chapter_meta) {
-                    let _ = self.remove_target_snapshots(bid, &SnapshotTarget::chapter(&ch.id));
-                    let _ = self.remove_target_snapshots(
-                        bid,
-                        &SnapshotTarget::outline_from_scope(&OutlineScope::Chapter {
-                            chapter_id: ch.id.clone(),
-                        }),
-                    );
+                    let book_exists = self.book_dir(bid).map(|p| p.exists()).unwrap_or(true);
+                    let live_chapter_exists = if !book_exists {
+                        false
+                    } else {
+                        match self.get_book_tree(bid) {
+                            Ok(book) => book.chapters.iter().any(|c| c.id == ch.id),
+                            Err(_) => true, // Fail-closed when book.json cannot be read.
+                        }
+                    };
+                    if !live_chapter_exists {
+                        let _ = self.remove_target_snapshots(bid, &SnapshotTarget::chapter(&ch.id));
+                        let _ = self.remove_target_snapshots(
+                            bid,
+                            &SnapshotTarget::outline_from_scope(&OutlineScope::Chapter {
+                                chapter_id: ch.id.clone(),
+                            }),
+                        );
+                    }
                 }
             }
             TrashItemKind::Note => {
                 if let Some((note_book_id, note_id)) = note_ref {
                     if let Some(bid) = note_book_id.as_deref().or(item.book_id.as_deref()) {
-                        let _ = self.remove_target_snapshots(bid, &SnapshotTarget::note(&note_id));
+                        let live_exists = self
+                            .book_note_path(bid, &note_id)
+                            .map(|p| p.exists())
+                            .unwrap_or(true);
+                        if !live_exists {
+                            let _ =
+                                self.remove_target_snapshots(bid, &SnapshotTarget::note(&note_id));
+                        }
                     }
                 }
             }
@@ -824,23 +864,9 @@ mod tests {
             )
             .unwrap();
         let tr_ent = store.move_entity_to_trash(&book.id, &ent.id).unwrap();
-        store
-            .save_entity(
-                &book.id,
-                crate::storage::entity::SaveEntityInput {
-                    id: Some(ent.id.clone()),
-                    name: "角色甲".into(),
-                    icon: "user".into(),
-                    aliases: vec![],
-                    highlight_enabled: true,
-                    color_token: "character".into(),
-                    summary_fields: vec![],
-                    detail_markdown: "线上新设定".into(),
-                    tags: vec![],
-                    extensions: crate::models::Extensions::new(),
-                },
-            )
-            .unwrap();
+        let mut live_ent = ent.clone();
+        live_ent.detail_markdown = "线上新设定".into();
+        atomic_write_json(&store.entity_path(&book.id, &ent.id).unwrap(), &live_ent).unwrap();
         let ent_err = store.restore_trash_item(&tr_ent.id).unwrap_err();
         assert!(matches!(ent_err, PaperkiteError::InvalidInput(_)));
         assert_eq!(
@@ -864,17 +890,9 @@ mod tests {
         let tr_note = store
             .move_note_to_trash(&NoteScope::Book, Some(&book.id), &note.id)
             .unwrap();
-        store
-            .save_note(crate::storage::note::SaveNoteInput {
-                id: Some(note.id.clone()),
-                scope: NoteScope::Book,
-                book_id: Some(book.id.clone()),
-                title: "笔记甲".into(),
-                tags: vec![],
-                content: "线上新笔记".into(),
-                extensions: crate::models::Extensions::new(),
-            })
-            .unwrap();
+        let mut live_note = note.clone();
+        live_note.content = "线上新笔记".into();
+        atomic_write_json(&store.book_note_path(&book.id, &note.id).unwrap(), &live_note).unwrap();
         let note_err = store.restore_trash_item(&tr_note.id).unwrap_err();
         assert!(matches!(note_err, PaperkiteError::InvalidInput(_)));
         assert_eq!(
@@ -891,6 +909,129 @@ mod tests {
         assert!(
             orphan_book_dir.join("book.json").exists(),
             "orphaned book directory without meta.json must be protected"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn purge_and_empty_trash_protect_future_schema_and_corrupt_meta_book_dirs() {
+        let root = std::env::temp_dir().join(format!("paperkite_trash_future_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+
+        let future_dir = store.trash_dir().join("tr_future");
+        fs::create_dir_all(&future_dir).unwrap();
+        fs::write(
+            future_dir.join("meta.json"),
+            r#"{"schemaVersion": 999, "id": "tr_future", "kind": "note", "title": "高版本条目", "deletedAt": "2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+
+        let corrupt_book_dir = store.trash_dir().join("tr_corrupt_book");
+        fs::create_dir_all(corrupt_book_dir.join("book")).unwrap();
+        fs::write(corrupt_book_dir.join("meta.json"), "{corrupt-json").unwrap();
+        fs::write(corrupt_book_dir.join("book").join("book.json"), b"{}").unwrap();
+
+        let err = store.purge_trash_item("tr_future").unwrap_err();
+        assert!(
+            matches!(err, PaperkiteError::UnsupportedSchemaVersion { found: 999, .. }),
+            "got {err:?}"
+        );
+        assert!(future_dir.exists(), "future schema trash dir must be preserved");
+
+        store.purge_trash_item("tr_corrupt_book").unwrap();
+        assert!(
+            corrupt_book_dir.join("book").join("book.json").exists(),
+            "corrupt meta book dir must be preserved"
+        );
+
+        store.empty_trash().unwrap();
+        assert!(future_dir.exists(), "empty_trash must skip future schema dir");
+        assert!(
+            corrupt_book_dir.join("book").join("book.json").exists(),
+            "empty_trash must skip corrupt meta book dir"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_artifacts_preserves_live_same_id_snapshots_and_sync_base() {
+        let root = std::env::temp_dir().join(format!("paperkite_trash_same_id_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("正文内容".into()))
+            .unwrap();
+        let ch_outline_scope = OutlineScope::Chapter {
+            chapter_id: ch.id.clone(),
+        };
+        store
+            .save_outline(&book.id, ch_outline_scope.clone(), "章纲内容".into())
+            .unwrap();
+        store
+            .maybe_create_snapshot(&book.id, &ch.id, "正文快照", true, "manual")
+            .unwrap();
+        let note = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "笔记正文".into(),
+                extensions: crate::models::Extensions::new(),
+            })
+            .unwrap();
+
+        let ch_snap_dir = store.snapshots_dir(&book.id, &ch.id).unwrap();
+        let ch_outline_snap_dir = store
+            .target_snapshots_dir(&book.id, &SnapshotTarget::outline_from_scope(&ch_outline_scope))
+            .unwrap();
+        let note_snap_dir = store
+            .target_snapshots_dir(&book.id, &SnapshotTarget::note(&note.id))
+            .unwrap();
+        let sync_base_path = store.sync_book_base_path(&book.id).unwrap();
+        atomic_write_json(&sync_base_path, &store.get_book_tree(&book.id).unwrap()).unwrap();
+
+        // 1. Trash note, recreate live note with the same ID, then purge trash -> snapshot preserved.
+        let tr_note = store
+            .move_note_to_trash(&NoteScope::Book, Some(&book.id), &note.id)
+            .unwrap();
+        let mut live_note = note.clone();
+        live_note.content = "线上同ID笔记".into();
+        atomic_write_json(&store.book_note_path(&book.id, &note.id).unwrap(), &live_note).unwrap();
+        store.purge_trash_item(&tr_note.id).unwrap();
+        assert!(note_snap_dir.exists(), "live note snapshot must be preserved");
+
+        // 2. Trash chapter, recreate live chapter entry with same ID, then purge trash -> snapshots preserved.
+        let tr_ch = store.move_chapter_to_trash(&book.id, &ch.id).unwrap();
+        let mut live_book = store.get_book_tree(&book.id).unwrap();
+        live_book.chapters.push(ch.clone());
+        atomic_write_json(&store.book_meta_path(&book.id).unwrap(), &live_book).unwrap();
+        store.purge_trash_item(&tr_ch.id).unwrap();
+        assert!(ch_snap_dir.exists(), "live chapter snapshot must be preserved");
+        assert!(
+            ch_outline_snap_dir.exists(),
+            "live chapter outline snapshot must be preserved"
+        );
+
+        // 3. Trash book, recreate live book dir with same ID, then purge trash -> book snapshots & sync base preserved.
+        let tr_book = store.move_book_to_trash(&book.id).unwrap();
+        fs::create_dir_all(store.book_dir(&book.id).unwrap()).unwrap();
+        store.purge_trash_item(&tr_book.id).unwrap();
+        assert!(
+            store.book_snapshots_dir(&book.id).unwrap().exists(),
+            "live book snapshots must be preserved"
+        );
+        assert!(
+            sync_base_path.exists(),
+            "live book sync base must be preserved"
         );
 
         let _ = fs::remove_dir_all(&root);

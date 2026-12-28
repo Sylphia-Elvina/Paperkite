@@ -85,3 +85,20 @@ pub fn resolve_conflict(
 ) -> PaperkiteResult<()> {
     log_cmd_result(sync.resolve_conflict(&store, &conflict_id, resolved_content))
 }
+
+#[tauri::command]
+pub fn discard_conflict(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    conflict_id: String,
+) -> PaperkiteResult<()> {
+    log_cmd_result(sync.discard_conflict(&store, &conflict_id))
+}
+
+#[tauri::command]
+pub fn reset_sync_baseline(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+) -> PaperkiteResult<()> {
+    log_cmd_result(sync.reset_sync_baseline(&store))
+}

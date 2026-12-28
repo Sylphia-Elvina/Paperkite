@@ -319,6 +319,7 @@ async function handleDeleteBookOutline(outlineId: string) {
       ui.mobileLeftDetail = null;
     }
   } catch (err) {
+    if (!isDeleted) saver.resume();
     ws.errorMessage = formatErrorMessage(err);
   }
 }
@@ -474,6 +475,10 @@ onMounted(() => {
     onAbandon: () => {
       isDeleted = true;
       saver.reset("saved");
+    },
+    waitForInFlight: () => saver.waitForInFlight(),
+    onResume: () => {
+      if (!isDeleted) saver.resume();
     },
   });
 });

@@ -358,11 +358,16 @@ async function handleDelete() {
     saver.reset("saved");
     emit("deleted");
   } catch (err) {
+    if (!isDeleted) saver.resume();
     ws.errorMessage = formatErrorMessage(err);
   }
 }
 
-function openAppearancesEntry() {
+async function openAppearancesEntry() {
+  if (ui.isMobileViewport && !isDeleted && saver.hasPending()) {
+    const ok = await saveNow();
+    if (!ok) return;
+  }
   const targetId = activeEntityId.value;
   if (!targetId) return;
   const title = name.value.trim() || "未命名设定";
@@ -393,6 +398,10 @@ onMounted(() => {
       onAbandon: () => {
         isDeleted = true;
         saver.reset("saved");
+      },
+      waitForInFlight: () => saver.waitForInFlight(),
+      onResume: () => {
+        if (!isDeleted) saver.resume();
       },
     },
   );

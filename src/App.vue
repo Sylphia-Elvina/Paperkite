@@ -62,6 +62,7 @@ const snapshotModalRef = ref<InstanceType<typeof SnapshotModal> | null>(null);
 const showTrashModal = ref(false);
 const showSyncModal = ref(false);
 const showConflictModal = ref(false);
+const conflictModalRef = ref<InstanceType<typeof ConflictMergeModal> | null>(null);
 const focusedConflictChapterId = ref<string | null>(null);
 
 let unregisterMutation: (() => void) | null = null;
@@ -226,6 +227,9 @@ function handleAppBackNavigation(): boolean {
     return true;
   }
   if (showConflictModal.value) {
+    if (conflictModalRef.value?.isResolving()) {
+      return true;
+    }
     showConflictModal.value = false;
     return true;
   }
@@ -324,7 +328,11 @@ async function handleGlobalKeydown(event: KeyboardEvent) {
   } else if (event.key === "Escape") {
     if (dialog.active) dialog.cancel();
     else if (ctxMenu.menu) ctxMenu.close();
-    else if (showConflictModal.value) showConflictModal.value = false;
+    else if (showConflictModal.value) {
+      if (!conflictModalRef.value?.isResolving()) {
+        showConflictModal.value = false;
+      }
+    }
     else if (showSyncModal.value) showSyncModal.value = false;
     else if (showGlobalSearch.value) showGlobalSearch.value = false;
     else if (launcher.snapshotRequest) closeSnapshotModal();
@@ -443,6 +451,8 @@ onMounted(async () => {
               // Exit sync error must not block user-confirmed window destruction
             }
           }
+          // Re-flush in case the user typed new content while waiting for exit sync.
+          await ws.flushPendingSaves().catch(() => false);
         } catch (err) {
           ws.setError(err);
         } finally {
@@ -636,6 +646,7 @@ onBeforeUnmount(() => {
     <Transition name="pk-modal">
       <ConflictMergeModal
         v-if="showConflictModal"
+        ref="conflictModalRef"
         :focus-chapter-id="focusedConflictChapterId"
         @close="showConflictModal = false"
       />

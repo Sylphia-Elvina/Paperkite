@@ -27,6 +27,7 @@ function createTabInstanceKey(kind: EditorTab["kind"]): string {
 
 export interface UseWorkspaceTabsDeps {
   currentBook: Ref<BookMeta | null>;
+  currentChapterId?: Ref<string | null>;
   entityById: ComputedRef<Map<string, EntityCard>>;
   bookNotes: Ref<NoteItem[]>;
   flushAndNotifyLeaveIfDirty: () => Promise<boolean>;
@@ -40,6 +41,7 @@ export interface UseWorkspaceTabsDeps {
 export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
   const openTabsByBook = ref<Record<string, EditorTab[]>>({});
   const activeTabKeyByBook = ref<Record<string, string | null>>({});
+  let tabActionSeq = 0;
 
   const currentBookTabs = computed<EditorTab[]>(() => {
     if (!deps.currentBook.value) return [];
@@ -108,6 +110,7 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
   }
 
   async function restoreBookTabs(book: BookMeta, ents: EntityCard[], notes: NoteItem[]) {
+    const seq = ++tabActionSeq;
     const bookId = book.id;
     ensureBookTabsInitialized(bookId);
     const tabs = openTabsByBook.value[bookId];
@@ -134,7 +137,7 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
     const targetTab = surviving.find((t) => t.key === savedActiveKey) ?? surviving[0] ?? null;
 
     if (targetTab) {
-      await activateTab(targetTab.key);
+      await activateTabWithSeq(targetTab.key, seq);
     } else {
       // Desktop does not auto-open the first chapter when no prior tab state exists.
       deps.clearActiveChapterState();
@@ -148,12 +151,21 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
     const ch = deps.currentBook.value.chapters.find((c) => c.id === chapterId);
     if (!ch) return;
     const targetKey = `chapter:${ch.id}`;
+    const alreadyActiveSameChapter =
+      activeTabKeyByBook.value[bid] === targetKey &&
+      deps.currentChapterId?.value === ch.id;
+    if (alreadyActiveSameChapter) {
+      return;
+    }
+    const seq = ++tabActionSeq;
     if (activeTabKeyByBook.value[bid] !== targetKey) {
       const ok = await deps.flushAndNotifyLeaveIfDirty();
-      if (!ok) return;
+      if (!ok || seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
     }
-    await deps.selectChapter(ch.id);
-    if (deps.currentBook.value?.id !== bid) return;
+    if (deps.currentChapterId?.value !== ch.id) {
+      await deps.selectChapter(ch.id);
+      if (seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
+    }
     upsertTab({
       key: targetKey,
       kind: "chapter",
@@ -164,8 +176,10 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
 
   async function openEntityTab(entityId: string) {
     if (!deps.currentBook.value) return;
+    const bid = deps.currentBook.value.id;
+    const seq = ++tabActionSeq;
     const ok = await deps.flushAndNotifyLeaveIfDirty();
-    if (!ok) return;
+    if (!ok || seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
     if (entityId === "new") {
       upsertTab({
         key: "entity:new",
@@ -187,8 +201,10 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
 
   async function openOutlineTab(scope: OutlineScope, title: string) {
     if (!deps.currentBook.value) return;
+    const bid = deps.currentBook.value.id;
+    const seq = ++tabActionSeq;
     const ok = await deps.flushAndNotifyLeaveIfDirty();
-    if (!ok) return;
+    if (!ok || seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
     const scopeKey = outlineScopeToKey(scope);
     upsertTab({
       key: `outline:${scopeKey}`,
@@ -201,8 +217,10 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
 
   async function openNoteTab(noteId: string) {
     if (!deps.currentBook.value) return;
+    const bid = deps.currentBook.value.id;
+    const seq = ++tabActionSeq;
     const ok = await deps.flushAndNotifyLeaveIfDirty();
-    if (!ok) return;
+    if (!ok || seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
     if (noteId === "new") {
       upsertTab({
         key: "note:new",
@@ -222,48 +240,66 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
     });
   }
 
-  async function activateTab(tabKey: string) {
+  async function activateTabWithSeq(tabKey: string, seq: number) {
     if (!deps.currentBook.value) return;
     const bid = deps.currentBook.value.id;
     const tab = (openTabsByBook.value[bid] ?? []).find((t) => t.key === tabKey);
     if (!tab) return;
 
     const prevKey = activeTabKeyByBook.value[bid] ?? null;
+    if (prevKey === tabKey && (tab.kind !== "chapter" || deps.currentChapterId?.value === tab.id)) {
+      return;
+    }
     if (prevKey !== tabKey) {
       const ok = await deps.flushAndNotifyLeaveIfDirty();
-      if (!ok) return;
+      if (!ok || seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
     }
 
-    if (tab.kind === "chapter") {
-      await deps.selectChapter(tab.id);
-      if (deps.currentBook.value?.id !== bid) return;
+    const latestTab = (openTabsByBook.value[bid] ?? []).find((t) => t.key === tabKey);
+    if (!latestTab) return;
+    if (latestTab.kind === "chapter" && deps.currentChapterId?.value !== latestTab.id) {
+      await deps.selectChapter(latestTab.id);
+      if (seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
     }
     activeTabKeyByBook.value[bid] = tabKey;
+  }
+
+  async function activateTab(tabKey: string) {
+    const seq = ++tabActionSeq;
+    await activateTabWithSeq(tabKey, seq);
   }
 
   async function closeTab(tabKey: string, options?: { skipFlush?: boolean }) {
     if (!deps.currentBook.value) return;
     const bid = deps.currentBook.value.id;
     const list = openTabsByBook.value[bid] ?? [];
-    const idx = list.findIndex((t) => t.key === tabKey);
-    if (idx === -1) return;
+    if (!list.some((t) => t.key === tabKey)) return;
 
+    const seq = ++tabActionSeq;
     const closingActive = activeTabKeyByBook.value[bid] === tabKey;
     if (closingActive && !options?.skipFlush) {
       const ok = await deps.flushAndNotifyLeaveIfDirty();
-      if (!ok) return;
+      if (!ok || seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
     }
 
-    const nextList = list.filter((t) => t.key !== tabKey);
-    if (closingActive) {
+    const latestList = openTabsByBook.value[bid] ?? [];
+    const latestIdx = latestList.findIndex((t) => t.key === tabKey);
+    if (latestIdx === -1) return;
+    const stillClosingActive = activeTabKeyByBook.value[bid] === tabKey;
+    const nextList = latestList.filter((t) => t.key !== tabKey);
+
+    if (stillClosingActive) {
       if (nextList.length > 0) {
-        const nextTab = nextList[Math.min(idx, nextList.length - 1)];
-        if (nextTab.kind === "chapter") {
+        const nextTab = nextList[Math.min(latestIdx, nextList.length - 1)];
+        if (nextTab.kind === "chapter" && deps.currentChapterId?.value !== nextTab.id) {
           await deps.selectChapter(nextTab.id);
-          if (deps.currentBook.value?.id !== bid) return;
+          if (seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
         }
-        openTabsByBook.value[bid] = nextList;
-        activeTabKeyByBook.value[bid] = nextTab.key;
+        const finalList = (openTabsByBook.value[bid] ?? []).filter((t) => t.key !== tabKey);
+        openTabsByBook.value[bid] = finalList;
+        activeTabKeyByBook.value[bid] = finalList.some((t) => t.key === nextTab.key)
+          ? nextTab.key
+          : finalList[0]?.key ?? null;
       } else {
         openTabsByBook.value[bid] = nextList;
         activeTabKeyByBook.value[bid] = null;
@@ -280,24 +316,30 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
     const list = openTabsByBook.value[bid] ?? [];
     const target = list.find((t) => t.key === keepKey);
     if (!target) return;
+    const seq = ++tabActionSeq;
     const switching = activeTabKeyByBook.value[bid] !== keepKey;
     if (switching) {
       const ok = await deps.flushAndNotifyLeaveIfDirty();
-      if (!ok) return;
-      if (target.kind === "chapter") {
-        await deps.selectChapter(target.id);
-        if (deps.currentBook.value?.id !== bid) return;
+      if (!ok || seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
+      const latestTarget = (openTabsByBook.value[bid] ?? []).find((t) => t.key === keepKey);
+      if (!latestTarget) return;
+      if (latestTarget.kind === "chapter" && deps.currentChapterId?.value !== latestTarget.id) {
+        await deps.selectChapter(latestTarget.id);
+        if (seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
       }
     }
-    openTabsByBook.value[bid] = [target];
+    const finalTarget = (openTabsByBook.value[bid] ?? []).find((t) => t.key === keepKey);
+    if (!finalTarget) return;
+    openTabsByBook.value[bid] = [finalTarget];
     activeTabKeyByBook.value[bid] = keepKey;
   }
 
   async function closeAllTabs() {
     if (!deps.currentBook.value) return;
     const bid = deps.currentBook.value.id;
+    const seq = ++tabActionSeq;
     const ok = await deps.flushAndNotifyLeaveIfDirty();
-    if (!ok) return;
+    if (!ok || seq !== tabActionSeq || deps.currentBook.value?.id !== bid) return;
     openTabsByBook.value[bid] = [];
     activeTabKeyByBook.value[bid] = null;
     deps.clearActiveChapterState();

@@ -27,6 +27,8 @@ export interface UseBookContentActionsDeps {
   flushPendingSaves: (options?: { excludeDocKeys?: Iterable<string> }) => Promise<boolean>;
   suspendPendingSaves?: (docKeys: Iterable<string>) => void;
   abandonPendingSaves?: (docKeys: Iterable<string>) => void;
+  awaitInFlightPendingSaves?: (docKeys: Iterable<string>) => Promise<void>;
+  resumePendingSaves?: (docKeys: Iterable<string>) => void;
   applyRestoredChapterContent?: (content: string) => void;
   refreshCurrentBookTree: () => Promise<void>;
   refreshBookCovers: () => Promise<void>;
@@ -128,7 +130,17 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     }
     if (deps.currentBook.value?.id !== bookId) return;
     deps.suspendPendingSaves?.([targetKey]);
-    await api.deleteEntity(bookId, entityId);
+    await deps.awaitInFlightPendingSaves?.([targetKey]);
+    if (deps.currentBook.value?.id !== bookId) {
+      deps.resumePendingSaves?.([targetKey]);
+      return;
+    }
+    try {
+      await api.deleteEntity(bookId, entityId);
+    } catch (err) {
+      deps.resumePendingSaves?.([targetKey]);
+      throw err;
+    }
     deps.abandonPendingSaves?.([targetKey]);
     if (deps.currentBook.value?.id === bookId) {
       deps.entities.value = await api.listEntities(bookId);
@@ -149,18 +161,46 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     }
     if (deps.currentBook.value?.id !== bookId) return;
     deps.suspendPendingSaves?.(targetKeys);
-    for (const id of entityIds) {
-      const targetKey = `entity:${id}`;
-      await api.deleteEntity(bookId, id);
-      deps.abandonPendingSaves?.([targetKey]);
-      await deps.closeTab(targetKey, { skipFlush: true });
+    await deps.awaitInFlightPendingSaves?.(targetKeys);
+    if (deps.currentBook.value?.id !== bookId) {
+      deps.resumePendingSaves?.(targetKeys);
+      return;
     }
-    if (deps.currentBook.value?.id === bookId) {
-      deps.entities.value = await api.listEntities(bookId);
+    const deletedKeys = new Set<string>();
+    let firstError: unknown = null;
+    try {
+      for (const id of entityIds) {
+        const targetKey = `entity:${id}`;
+        await api.deleteEntity(bookId, id);
+        deletedKeys.add(targetKey);
+        deps.abandonPendingSaves?.([targetKey]);
+        await deps.closeTab(targetKey, { skipFlush: true });
+      }
+    } catch (err) {
+      firstError = err;
+    } finally {
+      const remainingKeys = targetKeys.filter((k) => !deletedKeys.has(k));
+      if (remainingKeys.length > 0) {
+        deps.resumePendingSaves?.(remainingKeys);
+      }
+      if (deletedKeys.size > 0) {
+        if (deps.currentBook.value?.id === bookId) {
+          deps.entities.value = await api.listEntities(bookId).catch((err) => {
+            if (!firstError) firstError = err;
+            return deps.entities.value;
+          });
+        }
+        deps.trashItems.value = await api.listTrash().catch((err) => {
+          if (!firstError) firstError = err;
+          return deps.trashItems.value;
+        });
+        deps.notifyMutation();
+      }
     }
-    deps.trashItems.value = await api.listTrash();
-    deps.showToast(`已将 ${entityIds.length} 条设定移入回收站`);
-    deps.notifyMutation();
+    if (firstError) {
+      throw firstError;
+    }
+    deps.showToast(`已将 ${deletedKeys.size} 条设定移入回收站`);
   }
 
   async function batchUpdateEntityTags(
@@ -252,7 +292,17 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     }
     if (deps.currentBook.value?.id !== bookId) return;
     deps.suspendPendingSaves?.([targetKey]);
-    await api.deleteNote("book", bookId, noteId);
+    await deps.awaitInFlightPendingSaves?.([targetKey]);
+    if (deps.currentBook.value?.id !== bookId) {
+      deps.resumePendingSaves?.([targetKey]);
+      return;
+    }
+    try {
+      await api.deleteNote("book", bookId, noteId);
+    } catch (err) {
+      deps.resumePendingSaves?.([targetKey]);
+      throw err;
+    }
     deps.abandonPendingSaves?.([targetKey]);
     if (deps.currentBook.value?.id === bookId) {
       deps.bookNotes.value = await api.listNotes("book", bookId);
@@ -273,18 +323,46 @@ export function useBookContentActions(deps: UseBookContentActionsDeps) {
     }
     if (deps.currentBook.value?.id !== bookId) return;
     deps.suspendPendingSaves?.(targetKeys);
-    for (const id of noteIds) {
-      const targetKey = `note:${id}`;
-      await api.deleteNote("book", bookId, id);
-      deps.abandonPendingSaves?.([targetKey]);
-      await deps.closeTab(targetKey, { skipFlush: true });
+    await deps.awaitInFlightPendingSaves?.(targetKeys);
+    if (deps.currentBook.value?.id !== bookId) {
+      deps.resumePendingSaves?.(targetKeys);
+      return;
     }
-    if (deps.currentBook.value?.id === bookId) {
-      deps.bookNotes.value = await api.listNotes("book", bookId);
+    const deletedKeys = new Set<string>();
+    let firstError: unknown = null;
+    try {
+      for (const id of noteIds) {
+        const targetKey = `note:${id}`;
+        await api.deleteNote("book", bookId, id);
+        deletedKeys.add(targetKey);
+        deps.abandonPendingSaves?.([targetKey]);
+        await deps.closeTab(targetKey, { skipFlush: true });
+      }
+    } catch (err) {
+      firstError = err;
+    } finally {
+      const remainingKeys = targetKeys.filter((k) => !deletedKeys.has(k));
+      if (remainingKeys.length > 0) {
+        deps.resumePendingSaves?.(remainingKeys);
+      }
+      if (deletedKeys.size > 0) {
+        if (deps.currentBook.value?.id === bookId) {
+          deps.bookNotes.value = await api.listNotes("book", bookId).catch((err) => {
+            if (!firstError) firstError = err;
+            return deps.bookNotes.value;
+          });
+        }
+        deps.trashItems.value = await api.listTrash().catch((err) => {
+          if (!firstError) firstError = err;
+          return deps.trashItems.value;
+        });
+        deps.notifyMutation();
+      }
     }
-    deps.trashItems.value = await api.listTrash();
-    deps.showToast(`已将 ${noteIds.length} 条笔记移入回收站`);
-    deps.notifyMutation();
+    if (firstError) {
+      throw firstError;
+    }
+    deps.showToast(`已将 ${deletedKeys.size} 条笔记移入回收站`);
   }
 
   async function batchUpdateNoteTags(

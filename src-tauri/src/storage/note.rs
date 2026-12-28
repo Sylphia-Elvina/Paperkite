@@ -68,11 +68,15 @@ impl WorkspaceStore {
             .as_deref()
             .ok_or_else(|| PaperkiteError::InvalidInput("保存本书笔记需要提供 bookId".into()))?
             .to_string();
+        let _ = self.get_book_tree(&bid)?;
 
         let now = Utc::now();
         let (id, existing_path) = match input.id {
             Some(ref eid) if !eid.trim().is_empty() => {
                 let p = self.book_note_path(&bid, eid)?;
+                if !p.exists() {
+                    return Err(PaperkiteError::NotFound(format!("note {eid}")));
+                }
                 (eid.clone(), Some(p))
             }
             _ => (new_prefixed_id("nt"), None),

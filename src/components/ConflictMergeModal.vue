@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { AlertTriangle, Check, GitMerge, X } from "@lucide/vue";
+import { AlertTriangle, Check, GitMerge, Trash2, X } from "@lucide/vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useSyncStore } from "@/stores/sync";
@@ -134,7 +134,7 @@ async function adoptAll(side: "left" | "right") {
 
 async function handleResolve() {
   const conflict = selectedConflict.value;
-  if (!conflict || resolving.value) return;
+  if (!conflict || resolving.value || conflict.targetMissing || conflict.readError) return;
   // Snapshot merged content before any async flush so selection/UI mutations cannot cross-write.
   const resolvedText = mergedDraft.value;
   resolving.value = true;
@@ -207,9 +207,39 @@ async function handleResolve() {
   }
 }
 
+async function handleDiscard() {
+  const conflict = selectedConflict.value;
+  if (!conflict || resolving.value) return;
+  const ok = await dialog.confirm({
+    title: "丢弃冲突副本",
+    message: conflict.targetMissing
+      ? `原文件（${conflict.targetPath}）或所属作品已不存在。确认直接删除此冲突副本吗？此操作不可撤销。`
+      : `确认放弃冲突副本「${conflict.conflictFileName}」并保留当前主文件吗？此操作不可撤销。`,
+    confirmText: "丢弃副本",
+    danger: true,
+  });
+  if (!ok) return;
+  resolving.value = true;
+  try {
+    await sync.discardConflict(conflict.id);
+    ws.showToast("已丢弃冲突副本");
+    if (sync.conflicts.length === 0) {
+      emit("close");
+    }
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    resolving.value = false;
+  }
+}
+
 function formatTime(iso: string): string {
   return formatShortDateTime(iso);
 }
+
+defineExpose({
+  isResolving: () => resolving.value,
+});
 
 onMounted(async () => {
   await sync.refreshStatusAndConflicts();
@@ -293,6 +323,20 @@ onMounted(async () => {
                 全选右侧（副本）
               </button>
             </div>
+          </div>
+
+          <div
+            v-if="selectedConflict.readError || selectedConflict.targetMissing"
+            class="conflict-alert-banner"
+          >
+            <AlertTriangle :size="14" />
+            <span>
+              {{
+                selectedConflict.readError
+                  ? `${selectedConflict.readError}，已禁止直接合并写入，建议确认后丢弃此冲突副本。`
+                  : "对应的主文件或所属作品已被删除，无法合并写回原位置，请直接丢弃此冲突副本。"
+              }}
+            </span>
           </div>
 
           <DiffDegradedBanner v-if="viewMode === 'split' && diffDegraded" />
@@ -391,10 +435,24 @@ onMounted(async () => {
             <span class="foot-note">
               确认前会自动为当前主版本留存一份本地快照，确保永不丢稿。
             </span>
-            <button class="primary-btn" :disabled="resolving" @click="handleResolve">
-              <Check :size="14" />
-              <span>{{ resolving ? "写入中…" : "确认合并并解决此冲突" }}</span>
-            </button>
+            <div class="foot-actions">
+              <button
+                class="danger-ghost-btn"
+                :disabled="resolving"
+                @click="handleDiscard"
+              >
+                <Trash2 :size="13" />
+                <span>丢弃冲突副本</span>
+              </button>
+              <button
+                class="primary-btn"
+                :disabled="resolving || selectedConflict.targetMissing || Boolean(selectedConflict.readError)"
+                @click="handleResolve"
+              >
+                <Check :size="14" />
+                <span>{{ resolving ? "写入中…" : "确认合并并解决此冲突" }}</span>
+              </button>
+            </div>
           </div>
         </section>
       </div>
@@ -726,6 +784,47 @@ onMounted(async () => {
 .foot-note {
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conflict-alert-banner {
+  margin: 10px 14px 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--danger);
+  background: var(--bg-sidebar);
+  color: var(--danger);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.danger-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.danger-ghost-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--danger);
+}
+
+.danger-ghost-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .secondary-btn {

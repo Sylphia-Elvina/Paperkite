@@ -15,10 +15,12 @@ pub fn normalize_line_endings(input: &str) -> String {
 }
 
 fn is_windows_reserved_device_name(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
+    let upper = stem.trim_end_matches(' ').to_ascii_uppercase();
     matches!(
         upper.as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"
@@ -160,5 +162,22 @@ mod tests {
         assert!(safe_resolve_rel_path(root, "books/bk_1/nul").is_err());
         assert!(safe_resolve_rel_path(root, "books/bk_1/com1.json").is_err());
         assert!(safe_resolve_rel_path(root, "books/bk_1/lpt9.md").is_err());
+    }
+
+    #[test]
+    fn safe_resolve_rel_path_blocks_trailing_space_and_conin_conout() {
+        let root = Path::new("workspace_root");
+        for bad in [
+            "CON .txt",
+            "aux .json",
+            "CONIN$",
+            "CONOUT$",
+            "books/CONIN$.txt",
+        ] {
+            assert!(
+                safe_resolve_rel_path(root, bad).is_err(),
+                "expected safe_resolve_rel_path to reject {bad:?}"
+            );
+        }
     }
 }

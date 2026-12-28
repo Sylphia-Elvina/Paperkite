@@ -802,4 +802,159 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn save_entity_and_note_reject_nonexistent_id_and_deleted_book() {
+        let dir = std::env::temp_dir().join(format!("paperkite_no_resurrect_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+
+        let ent = store
+            .save_entity(
+                &book.id,
+                crate::storage::entity::SaveEntityInput {
+                    id: None,
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "设定内容".into(),
+                    tags: vec![],
+                    extensions: Default::default(),
+                },
+            )
+            .unwrap();
+        let note = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: crate::models::note::NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "笔记内容".into(),
+                extensions: Default::default(),
+            })
+            .unwrap();
+
+        store.move_entity_to_trash(&book.id, &ent.id).unwrap();
+        store
+            .move_note_to_trash(&crate::models::note::NoteScope::Book, Some(&book.id), &note.id)
+            .unwrap();
+
+        let ent_err = store
+            .save_entity(
+                &book.id,
+                crate::storage::entity::SaveEntityInput {
+                    id: Some(ent.id.clone()),
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "尝试复活".into(),
+                    tags: vec![],
+                    extensions: Default::default(),
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(ent_err, PaperkiteError::NotFound(_)), "got {ent_err:?}");
+        assert!(!store.entity_path(&book.id, &ent.id).unwrap().exists());
+
+        let note_err = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: Some(note.id.clone()),
+                scope: crate::models::note::NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "尝试复活".into(),
+                extensions: Default::default(),
+            })
+            .unwrap_err();
+        assert!(matches!(note_err, PaperkiteError::NotFound(_)), "got {note_err:?}");
+        assert!(!store.book_note_path(&book.id, &note.id).unwrap().exists());
+
+        store.move_book_to_trash(&book.id).unwrap();
+        let book_dir = store.book_dir(&book.id).unwrap();
+        assert!(!book_dir.exists());
+
+        let del_book_ent_err = store
+            .save_entity(
+                &book.id,
+                crate::storage::entity::SaveEntityInput {
+                    id: None,
+                    name: "角色乙".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "幽灵设定".into(),
+                    tags: vec![],
+                    extensions: Default::default(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(del_book_ent_err, PaperkiteError::NotFound(_)),
+            "got {del_book_ent_err:?}"
+        );
+        assert!(!book_dir.exists(), "must not recreate deleted book dir");
+
+        let del_book_note_err = store
+            .save_note(crate::storage::note::SaveNoteInput {
+                id: None,
+                scope: crate::models::note::NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记乙".into(),
+                tags: vec![],
+                content: "幽灵笔记".into(),
+                extensions: Default::default(),
+            })
+            .unwrap_err();
+        assert!(
+            matches!(del_book_note_err, PaperkiteError::NotFound(_)),
+            "got {del_book_note_err:?}"
+        );
+        assert!(!book_dir.exists(), "must not recreate deleted book dir");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reorder_catalog_rejects_nonexistent_volume_id() {
+        let dir = std::env::temp_dir().join(format!("paperkite_reorder_vol_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("正文".into()))
+            .unwrap();
+
+        let err = store
+            .reorder_catalog(
+                &book.id,
+                vec![],
+                vec![crate::storage::catalog::ChapterOrderItem {
+                    id: ch.id.clone(),
+                    volume_id: Some("vol_nonexistent".into()),
+                    order: 0,
+                }],
+            )
+            .unwrap_err();
+        assert!(matches!(err, PaperkiteError::NotFound(_)), "got {err:?}");
+
+        let tree = store.get_book_tree(&book.id).unwrap();
+        assert_eq!(tree.chapters[0].volume_id, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

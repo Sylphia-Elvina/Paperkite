@@ -373,6 +373,11 @@ function handleMobileConflictFromCatalog(chapterId: string) {
   ui.closeMobileLeftDrawer();
   emit("open-conflict", chapterId);
 }
+
+defineExpose({
+  handleBackFromDrawerDetail,
+  handleCloseDrawer,
+});
 </script>
 
 <template>

@@ -238,4 +238,53 @@ describe("useAutoSaveController", () => {
     expect(okB).toBe(true);
     expect(savedPayloads).toEqual(["文档A初稿", "新建笔记正文"]);
   });
+
+  it("returns to dirty instead of stuck saving when canSave turns false mid-flight, and supports waitForInFlight + resume", async () => {
+    let canSave = true;
+    let draft = "初稿";
+    const gate = createDeferred<void>();
+    const persist = vi.fn(async () => {
+      await gate.promise;
+    });
+
+    const ctrl = useAutoSaveController({
+      delayMs: 1000,
+      canSave: () => canSave,
+      capture: () => draft,
+      persist,
+    });
+
+    ctrl.markDirty();
+    const savePromise = ctrl.saveNow();
+    expect(ctrl.saveState.value).toBe("saving");
+
+    // While first persist is in-flight, user clears required name so canSave becomes false and marks dirty again.
+    draft = "";
+    canSave = false;
+    ctrl.markDirty();
+
+    let waitResolved = false;
+    const waitP = ctrl.waitForInFlight().then(() => {
+      waitResolved = true;
+    });
+    expect(waitResolved).toBe(false);
+
+    gate.resolve();
+    const ok = await savePromise;
+    await waitP;
+
+    expect(waitResolved).toBe(true);
+    expect(ok).toBe(false);
+    expect(ctrl.saveState.value).toBe("dirty");
+    expect(ctrl.isDirty.value).toBe(true);
+
+    // Restoring validity + cancel + resume schedules automatic save cleanly.
+    canSave = true;
+    draft = "有效名称";
+    ctrl.cancel();
+    ctrl.resume();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(ctrl.saveState.value).toBe("saved");
+  });
 });

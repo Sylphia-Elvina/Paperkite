@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use reqwest::Url;
@@ -260,6 +261,16 @@ pub fn normalize_remote_base_path(raw: &str) -> PaperkiteResult<String> {
     Ok(cleaned)
 }
 
+fn is_same_origin(a: &str, b: &str) -> bool {
+    let (Ok(ua), Ok(ub)) = (Url::parse(a), Url::parse(b)) else {
+        return false;
+    };
+    ua.scheme() == ub.scheme()
+        && ua.host_str().map(|h| h.to_ascii_lowercase())
+            == ub.host_str().map(|h| h.to_ascii_lowercase())
+        && ua.port_or_known_default() == ub.port_or_known_default()
+}
+
 impl WorkspaceStore {
     pub fn paperkite_local_dir(&self) -> PathBuf {
         self.root().join(".paperkite")
@@ -335,13 +346,18 @@ impl WorkspaceStore {
 
         let old_key = prev.credential_account();
         let new_key = next.credential_account();
+        let target_changed = prev.endpoint != next.endpoint
+            || prev.remote_base_path != next.remote_base_path
+            || prev.username != next.username;
+
+        let mut keys_to_delete_after_save: Vec<String> = Vec::new();
 
         if input.clear_password {
             if prev.is_configured() {
-                let _ = creds.delete_password(&old_key);
+                keys_to_delete_after_save.push(old_key.clone());
             }
-            if next.is_configured() {
-                let _ = creds.delete_password(&new_key);
+            if next.is_configured() && new_key != old_key {
+                keys_to_delete_after_save.push(new_key.clone());
             }
         } else if let Some(raw_pw) = input.password.filter(|p| !p.is_empty()) {
             if !next.is_configured() {
@@ -351,18 +367,41 @@ impl WorkspaceStore {
             }
             creds.set_password(&new_key, &raw_pw)?;
             if prev.is_configured() && old_key != new_key {
-                let _ = creds.delete_password(&old_key);
+                keys_to_delete_after_save.push(old_key.clone());
             }
-        } else if prev.is_configured() && next.is_configured() && old_key != new_key {
-            // Migrate existing password when endpoint or username changes.
+        } else if prev.is_configured()
+            && next.is_configured()
+            && old_key != new_key
+            && is_same_origin(&prev.endpoint, &next.endpoint)
+        {
+            // Only migrate existing password across same-origin endpoints (never cross-origin or HTTPS -> HTTP).
             if let Some(existing_pw) = creds.get_password(&old_key)? {
                 creds.set_password(&new_key, &existing_pw)?;
-                let _ = creds.delete_password(&old_key);
+                keys_to_delete_after_save.push(old_key.clone());
             }
         }
 
         atomic_write_json(&self.sync_config_path(), &next)?;
+        if target_changed {
+            self.reset_sync_baseline()?;
+        }
+        for key in keys_to_delete_after_save {
+            let _ = creds.delete_password(&key);
+        }
         self.get_sync_config_view(creds)
+    }
+
+    pub fn reset_sync_baseline(&self) -> PaperkiteResult<()> {
+        let _ws_guard = self.lock_workspace();
+        let state_path = self.sync_state_path();
+        if state_path.exists() {
+            fs::remove_file(&state_path)?;
+        }
+        let bases_dir = self.sync_bases_dir();
+        if bases_dir.exists() {
+            fs::remove_dir_all(&bases_dir)?;
+        }
+        Ok(())
     }
 
     pub fn get_sync_config_view(&self, creds: &dyn CredentialStore) -> PaperkiteResult<SyncConfigView> {

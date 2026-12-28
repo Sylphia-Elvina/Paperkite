@@ -168,6 +168,7 @@ mod tests {
                 updated_at: now,
                 size: 2048,
                 deleted: false,
+                remote_key: None,
             },
         );
         let manifest = SyncManifest {

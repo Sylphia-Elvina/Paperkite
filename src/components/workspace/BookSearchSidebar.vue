@@ -167,8 +167,12 @@ async function runSearch() {
   const seq = ++searchSeq;
   const bookId = ws.currentBook.id;
   const q = query.value;
-  await ws.flushPendingSaves();
+  const flushed = await ws.flushPendingSaves();
   if (seq !== searchSeq || ws.currentBook?.id !== bookId) return;
+  if (!flushed) {
+    ws.setError("当前修改尚未保存成功，请先保存后再搜索");
+    return;
+  }
   searching.value = true;
   try {
     const res = await api.searchBook({
@@ -238,17 +242,36 @@ async function runReplaceSelected() {
       caseSensitive: caseSensitive.value,
       targetIds,
     });
-    await ws.refreshCurrentBookTree();
-    if (ws.currentChapterId) {
-      await ws.selectChapter(ws.currentChapterId);
+    if (ws.currentBook?.id === bookId) {
+      await ws.refreshCurrentBookTree();
+      if (ws.currentBook?.id === bookId) {
+        if (ws.currentChapterId) {
+          await ws.selectChapter(ws.currentChapterId);
+        }
+        await ws.refreshEntities();
+        await ws.refreshBookNotes();
+        if (ws.currentBook?.id === bookId) {
+          for (const ch of ws.currentBook.chapters) {
+            ws.updateTabTitle(`chapter:${ch.id}`, ch.title);
+            ws.updateTabTitle(`outline:chap:${ch.id}`, `章纲 · ${ch.title}`);
+          }
+          for (const ent of ws.entities) {
+            ws.updateTabTitle(`entity:${ent.id}`, ent.name);
+          }
+          for (const note of ws.bookNotes) {
+            ws.updateTabTitle(`note:${note.id}`, note.title || "无标题笔记");
+          }
+        }
+        launcher.notifyAllOutlinesUpdated();
+        launcher.notifyAllNotesUpdated();
+        launcher.notifyEntityRestored("*");
+      }
     }
-    await ws.refreshEntities();
-    await ws.refreshBookNotes();
-    launcher.notifyAllOutlinesUpdated();
-    launcher.notifyAllNotesUpdated();
     ws.notifyMutation();
     ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
-    await runSearch();
+    if (ws.currentBook?.id === bookId) {
+      await runSearch();
+    }
   } catch (err) {
     ws.setError(err);
   } finally {

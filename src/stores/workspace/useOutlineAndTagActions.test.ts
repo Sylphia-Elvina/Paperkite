@@ -72,7 +72,10 @@ describe("useOutlineAndTagActions", () => {
     expect(actions.orderedBookOutlines.value.map((o) => o.id)).toEqual(["bo_1", "bo_2"]);
 
     await actions.batchClearOutlines([{ chapter: { chapterId: "ch_1" } }]);
-    expect(syncChapterOutlineFromTab).toHaveBeenCalledWith("ch_1", "");
+    expect(syncChapterOutlineFromTab).toHaveBeenCalledWith("ch_1", "", {
+      bookId: "bk_1",
+      force: true,
+    });
     expect(onOutlinesCleared).toHaveBeenCalledTimes(1);
     expect(notifyMutation).toHaveBeenCalledTimes(1);
   });

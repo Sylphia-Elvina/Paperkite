@@ -1,0 +1,213 @@
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useUiStore } from "@/stores/ui";
+import { useWorkspaceStore } from "@/stores/workspace";
+import type { BookMeta, WorkspaceIndex } from "@/types/models";
+
+const apiMocks = vi.hoisted(() => ({
+  getWorkspace: vi.fn(),
+  getAuthorProfile: vi.fn(),
+  listTrash: vi.fn(),
+  getTrashConfig: vi.fn(),
+  getWorkspaceStats: vi.fn(),
+  readAssetDataUrl: vi.fn(),
+  getBookTree: vi.fn(),
+  listEntities: vi.fn(),
+  listNotes: vi.fn(),
+  getDailyStats: vi.fn(),
+  readChapter: vi.fn(),
+  readOutline: vi.fn(),
+  listSnapshots: vi.fn(),
+  saveChapter: vi.fn(),
+  saveOutline: vi.fn(),
+  writeClientLog: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@/api/tauri", () => ({
+  api: apiMocks,
+  isTauriRuntime: () => true,
+}));
+
+function makeBook(id: string, chapterId: string): BookMeta {
+  return {
+    schemaVersion: 1,
+    id,
+    title: `测试作品 ${id}`,
+    author: "",
+    summary: "",
+    status: "ongoing",
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+    volumes: [],
+    chapters: [
+      {
+        id: chapterId,
+        volumeId: null,
+        title: "第一章",
+        order: 0,
+        format: "plain",
+        wordCount: 10,
+        updatedAt: "2026-12-20T00:00:00Z",
+        hasConflict: false,
+      },
+    ],
+    bookOutlines: [],
+    entityTagOrder: [],
+    noteTagOrder: [],
+    extensions: {},
+  };
+}
+
+function makeWorkspace(books: BookMeta[]): WorkspaceIndex {
+  return {
+    schemaVersion: 1,
+    books: books.map((b, idx) => ({
+      id: b.id,
+      title: b.title,
+      author: "",
+      status: "ongoing",
+      coverPath: null,
+      order: idx,
+      totalWords: 10,
+      chapterCount: b.chapters.length,
+      updatedAt: b.updatedAt,
+    })),
+    extensions: {},
+  };
+}
+
+describe("useWorkspaceStore race & state invariants", () => {
+  const originalWindow = globalThis.window;
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+        innerWidth: 1280,
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    apiMocks.getAuthorProfile.mockResolvedValue({
+      schemaVersion: 1,
+      nickname: "作者甲",
+      bio: "",
+      avatarPath: null,
+      avatarDataUrl: null,
+      extensions: {},
+    });
+    apiMocks.listTrash.mockResolvedValue([]);
+    apiMocks.getTrashConfig.mockResolvedValue({ schemaVersion: 1, autoPurgeDays: 30 });
+    apiMocks.getWorkspaceStats.mockResolvedValue({
+      totalWords: 10,
+      totalBooks: 1,
+      totalChapters: 1,
+      todayWords: 0,
+      todayActiveSeconds: 0,
+      daily: [],
+    });
+    apiMocks.listEntities.mockResolvedValue([]);
+    apiMocks.listNotes.mockResolvedValue([]);
+    apiMocks.getDailyStats.mockResolvedValue({ schemaVersion: 1, entries: [], extensions: {} });
+    apiMocks.listSnapshots.mockResolvedValue([]);
+    apiMocks.readOutline.mockResolvedValue({ bookId: "bk_1", content: "旧章纲" });
+  });
+
+  afterEach(() => {
+    useWorkspaceStore().stopActivityTimer();
+    Object.defineProperty(globalThis, "window", {
+      value: originalWindow,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it("reloadAfterSync does not overwrite in-memory draft if save finishes while readChapter is in-flight", async () => {
+    const ws = useWorkspaceStore();
+    const book = makeBook("bk_1", "ch_1");
+    ws.currentBook = book;
+    ws.currentChapterId = "ch_1";
+    ws.chapterContent = "旧内容";
+    ws.updateChapterDraft("最新未落盘正文");
+    expect(ws.saveState).toBe("dirty");
+
+    apiMocks.getWorkspace.mockResolvedValue(makeWorkspace([book]));
+    apiMocks.getBookTree.mockResolvedValue(book);
+    apiMocks.saveChapter.mockResolvedValue({
+      chapter: {
+        ...book.chapters[0],
+        wordCount: 7,
+        updatedAt: "2026-12-20T00:01:00Z",
+      },
+      totalBookWords: 7,
+      todayNetWords: 7,
+      snapshotCreated: false,
+    });
+
+    let resolveRead!: (doc: { bookId: string; chapterId: string; content: string }) => void;
+    apiMocks.readChapter.mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveRead = res;
+        }),
+    );
+
+    const reloadPromise = ws.reloadAfterSync();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Auto-save completes while readChapter is still returning stale pre-save disk content.
+    await ws.saveCurrentChapterNow();
+    expect(ws.saveState).toBe("saved");
+
+    resolveRead({ bookId: "bk_1", chapterId: "ch_1", content: "磁盘旧快照" });
+    await reloadPromise;
+
+    expect(ws.chapterContent).toBe("最新未落盘正文");
+  });
+
+  it("selectBook clears previous book currentChapterId when target book restores a non-chapter tab", async () => {
+    const ws = useWorkspaceStore();
+    const bookA = makeBook("bk_a", "ch_a1");
+    const bookB = makeBook("bk_b", "ch_b1");
+    ws.currentBook = bookA;
+    ws.currentChapterId = "ch_a1";
+    ws.chapterContent = "书A章节内容";
+
+    // Pre-open a non-chapter tab for book B.
+    apiMocks.getBookTree.mockResolvedValue(bookB);
+    await ws.selectBook("bk_b", true);
+    await ws.openEntityTab("new");
+    expect(ws.currentChapterId).toBeNull();
+
+    // Switch back to A with an active chapter, then switch to B (which restores entity:new).
+    apiMocks.getBookTree.mockResolvedValue(bookA);
+    apiMocks.readChapter.mockResolvedValue({ bookId: "bk_a", chapterId: "ch_a1", content: "书A正文" });
+    await ws.selectBook("bk_a", true);
+    await ws.openChapterTab("ch_a1");
+    expect(ws.currentChapterId).toBe("ch_a1");
+
+    apiMocks.getBookTree.mockResolvedValue(bookB);
+    await ws.selectBook("bk_b", true);
+    expect(ws.currentBook?.id).toBe("bk_b");
+    expect(ws.activeTabKey).toBe("entity:new");
+    expect(ws.currentChapterId).toBeNull();
+  });
+
+  it("openBookInTab does not mutate openBookIds or ui.surface when selectBook fails", async () => {
+    const ws = useWorkspaceStore();
+    const ui = useUiStore();
+    ui.surface = "lobby";
+    ws.openBookIds = [];
+    apiMocks.getBookTree.mockRejectedValue(new Error("书籍元数据损坏"));
+
+    await expect(ws.openBookInTab("bk_bad")).rejects.toThrow("书籍元数据损坏");
+    expect(ws.openBookIds).toEqual([]);
+    expect(ui.surface).toBe("lobby");
+  });
+});

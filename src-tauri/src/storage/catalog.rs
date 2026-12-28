@@ -376,6 +376,16 @@ impl WorkspaceStore {
         }
         book.volumes.sort_by_key(|v| v.order);
 
+        let valid_volume_ids: std::collections::HashSet<&str> =
+            book.volumes.iter().map(|v| v.id.as_str()).collect();
+        for ch_item in &chapters {
+            if let Some(ref vid) = ch_item.volume_id {
+                if !valid_volume_ids.contains(vid.as_str()) {
+                    return Err(PaperkiteError::NotFound(format!("volume {vid}")));
+                }
+            }
+        }
+
         let ch_map: HashMap<String, (Option<String>, i32)> = chapters
             .into_iter()
             .map(|c| (c.id, (c.volume_id, c.order)))

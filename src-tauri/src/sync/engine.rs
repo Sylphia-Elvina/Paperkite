@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::BookMeta;
+use crate::models::entity::EntityCard;
 use crate::models::note::NoteItem;
 use crate::models::stats::DailyStatsLog;
 use crate::models::sync::{SyncFileEntry, SyncManifest};
@@ -17,8 +18,9 @@ use crate::sync::conflict::make_conflict_rel_path;
 pub use crate::sync::merge::{merge_book_meta, merge_daily_stats, merge_workspace_index};
 use crate::sync::path_filter::{
     extract_book_id_from_rel_path, is_binary_asset_rel_path, is_book_meta_path,
-    is_daily_stats_path, is_syncable_rel_path, parse_book_note_rel_path, parse_chapter_rel_path,
-    parse_outline_rel_path, walk_sync_files, LocalFileSnapshot,
+    is_daily_stats_path, is_syncable_rel_path, is_valid_blob_remote_key, parse_book_entity_rel_path,
+    parse_book_note_rel_path, parse_chapter_rel_path, parse_outline_rel_path, walk_sync_files,
+    LocalFileSnapshot,
 };
 use crate::sync::SyncProvider;
 use crate::util::{safe_resolve_rel_path as rel_to_abs, sha256_hex};
@@ -35,6 +37,47 @@ enum StructuralMergeOutcome<T> {
     Merged(T, Vec<u8>),
     Converged(Vec<u8>),
     SkippedLocalChanged,
+}
+
+fn resolve_download_remote_key(rel_path: &str, entry: &SyncFileEntry) -> PaperkiteResult<String> {
+    match entry.remote_key.as_deref() {
+        Some(key) => {
+            if is_valid_blob_remote_key(key) || is_syncable_rel_path(key) {
+                Ok(key.to_string())
+            } else {
+                Err(PaperkiteError::Sync(format!(
+                    "远端同步清单包含非法对象路径 ({key})，已中止同步"
+                )))
+            }
+        }
+        None => Ok(rel_path.to_string()),
+    }
+}
+
+fn entry_remote_key(rel_path: &str, entry: &SyncFileEntry) -> String {
+    entry
+        .remote_key
+        .clone()
+        .unwrap_or_else(|| rel_path.to_string())
+}
+
+fn upload_immutable_blob(
+    provider: &dyn SyncProvider,
+    bytes: &[u8],
+    uploaded_blobs: &mut BTreeSet<String>,
+) -> PaperkiteResult<(String, String)> {
+    let sha = sha256_hex(bytes);
+    let blob_key = format!("blobs/{sha}");
+    provider.upload_file(&blob_key, bytes)?;
+    uploaded_blobs.insert(blob_key.clone());
+    Ok((sha, blob_key))
+}
+
+fn is_core_index_rel_path(rel_path: &str) -> bool {
+    rel_path == "workspace.json"
+        || rel_path == "profile.json"
+        || is_book_meta_path(rel_path).is_some()
+        || is_daily_stats_path(rel_path)
 }
 
 fn verify_downloaded_sha256(
@@ -86,6 +129,32 @@ fn validate_downloaded_json_if_applicable(rel_path: &str, bytes: &[u8]) -> Paper
                 "远端 {rel_path} 结构损坏，已中止同步: {other}"
             )),
         })?;
+    } else if let Some((_, entity_id)) = parse_book_entity_rel_path(rel_path) {
+        let card = read_json_bytes::<EntityCard>(bytes).map_err(|err| match err {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => err,
+            other => PaperkiteError::Sync(format!(
+                "远端 {rel_path} 设定结构损坏，已中止同步: {other}"
+            )),
+        })?;
+        if card.id != entity_id {
+            return Err(PaperkiteError::Sync(format!(
+                "远端 {rel_path} 设定 ID ({}) 与路径 ({entity_id}) 不一致，已中止同步",
+                card.id
+            )));
+        }
+    } else if let Some((book_id, note_id)) = parse_book_note_rel_path(rel_path) {
+        let note = read_json_bytes::<NoteItem>(bytes).map_err(|err| match err {
+            PaperkiteError::UnsupportedSchemaVersion { .. } => err,
+            other => PaperkiteError::Sync(format!(
+                "远端 {rel_path} 笔记结构损坏，已中止同步: {other}"
+            )),
+        })?;
+        if note.id != note_id || note.book_id.as_deref() != Some(book_id.as_str()) {
+            return Err(PaperkiteError::Sync(format!(
+                "远端 {rel_path} 笔记标识 ({}, book={:?}) 与路径 ({note_id}, book={book_id}) 不一致，已中止同步",
+                note.id, note.book_id
+            )));
+        }
     }
     Ok(())
 }
@@ -282,8 +351,11 @@ fn remove_synced_file_if_unchanged(
             return Ok(SyncWriteOutcome::SkippedLocalChanged);
         }
         snapshot_chapter_if_applicable(store, rel_path, &current_bytes);
-        let _ = fs::remove_file(abs);
-        Ok(SyncWriteOutcome::Written)
+        match fs::remove_file(abs) {
+            Ok(()) => Ok(SyncWriteOutcome::Written),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(SyncWriteOutcome::Written),
+            Err(_) => Ok(SyncWriteOutcome::SkippedLocalChanged),
+        }
     })
 }
 
@@ -312,6 +384,8 @@ pub fn run_incremental_sync(
     provider: &dyn SyncProvider,
     device_id: &str,
 ) -> PaperkiteResult<SyncReport> {
+    let mut uploaded_blobs_all_attempts: BTreeSet<String> = BTreeSet::new();
+
     for attempt in 0..MAX_MANIFEST_CAS_RETRIES {
         let mut local_state = store.load_sync_state()?;
         let base_manifest = local_state.base_manifest.clone();
@@ -324,6 +398,15 @@ pub fn run_incremental_sync(
             None => (None, None),
         };
         let manifest_missing_remotely = remote_manifest_opt.is_none();
+
+        if manifest_missing_remotely
+            && base_manifest.files.values().any(|entry| !entry.deleted)
+        {
+            return Err(PaperkiteError::Sync(
+                "远端同步清单 (sync-manifest.json) 缺失，为防止误删本地书库已中止同步；如确认需重新建链，请在同步设置中「重置本地同步基线」后重试"
+                    .into(),
+            ));
+        }
 
         let remote_manifest = remote_manifest_opt.unwrap_or_else(|| SyncManifest {
             schema_version: SCHEMA_VERSION,
@@ -355,9 +438,8 @@ pub fn run_incremental_sync(
         // Defer persisting local 3-way merge baselines until `put_manifest` commits so 412 CAS retries
         // still see the true last-synced baseline instead of uncommitted attempt data.
         let mut pending_bases = PendingSyncBases::default();
-        // Defer remote object deletions until `put_manifest` CAS succeeds so a 412 retry triggered by
-        // a concurrent edit on another device never loses that file to an early DELETE (404).
-        let mut deferred_remote_deletes: Vec<String> = Vec::new();
+        // Collect replaced/deleted remote object keys; only garbage-collect unreferenced keys after CAS succeeds.
+        let mut obsolete_remote_keys: BTreeSet<String> = BTreeSet::new();
         let mut downloaded = 0usize;
         let mut uploaded = 0usize;
         let mut deleted_local = 0usize;
@@ -377,6 +459,32 @@ pub fn run_incremental_sync(
             }
         });
 
+        // Pre-fetch and validate core index JSONs slated for download/merge before mutating any local child files.
+        let mut prefetched_remote: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for rel_path in &ordered_paths {
+            if !is_core_index_rel_path(rel_path) {
+                continue;
+            }
+            let local_snap = local_files.get(rel_path);
+            let base_entry = base_manifest.files.get(rel_path);
+            let remote_entry = remote_manifest.files.get(rel_path);
+            if same_as_entry(local_snap, remote_entry) {
+                continue;
+            }
+            let local_unchanged = same_as_entry(local_snap, base_entry);
+            let remote_unchanged = entries_same(remote_entry, base_entry);
+            if remote_unchanged && !local_unchanged {
+                continue;
+            }
+            if let Some(re) = entry_exists(remote_entry) {
+                let remote_key = resolve_download_remote_key(rel_path, re)?;
+                let bytes = provider.download_file(&remote_key)?;
+                verify_downloaded_sha256(rel_path, &bytes, &re.sha256)?;
+                validate_downloaded_json_if_applicable(rel_path, &bytes)?;
+                prefetched_remote.insert(rel_path.clone(), bytes);
+            }
+        }
+
         for rel_path in ordered_paths {
             let local_snap = local_files.get(&rel_path);
             let base_entry = base_manifest.files.get(&rel_path);
@@ -389,13 +497,21 @@ pub fn run_incremental_sync(
                     if rel_path == "workspace.json"
                         && (base_stale || store.read_sync_workspace_base().is_none())
                     {
-                        if let Ok(bytes) = fs::read(&l.abs_path) {
-                            pending_bases.stage_from_bytes(&rel_path, &bytes);
+                        if let Ok(Some(bytes)) = with_rel_path_lock(store, &rel_path, || {
+                            read_file_if_exists(&l.abs_path)
+                        }) {
+                            if sha256_hex(&bytes) == l.sha256 {
+                                pending_bases.stage_from_bytes(&rel_path, &bytes);
+                            }
                         }
                     } else if let Some(book_id) = is_book_meta_path(&rel_path) {
                         if base_stale || store.read_sync_book_base(&book_id).is_none() {
-                            if let Ok(bytes) = fs::read(&l.abs_path) {
-                                pending_bases.stage_from_bytes(&rel_path, &bytes);
+                            if let Ok(Some(bytes)) = with_rel_path_lock(store, &rel_path, || {
+                                read_file_if_exists(&l.abs_path)
+                            }) {
+                                if sha256_hex(&bytes) == l.sha256 {
+                                    pending_bases.stage_from_bytes(&rel_path, &bytes);
+                                }
                             }
                         }
                     }
@@ -406,6 +522,7 @@ pub fn run_incremental_sync(
                             updated_at: remote_entry.map(|e| e.updated_at).unwrap_or(l.updated_at),
                             size: l.size,
                             deleted: false,
+                            remote_key: remote_entry.and_then(|e| e.remote_key.clone()),
                         },
                     );
                 }
@@ -419,9 +536,17 @@ pub fn run_incremental_sync(
             if local_unchanged && !remote_unchanged {
                 match entry_exists(remote_entry) {
                     Some(re) => {
-                        let bytes = provider.download_file(&rel_path)?;
-                        let actual_sha = verify_downloaded_sha256(&rel_path, &bytes, &re.sha256)?;
-                        validate_downloaded_json_if_applicable(&rel_path, &bytes)?;
+                        let bytes = match prefetched_remote.remove(&rel_path) {
+                            Some(pre) => pre,
+                            None => {
+                                let remote_key = resolve_download_remote_key(&rel_path, re)?;
+                                let raw = provider.download_file(&remote_key)?;
+                                verify_downloaded_sha256(&rel_path, &raw, &re.sha256)?;
+                                validate_downloaded_json_if_applicable(&rel_path, &raw)?;
+                                raw
+                            }
+                        };
+                        let actual_sha = sha256_hex(&bytes);
                         let abs = rel_to_abs(store.root(), &rel_path)?;
                         let expected_sha = local_snap.map(|l| l.sha256.as_str());
                         match write_synced_file_if_unchanged(
@@ -441,6 +566,7 @@ pub fn run_incremental_sync(
                                         updated_at: re.updated_at,
                                         size: bytes.len() as u64,
                                         deleted: false,
+                                        remote_key: re.remote_key.clone(),
                                     },
                                 );
                                 downloaded += 1;
@@ -484,9 +610,15 @@ pub fn run_incremental_sync(
                             skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                             continue;
                         };
-                        let actual_sha = sha256_hex(&bytes);
                         let actual_size = bytes.len() as u64;
-                        provider.upload_file(&rel_path, &bytes)?;
+                        let (actual_sha, blob_key) =
+                            upload_immutable_blob(provider, &bytes, &mut uploaded_blobs_all_attempts)?;
+                        if let Some(prev_re) = entry_exists(remote_entry) {
+                            let old_key = entry_remote_key(&rel_path, prev_re);
+                            if old_key != blob_key {
+                                obsolete_remote_keys.insert(old_key);
+                            }
+                        }
                         pending_bases.stage_from_bytes(&rel_path, &bytes);
                         next_files.insert(
                             rel_path.clone(),
@@ -495,6 +627,7 @@ pub fn run_incremental_sync(
                                 updated_at: actual_updated_at,
                                 size: actual_size,
                                 deleted: false,
+                                remote_key: Some(blob_key),
                             },
                         );
                         uploaded += 1;
@@ -507,7 +640,9 @@ pub fn run_incremental_sync(
                             skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                             continue;
                         }
-                        deferred_remote_deletes.push(rel_path.clone());
+                        if let Some(prev_re) = entry_exists(remote_entry) {
+                            obsolete_remote_keys.insert(entry_remote_key(&rel_path, prev_re));
+                        }
                         pending_bases.stage_remove_book(&rel_path);
                         next_files.insert(
                             rel_path.clone(),
@@ -516,6 +651,7 @@ pub fn run_incremental_sync(
                                 updated_at: Utc::now(),
                                 size: 0,
                                 deleted: true,
+                                remote_key: None,
                             },
                         );
                         deleted_remote += 1;
@@ -528,8 +664,16 @@ pub fn run_incremental_sync(
             // Case 3: Both Local and Remote changed (or first sync with same path differing).
             match (local_snap, entry_exists(remote_entry)) {
                 (Some(ls), Some(re)) => {
-                    let remote_bytes = provider.download_file(&rel_path)?;
-                    let remote_sha = verify_downloaded_sha256(&rel_path, &remote_bytes, &re.sha256)?;
+                    let remote_bytes = match prefetched_remote.remove(&rel_path) {
+                        Some(pre) => pre,
+                        None => {
+                            let remote_key = resolve_download_remote_key(&rel_path, re)?;
+                            let raw = provider.download_file(&remote_key)?;
+                            verify_downloaded_sha256(&rel_path, &raw, &re.sha256)?;
+                            raw
+                        }
+                    };
+                    let remote_sha = sha256_hex(&remote_bytes);
 
                     // 3A. Three-way structural merge for workspace.json (never fall through to plain-text conflict)
                     if rel_path == "workspace.json" {
@@ -564,15 +708,24 @@ pub fn run_incremental_sync(
                         })?;
                         match outcome {
                             StructuralMergeOutcome::Merged(merged_ws, merged_bytes) => {
-                                provider.upload_file(&rel_path, &merged_bytes)?;
+                                let (merged_sha, blob_key) = upload_immutable_blob(
+                                    provider,
+                                    &merged_bytes,
+                                    &mut uploaded_blobs_all_attempts,
+                                )?;
+                                let old_key = entry_remote_key(&rel_path, re);
+                                if old_key != blob_key {
+                                    obsolete_remote_keys.insert(old_key);
+                                }
                                 pending_bases.stage_workspace(merged_ws);
                                 next_files.insert(
                                     rel_path.clone(),
                                     SyncFileEntry {
-                                        sha256: sha256_hex(&merged_bytes),
+                                        sha256: merged_sha,
                                         updated_at: Utc::now(),
                                         size: merged_bytes.len() as u64,
                                         deleted: false,
+                                        remote_key: Some(blob_key),
                                     },
                                 );
                                 merged += 1;
@@ -628,15 +781,24 @@ pub fn run_incremental_sync(
                         })?;
                         match outcome {
                             StructuralMergeOutcome::Merged(merged_book, merged_bytes) => {
-                                provider.upload_file(&rel_path, &merged_bytes)?;
+                                let (merged_sha, blob_key) = upload_immutable_blob(
+                                    provider,
+                                    &merged_bytes,
+                                    &mut uploaded_blobs_all_attempts,
+                                )?;
+                                let old_key = entry_remote_key(&rel_path, re);
+                                if old_key != blob_key {
+                                    obsolete_remote_keys.insert(old_key);
+                                }
                                 pending_bases.stage_book(merged_book);
                                 next_files.insert(
                                     rel_path.clone(),
                                     SyncFileEntry {
-                                        sha256: sha256_hex(&merged_bytes),
+                                        sha256: merged_sha,
                                         updated_at: Utc::now(),
                                         size: merged_bytes.len() as u64,
                                         deleted: false,
+                                        remote_key: Some(blob_key),
                                     },
                                 );
                                 merged += 1;
@@ -686,14 +848,23 @@ pub fn run_incremental_sync(
                         })?;
                         match outcome {
                             StructuralMergeOutcome::Merged(_, merged_bytes) => {
-                                provider.upload_file(&rel_path, &merged_bytes)?;
+                                let (merged_sha, blob_key) = upload_immutable_blob(
+                                    provider,
+                                    &merged_bytes,
+                                    &mut uploaded_blobs_all_attempts,
+                                )?;
+                                let old_key = entry_remote_key(&rel_path, re);
+                                if old_key != blob_key {
+                                    obsolete_remote_keys.insert(old_key);
+                                }
                                 next_files.insert(
                                     rel_path.clone(),
                                     SyncFileEntry {
-                                        sha256: sha256_hex(&merged_bytes),
+                                        sha256: merged_sha,
                                         updated_at: Utc::now(),
                                         size: merged_bytes.len() as u64,
                                         deleted: false,
+                                        remote_key: Some(blob_key),
                                     },
                                 );
                                 merged += 1;
@@ -710,6 +881,9 @@ pub fn run_incremental_sync(
                     }
 
                     // 3D. Content conflict (chapters, outlines, entities, notes, profile, binary assets):
+                    // Validate JSON payload before touching primary files or creating conflict copies.
+                    validate_downloaded_json_if_applicable(&rel_path, &remote_bytes)?;
+
                     // Binary assets (avatar/cover) resolve via LWW without creating unresolvable text conflict files.
                     // Re-read latest local content inside lock; never overwrite fresher live edits.
                     enum ConflictAction {
@@ -791,19 +965,29 @@ pub fn run_incremental_sync(
                                     updated_at: re.updated_at,
                                     size: primary_bytes.len() as u64,
                                     deleted: false,
+                                    remote_key: re.remote_key.clone(),
                                 },
                             );
                             downloaded += 1;
                         }
                         ConflictAction::BinaryLocalPrimary(primary_bytes, updated_at) => {
-                            provider.upload_file(&rel_path, &primary_bytes)?;
+                            let (primary_sha, blob_key) = upload_immutable_blob(
+                                provider,
+                                &primary_bytes,
+                                &mut uploaded_blobs_all_attempts,
+                            )?;
+                            let old_key = entry_remote_key(&rel_path, re);
+                            if old_key != blob_key {
+                                obsolete_remote_keys.insert(old_key);
+                            }
                             next_files.insert(
                                 rel_path.clone(),
                                 SyncFileEntry {
-                                    sha256: sha256_hex(&primary_bytes),
+                                    sha256: primary_sha,
                                     updated_at,
                                     size: primary_bytes.len() as u64,
                                     deleted: false,
+                                    remote_key: Some(blob_key),
                                 },
                             );
                             uploaded += 1;
@@ -817,19 +1001,29 @@ pub fn run_incremental_sync(
                                     updated_at: re.updated_at,
                                     size: primary_bytes.len() as u64,
                                     deleted: false,
+                                    remote_key: re.remote_key.clone(),
                                 },
                             );
                             conflicts_created += 1;
                         }
                         ConflictAction::ResolvedLocalPrimary(primary_bytes, updated_at) => {
-                            provider.upload_file(&rel_path, &primary_bytes)?;
+                            let (primary_sha, blob_key) = upload_immutable_blob(
+                                provider,
+                                &primary_bytes,
+                                &mut uploaded_blobs_all_attempts,
+                            )?;
+                            let old_key = entry_remote_key(&rel_path, re);
+                            if old_key != blob_key {
+                                obsolete_remote_keys.insert(old_key);
+                            }
                             next_files.insert(
                                 rel_path.clone(),
                                 SyncFileEntry {
-                                    sha256: sha256_hex(&primary_bytes),
+                                    sha256: primary_sha,
                                     updated_at,
                                     size: primary_bytes.len() as u64,
                                     deleted: false,
+                                    remote_key: Some(blob_key),
                                 },
                             );
                             remote_mutated = true;
@@ -845,9 +1039,9 @@ pub fn run_incremental_sync(
                         skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                         continue;
                     };
-                    let actual_sha = sha256_hex(&bytes);
                     let actual_size = bytes.len() as u64;
-                    provider.upload_file(&rel_path, &bytes)?;
+                    let (actual_sha, blob_key) =
+                        upload_immutable_blob(provider, &bytes, &mut uploaded_blobs_all_attempts)?;
                     pending_bases.stage_from_bytes(&rel_path, &bytes);
                     next_files.insert(
                         rel_path.clone(),
@@ -856,6 +1050,7 @@ pub fn run_incremental_sync(
                             updated_at: actual_updated_at,
                             size: actual_size,
                             deleted: false,
+                            remote_key: Some(blob_key),
                         },
                     );
                     uploaded += 1;
@@ -863,9 +1058,17 @@ pub fn run_incremental_sync(
                 }
                 // Local was deleted, remote was modified -> restore remote copy only if still absent locally.
                 (None, Some(re)) => {
-                    let bytes = provider.download_file(&rel_path)?;
-                    let actual_sha = verify_downloaded_sha256(&rel_path, &bytes, &re.sha256)?;
-                    validate_downloaded_json_if_applicable(&rel_path, &bytes)?;
+                    let bytes = match prefetched_remote.remove(&rel_path) {
+                        Some(pre) => pre,
+                        None => {
+                            let remote_key = resolve_download_remote_key(&rel_path, re)?;
+                            let raw = provider.download_file(&remote_key)?;
+                            verify_downloaded_sha256(&rel_path, &raw, &re.sha256)?;
+                            validate_downloaded_json_if_applicable(&rel_path, &raw)?;
+                            raw
+                        }
+                    };
+                    let actual_sha = sha256_hex(&bytes);
                     let abs = rel_to_abs(store.root(), &rel_path)?;
                     match write_synced_file_if_unchanged(
                         store,
@@ -884,6 +1087,7 @@ pub fn run_incremental_sync(
                                     updated_at: re.updated_at,
                                     size: bytes.len() as u64,
                                     deleted: false,
+                                    remote_key: re.remote_key.clone(),
                                 },
                             );
                             downloaded += 1;
@@ -931,9 +1135,18 @@ pub fn run_incremental_sync(
             remote_etag
         };
 
-        // Manifest CAS committed; now safely delete obsolete remote objects.
-        for del_rel in deferred_remote_deletes {
-            let _ = provider.delete_file(&del_rel);
+        // Manifest CAS committed; safely garbage-collect replaced/deleted or orphaned retry blobs
+        // that are no longer referenced by any active entry in `next_manifest`.
+        let referenced_keys: BTreeSet<String> = next_manifest
+            .files
+            .iter()
+            .filter(|(_, e)| !e.deleted)
+            .map(|(p, e)| entry_remote_key(p, e))
+            .collect();
+        for key in obsolete_remote_keys.union(&uploaded_blobs_all_attempts) {
+            if !referenced_keys.contains(key) {
+                let _ = provider.delete_file(key);
+            }
         }
 
         pending_bases.commit(store);

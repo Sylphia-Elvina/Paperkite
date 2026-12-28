@@ -16,14 +16,14 @@
 | `books/<bookId>/entities/<entityId>.json`                                                                         | `EntityCard` (`src-tauri/src/models/entity.rs`)                                                    | `schemaVersion`, `id`, `icon`, `name`, `aliases[]`, `highlightEnabled`, `colorToken`, `summaryFields[]`, `detailMarkdown`, `tags[]`, `order?`, `extensions`                                                                           |
 | `books/<bookId>/notes/<noteId>.json` | `NoteItem` (`src-tauri/src/models/note.rs`) | `schemaVersion`, `id`, `scope`（仅 `Book`）, `bookId`, `title`, `tags[]`, `order?`, `content`, `extensions` |
 | `books/<bookId>/stats/daily-stats.json` | `DailyStatsLog` (`src-tauri/src/models/stats.rs`) | `schemaVersion`, `entries[]` (`date`, `netWords`, `totalWords`, `activeSeconds`), `extensions` |
-| `books/<bookId>/**/*.conflict.<tag>.<ts>.*` | `ConflictItem` (`src-tauri/src/sync/conflict.rs`) | 同步冲突副本（不上传云端），保留较新版为主文件，经 Diff 合并后自动删除并在解决前为章节/大纲/笔记生成 `pre-conflict-resolve` 快照 |
+| `books/<bookId>/**/*.conflict.<tag>.<ts>.*` | `ConflictItem` (`src-tauri/src/sync/conflict.rs`) | 同步冲突副本（不上传云端），保留较新版为主文件，附带 `targetMissing` 与 `readError` 标记，支持 Diff 合并（解决前生成快照并校验父书存活）或经 `discard_conflict` 直接丢弃 |
 | `.paperkite/snapshots/<bookId>/{<chapterId>, outlines/<scopeKey>, notes/<noteId>}/{index.json, <snapId>.json.gz}` | `SnapshotIndex` / `SnapshotRecord` (`src-tauri/src/storage/snapshot.rs`) | 全文档（章节/大纲/笔记）本地快照：`index.json` 独立元信息索引 + `flate2` gzip 压缩正文（兼容旧 `.json`），每文档手动 20 份 + 自动/系统 30 份独立配额 |
 | `trash/<trashId>/meta.json` | `TrashItem` (`src-tauri/src/storage/trash.rs`) | `schemaVersion`, `id`, `kind` (`Book`/`Chapter`/`Entity`/`Note`), `title`, `bookId?`, `deletedAt` |
 | `.paperkite/trash-config.json` | `TrashConfig` (`src-tauri/src/storage/trash.rs`) | `schemaVersion`, `autoPurgeDays`（`0`/`7`/`15`/`30`/`90`，默认 `30`，仅本机） |
 | `.paperkite/export-prefs.json` & `<appDataDir>/exports-staging/` | `ExportPrefs` (`src-tauri/src/transfer/staging.rs`) | `schemaVersion`, `lastExportDir?`（桌面端上次导出目录记忆）与双端导出临时暂存目录（仅本机） |
 | `*.paperkite.zip` 内 `manifest.json` | `BundleManifest` (`src-tauri/src/transfer/bundle.rs`) | `schemaVersion`（校验 `<= SCHEMA_VERSION`）, `format` (`"paperkite-book-bundle"`), `book`, `volumes[]`, `chapters[]`, `bookOutlines[]`, `volumeOutlines[]`, `chapterOutlines[]`, 可选 `coverEntry` / `entitiesJsonEntry` / `notesJsonEntry` |
 | `<appDataDir>/logs/paperkite.log*` | `AppLogger` / `LogInfo` (`src-tauri/src/logging.rs`) | 独立运行错误日志（`1 MiB` × 4 份硬上限 `4 MiB`，截断 + 10s 去重，仅本机） |
-| `sync-manifest.json`, `.paperkite/sync-state.json`, `.paperkite/sync-bases/{workspace.json, <bookId>.json}` | `SyncManifest` / `LocalSyncState` / `WorkspaceIndex` / `BookMeta` (`src-tauri/src/models/sync.rs`, `src-tauri/src/sync/config.rs`, `src-tauri/src/storage/mod.rs`) | `schemaVersion`, `rev`, `updatedAt`, `files`, 本机基线与退避状态，以及工作区与按书保存的 `workspace.json`/`book.json` 上次同步基线 |
+| `sync-manifest.json`, `blobs/<sha256>`, `.paperkite/sync-state.json`, `.paperkite/sync-bases/{workspace.json, <bookId>.json}` | `SyncManifest` / `SyncFileEntry` / `LocalSyncState` (`src-tauri/src/models/sync.rs`, `src-tauri/src/sync/config.rs`, `src-tauri/src/storage/mod.rs`) | `schemaVersion`, `rev`, `updatedAt`, `files`（含可选内容寻址 `remoteKey?: "blobs/<sha256>"`）, 本机基线与退避状态，以及工作区与按书保存的三方合并基线 |
 | `.paperkite/sync-config.json` & `.paperkite/device.json`                                                          | `SyncConfig` / `DeviceInfo` (`src-tauri/src/sync/config.rs`)                                       | WebDAV 连接参数（不含密码）与设备 ID；密码仅存系统凭证库                                                                                                                                                                                                     |
 
 ---
@@ -40,7 +40,7 @@
 
 ---
 
-## 3. Tauri IPC Commands 清单（81 个）
+## 3. Tauri IPC Commands 清单（83 个）
 
 > 前端统一经 `src/api/tauri.ts` 强类型调用；Rust 按业务域拆分在 `src-tauri/src/commands/{system,workspace,catalog,content,snapshot,trash,search,transfer,sync}.rs` 并统一经 `src-tauri/src/lib.rs` 注册，命令返回边界统一落错日志且错误序列化为 `{ code, message }`。
 
@@ -55,4 +55,4 @@
 | **Snapshot** | `list_snapshots`, `read_snapshot`, `create_manual_snapshot`, `create_system_snapshot`, `restore_snapshot`, `delete_snapshot` | 章节/大纲/笔记全文档快照列表（索引加速）、读取解压、手动留档、批量操作前系统快照留档（归入自动配额）、恢复前兜底留档与单条手动删除 |
 | **Trash** | `list_trash`, `restore_trash_item`, `purge_trash_item`, `empty_trash`, `get_trash_config`, `set_trash_config` | 软删除回收站查看/还原/清理与本地自动清理保留天数配置 |
 | **Search & Transfer** | `search_workspace`, `search_book`, `replace_in_book`, `preview_import_txt`, `execute_import_txt`, `export_book`, `export_and_save`, `preview_import_book_bundle`, `execute_import_book_bundle`, `preview_import_entities`, `execute_import_entities`, `preview_import_outlines`, `execute_import_outlines`, `preview_import_notes`, `execute_import_notes` | 全库检索、书内多命中检索与按勾选文档批量替换、正则分章导入、双端原生路径导出（TXT/MD/整书 `.zip` 书包）以及设定/大纲/笔记结构化导入预览与执行 |
-| **Sync & Conflict** | `get_sync_config`, `save_sync_config`, `test_sync_connection`, `trigger_sync`, `get_sync_status`, `list_conflicts`, `resolve_conflict` | WebDAV 配置、连接测试、增量同步、状态查询、冲突列表与 Diff 解决 |
+| **Sync & Conflict** | `get_sync_config`, `save_sync_config`, `test_sync_connection`, `trigger_sync`, `get_sync_status`, `reset_sync_baseline`, `list_conflicts`, `resolve_conflict`, `discard_conflict` | WebDAV 配置、连接测试、增量同步、状态查询、本地同步基线重置、冲突列表、Diff 解决与孤立冲突丢弃 |

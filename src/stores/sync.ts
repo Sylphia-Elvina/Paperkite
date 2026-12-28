@@ -302,6 +302,18 @@ export const useSyncStore = defineStore("sync", () => {
     scheduleAutoSync(true);
   }
 
+  async function discardConflict(conflictId: string) {
+    await api.discardConflict(conflictId);
+    await refreshStatusAndConflicts();
+  }
+
+  async function resetSyncBaseline() {
+    await api.resetSyncBaseline();
+    lastSyncedAt.value = null;
+    lastError.value = null;
+    await refreshStatusAndConflicts();
+  }
+
   function clearScheduledSync() {
     if (debounceTimer !== null) {
       window.clearTimeout(debounceTimer);
@@ -336,6 +348,8 @@ export const useSyncStore = defineStore("sync", () => {
     triggerSync,
     syncBeforeLeave,
     resolveConflict,
+    discardConflict,
+    resetSyncBaseline,
     clearScheduledSync,
   };
 });

@@ -404,6 +404,7 @@ async function handleDelete() {
     saver.reset("saved");
     emit("deleted");
   } catch (err) {
+    if (!isDeleted) saver.resume();
     ws.errorMessage = formatErrorMessage(err);
   }
 }
@@ -420,6 +421,10 @@ onMounted(() => {
       onAbandon: () => {
         isDeleted = true;
         saver.reset("saved");
+      },
+      waitForInFlight: () => saver.waitForInFlight(),
+      onResume: () => {
+        if (!isDeleted) saver.resume();
       },
     },
   );

@@ -79,14 +79,25 @@ async function handleCreateBook() {
   }
 }
 
+let editLoadSeq = 0;
+
+function handleOpenBook(bookId: string) {
+  void ws.openBookInTab(bookId).catch((err) => ws.setError(err));
+}
+
 async function openEditBook(book: BookSummary) {
+  const seq = ++editLoadSeq;
   editingBook.value = book;
   editTitle.value = book.title;
+  editSummary.value = "";
   try {
     const full = await api.getBookTree(book.id);
+    if (seq !== editLoadSeq || editingBook.value?.id !== book.id) return;
     editSummary.value = full.summary;
   } catch {
-    editSummary.value = "";
+    if (seq === editLoadSeq && editingBook.value?.id === book.id) {
+      editSummary.value = "";
+    }
   }
 }
 
@@ -301,7 +312,7 @@ function openImportModal() {
           class="book-card"
           @contextmenu="handleBookContextMenu($event, book, idx)"
         >
-          <div class="cover-box" @click="ws.openBookInTab(book.id)">
+          <div class="cover-box" @click="handleOpenBook(book.id)">
             <img
               v-if="ws.bookCoverUrls[book.id]"
               :src="ws.bookCoverUrls[book.id]"
@@ -326,7 +337,7 @@ function openImportModal() {
             </button>
           </div>
 
-          <div class="book-meta" @click="ws.openBookInTab(book.id)">
+          <div class="book-meta" @click="handleOpenBook(book.id)">
             <div class="book-title" :title="book.title">{{ book.title }}</div>
             <div class="book-words">{{ (book.totalWords ?? 0).toLocaleString() }}字</div>
           </div>

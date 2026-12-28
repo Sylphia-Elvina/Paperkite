@@ -54,6 +54,7 @@ const { onStageTouchStart, onStageTouchMove, onStageTouchEnd } = useMobileEdgeSw
 
 const chapterTitleDraft = ref("");
 const novelEditorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
+const leftDrawerRef = ref<InstanceType<typeof MobileLeftDrawer> | null>(null);
 const canUndo = ref(false);
 const canRedo = ref(false);
 const cursorEntityHit = ref<EntityCursorPayload | null>(null);
@@ -213,8 +214,10 @@ async function handleExitChapterToHub() {
   }
 }
 
-function openCurrentChapterOutlineInDrawer() {
+async function openCurrentChapterOutlineInDrawer() {
   if (!ws.currentChapter) return;
+  const ok = await ws.flushPendingSaves();
+  if (!ok || !ws.currentChapter) return;
   ui.openMobileLeftDetail({
     kind: "outline",
     scope: { chapter: { chapterId: ws.currentChapter.id } },
@@ -250,6 +253,11 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
   cursorEntityHit.value = payload;
   emit("entity-cursor-hit", payload);
 }
+
+defineExpose({
+  handleBackFromDrawerDetail: () => leftDrawerRef.value?.handleBackFromDrawerDetail(),
+  handleCloseDrawer: () => leftDrawerRef.value?.handleCloseDrawer(),
+});
 </script>
 
 <template>
@@ -444,6 +452,7 @@ function handleCursorEntityHit(payload: EntityCursorPayload | null) {
 
     <!-- Android Swipe-Right Left Drawer -->
     <MobileLeftDrawer
+      ref="leftDrawerRef"
       @open-conflict="(chId) => emit('open-conflict', chId)"
       @open-snapshots="(req) => emit('open-snapshots', req)"
     />

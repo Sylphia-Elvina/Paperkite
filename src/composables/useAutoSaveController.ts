@@ -19,6 +19,8 @@ export interface AutoSaveController {
   markDirty: (schedule?: boolean) => void;
   saveNow: () => Promise<boolean>;
   flush: () => Promise<boolean>;
+  waitForInFlight: () => Promise<void>;
+  resume: () => void;
   reset: (nextState?: AutoSaveState) => void;
   cancel: () => void;
 }
@@ -111,6 +113,9 @@ export function useAutoSaveController<TSnapshot>(
         clearTimer();
         if (options.canSave && !options.canSave()) {
           succeeded = editVersion.value <= savedVersion.value && !lastSaveFailed.value;
+          if (!succeeded) {
+            setState("dirty");
+          }
           break;
         }
         const capturedVersion = editVersion.value;
@@ -167,6 +172,26 @@ export function useAutoSaveController<TSnapshot>(
     return true;
   }
 
+  async function waitForInFlight(): Promise<void> {
+    while (inFlightPromise) {
+      await inFlightPromise;
+    }
+  }
+
+  function resume() {
+    if (
+      timer === null &&
+      inFlightPromise === null &&
+      (editVersion.value > savedVersion.value || lastSaveFailed.value) &&
+      (!options.canSave || options.canSave())
+    ) {
+      timer = window.setTimeout(() => {
+        timer = null;
+        void saveNow();
+      }, delayMs);
+    }
+  }
+
   function reset(nextState: AutoSaveState = "saved") {
     clearTimer();
     resetVersion += 1;
@@ -187,6 +212,8 @@ export function useAutoSaveController<TSnapshot>(
     markDirty,
     saveNow,
     flush,
+    waitForInFlight,
+    resume,
     reset,
     cancel,
   };
