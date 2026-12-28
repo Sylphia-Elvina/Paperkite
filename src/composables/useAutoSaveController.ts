@@ -15,11 +15,13 @@ export interface AutoSaveController {
   saveState: Ref<AutoSaveState>;
   editVersion: Readonly<Ref<number>>;
   isDirty: ComputedRef<boolean>;
+  isSuspended: Readonly<Ref<boolean>>;
   hasPending: () => boolean;
   markDirty: (schedule?: boolean) => void;
   saveNow: () => Promise<boolean>;
   flush: () => Promise<boolean>;
   waitForInFlight: () => Promise<void>;
+  suspend: () => void;
   resume: () => void;
   reset: (nextState?: AutoSaveState) => void;
   cancel: () => void;
@@ -37,6 +39,7 @@ export function useAutoSaveController<TSnapshot>(
   const editVersion = ref(0);
   const savedVersion = ref(0);
   const lastSaveFailed = ref(false);
+  const suspended = ref(false);
 
   let resetVersion = 0;
   let timer: number | null = null;
@@ -79,7 +82,7 @@ export function useAutoSaveController<TSnapshot>(
       setState("dirty");
     }
     clearTimer();
-    if (schedule && (!options.canSave || options.canSave())) {
+    if (!suspended.value && schedule && (!options.canSave || options.canSave())) {
       timer = window.setTimeout(() => {
         timer = null;
         void saveNow();
@@ -97,6 +100,10 @@ export function useAutoSaveController<TSnapshot>(
       await inFlightPromise;
     }
 
+    if (suspended.value) {
+      return true;
+    }
+
     if (editVersion.value <= savedVersion.value && !lastSaveFailed.value) {
       setState("saved");
       return true;
@@ -111,6 +118,9 @@ export function useAutoSaveController<TSnapshot>(
       let succeeded = true;
       while (editVersion.value > savedVersion.value || lastSaveFailed.value) {
         clearTimer();
+        if (suspended.value) {
+          break;
+        }
         if (options.canSave && !options.canSave()) {
           succeeded = editVersion.value <= savedVersion.value && !lastSaveFailed.value;
           if (!succeeded) {
@@ -166,6 +176,9 @@ export function useAutoSaveController<TSnapshot>(
     while (inFlightPromise) {
       await inFlightPromise;
     }
+    if (suspended.value) {
+      return true;
+    }
     if (editVersion.value > savedVersion.value || lastSaveFailed.value) {
       return saveNow();
     }
@@ -178,7 +191,13 @@ export function useAutoSaveController<TSnapshot>(
     }
   }
 
+  function suspend() {
+    suspended.value = true;
+    clearTimer();
+  }
+
   function resume() {
+    suspended.value = false;
     if (
       timer === null &&
       inFlightPromise === null &&
@@ -194,6 +213,7 @@ export function useAutoSaveController<TSnapshot>(
 
   function reset(nextState: AutoSaveState = "saved") {
     clearTimer();
+    suspended.value = false;
     resetVersion += 1;
     savedVersion.value = editVersion.value;
     lastSaveFailed.value = false;
@@ -208,11 +228,13 @@ export function useAutoSaveController<TSnapshot>(
     saveState,
     editVersion: readonly(editVersion),
     isDirty,
+    isSuspended: readonly(suspended),
     hasPending,
     markDirty,
     saveNow,
     flush,
     waitForInFlight,
+    suspend,
     resume,
     reset,
     cancel,

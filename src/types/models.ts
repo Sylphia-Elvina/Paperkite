@@ -446,6 +446,17 @@ export interface SyncStatusSnapshot {
   nextRetryAfter: string | null;
 }
 
+export interface PruneRemoteBlobsReport {
+  scanned: number;
+  referenced: number;
+  deleted: number;
+  freedBytes: number;
+  skippedRecent: number;
+  skippedUnknownTime: number;
+  failed: number;
+  graceHours: number;
+}
+
 export type ConflictKind = "chapter" | "outline" | "entity" | "note" | "other";
 
 export interface ConflictItem {

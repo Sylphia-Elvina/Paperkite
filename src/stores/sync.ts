@@ -4,6 +4,7 @@ import { api, isTauriRuntime } from "@/api/tauri";
 import { formatErrorMessage } from "@/utils/error";
 import type {
   ConflictItem,
+  PruneRemoteBlobsReport,
   SaveSyncConfigInput,
   SyncConfigView,
   SyncConnectionTestResult,
@@ -41,6 +42,8 @@ export const useSyncStore = defineStore("sync", () => {
   let lastRunFailed = false;
   let inFlightSyncPromise: Promise<SyncReport | null> | null = null;
   let afterRemoteChangeCb: (() => Promise<void>) | null = null;
+  const autoSyncPauseDepth = ref(0);
+  const autoSyncPaused = computed(() => autoSyncPauseDepth.value > 0);
 
   const isConfigured = computed(
     () => Boolean(config.value?.enabled && config.value?.endpoint && config.value?.username),
@@ -144,6 +147,7 @@ export const useSyncStore = defineStore("sync", () => {
 
   function scheduleAutoSync(immediate = false) {
     if (!isTauriRuntime()) return;
+    if (autoSyncPauseDepth.value > 0) return;
     const cfg = config.value;
     if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
     if (!dirtySinceLastSync.value) return;
@@ -224,6 +228,7 @@ export const useSyncStore = defineStore("sync", () => {
         syncing.value = false;
         inFlightSyncPromise = null;
         if (
+          autoSyncPauseDepth.value === 0 &&
           localChangeVersion.value > syncedVersion.value &&
           config.value?.enabled &&
           config.value?.autoSync &&
@@ -314,6 +319,32 @@ export const useSyncStore = defineStore("sync", () => {
     await refreshStatusAndConflicts();
   }
 
+  async function pruneRemoteBlobs(graceHours?: number): Promise<PruneRemoteBlobsReport> {
+    return api.pruneRemoteBlobs(graceHours);
+  }
+
+  function pauseAutoSync() {
+    autoSyncPauseDepth.value += 1;
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  }
+
+  function resumeAutoSync() {
+    if (autoSyncPauseDepth.value <= 0) return;
+    autoSyncPauseDepth.value -= 1;
+    if (
+      autoSyncPauseDepth.value === 0 &&
+      dirtySinceLastSync.value &&
+      config.value?.enabled &&
+      config.value?.autoSync &&
+      config.value?.hasPassword
+    ) {
+      scheduleAutoSync(false);
+    }
+  }
+
   function clearScheduledSync() {
     if (debounceTimer !== null) {
       window.clearTimeout(debounceTimer);
@@ -335,6 +366,7 @@ export const useSyncStore = defineStore("sync", () => {
     lastSyncedAt,
     dirtySinceLastSync,
     manualCooldownActive,
+    autoSyncPaused,
     isConfigured,
     conflictCount,
     uiState,
@@ -350,6 +382,9 @@ export const useSyncStore = defineStore("sync", () => {
     resolveConflict,
     discardConflict,
     resetSyncBaseline,
+    pruneRemoteBlobs,
+    pauseAutoSync,
+    resumeAutoSync,
     clearScheduledSync,
   };
 });

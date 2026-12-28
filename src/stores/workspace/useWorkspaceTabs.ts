@@ -289,6 +289,15 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
     const nextList = latestList.filter((t) => t.key !== tabKey);
 
     if (stillClosingActive) {
+      if (
+        options?.skipFlush &&
+        deps.currentChapterId?.value &&
+        tabKey === `chapter:${deps.currentChapterId.value}`
+      ) {
+        // Clear deleted chapter draft state BEFORE switching to the next chapter tab so
+        // selectChapter() cannot resurrect the deleted chapter via a leave flush.
+        deps.clearActiveChapterState();
+      }
       if (nextList.length > 0) {
         const nextTab = nextList[Math.min(latestIdx, nextList.length - 1)];
         if (nextTab.kind === "chapter" && deps.currentChapterId?.value !== nextTab.id) {

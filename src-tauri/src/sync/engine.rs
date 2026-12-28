@@ -54,22 +54,13 @@ fn resolve_download_remote_key(rel_path: &str, entry: &SyncFileEntry) -> Paperki
     }
 }
 
-fn entry_remote_key(rel_path: &str, entry: &SyncFileEntry) -> String {
-    entry
-        .remote_key
-        .clone()
-        .unwrap_or_else(|| rel_path.to_string())
-}
-
 fn upload_immutable_blob(
     provider: &dyn SyncProvider,
     bytes: &[u8],
-    uploaded_blobs: &mut BTreeSet<String>,
 ) -> PaperkiteResult<(String, String)> {
     let sha = sha256_hex(bytes);
     let blob_key = format!("blobs/{sha}");
     provider.upload_file(&blob_key, bytes)?;
-    uploaded_blobs.insert(blob_key.clone());
     Ok((sha, blob_key))
 }
 
@@ -384,7 +375,12 @@ pub fn run_incremental_sync(
     provider: &dyn SyncProvider,
     device_id: &str,
 ) -> PaperkiteResult<SyncReport> {
-    let mut uploaded_blobs_all_attempts: BTreeSet<String> = BTreeSet::new();
+    let mut total_downloaded = 0usize;
+    let mut total_uploaded = 0usize;
+    let mut total_deleted_local = 0usize;
+    let mut total_deleted_remote = 0usize;
+    let mut total_merged = 0usize;
+    let mut total_conflicts_created = 0usize;
 
     for attempt in 0..MAX_MANIFEST_CAS_RETRIES {
         let mut local_state = store.load_sync_state()?;
@@ -398,12 +394,15 @@ pub fn run_incremental_sync(
             None => (None, None),
         };
         let manifest_missing_remotely = remote_manifest_opt.is_none();
+        let remote_manifest_empty = remote_manifest_opt
+            .as_ref()
+            .is_some_and(|m| m.files.is_empty());
 
-        if manifest_missing_remotely
+        if (manifest_missing_remotely || remote_manifest_empty)
             && base_manifest.files.values().any(|entry| !entry.deleted)
         {
             return Err(PaperkiteError::Sync(
-                "远端同步清单 (sync-manifest.json) 缺失，为防止误删本地书库已中止同步；如确认需重新建链，请在同步设置中「重置本地同步基线」后重试"
+                "远端同步清单 (sync-manifest.json) 缺失或为空，为防止误删本地书库已中止同步；如确认需重新建链，请在同步设置中「重置本地同步基线」后重试"
                     .into(),
             ));
         }
@@ -438,8 +437,6 @@ pub fn run_incremental_sync(
         // Defer persisting local 3-way merge baselines until `put_manifest` commits so 412 CAS retries
         // still see the true last-synced baseline instead of uncommitted attempt data.
         let mut pending_bases = PendingSyncBases::default();
-        // Collect replaced/deleted remote object keys; only garbage-collect unreferenced keys after CAS succeeds.
-        let mut obsolete_remote_keys: BTreeSet<String> = BTreeSet::new();
         let mut downloaded = 0usize;
         let mut uploaded = 0usize;
         let mut deleted_local = 0usize;
@@ -611,14 +608,7 @@ pub fn run_incremental_sync(
                             continue;
                         };
                         let actual_size = bytes.len() as u64;
-                        let (actual_sha, blob_key) =
-                            upload_immutable_blob(provider, &bytes, &mut uploaded_blobs_all_attempts)?;
-                        if let Some(prev_re) = entry_exists(remote_entry) {
-                            let old_key = entry_remote_key(&rel_path, prev_re);
-                            if old_key != blob_key {
-                                obsolete_remote_keys.insert(old_key);
-                            }
-                        }
+                        let (actual_sha, blob_key) = upload_immutable_blob(provider, &bytes)?;
                         pending_bases.stage_from_bytes(&rel_path, &bytes);
                         next_files.insert(
                             rel_path.clone(),
@@ -639,9 +629,6 @@ pub fn run_incremental_sync(
                         if abs.exists() {
                             skipped_base_overrides.insert(rel_path.clone(), base_entry.cloned());
                             continue;
-                        }
-                        if let Some(prev_re) = entry_exists(remote_entry) {
-                            obsolete_remote_keys.insert(entry_remote_key(&rel_path, prev_re));
                         }
                         pending_bases.stage_remove_book(&rel_path);
                         next_files.insert(
@@ -708,15 +695,8 @@ pub fn run_incremental_sync(
                         })?;
                         match outcome {
                             StructuralMergeOutcome::Merged(merged_ws, merged_bytes) => {
-                                let (merged_sha, blob_key) = upload_immutable_blob(
-                                    provider,
-                                    &merged_bytes,
-                                    &mut uploaded_blobs_all_attempts,
-                                )?;
-                                let old_key = entry_remote_key(&rel_path, re);
-                                if old_key != blob_key {
-                                    obsolete_remote_keys.insert(old_key);
-                                }
+                                let (merged_sha, blob_key) =
+                                    upload_immutable_blob(provider, &merged_bytes)?;
                                 pending_bases.stage_workspace(merged_ws);
                                 next_files.insert(
                                     rel_path.clone(),
@@ -781,15 +761,8 @@ pub fn run_incremental_sync(
                         })?;
                         match outcome {
                             StructuralMergeOutcome::Merged(merged_book, merged_bytes) => {
-                                let (merged_sha, blob_key) = upload_immutable_blob(
-                                    provider,
-                                    &merged_bytes,
-                                    &mut uploaded_blobs_all_attempts,
-                                )?;
-                                let old_key = entry_remote_key(&rel_path, re);
-                                if old_key != blob_key {
-                                    obsolete_remote_keys.insert(old_key);
-                                }
+                                let (merged_sha, blob_key) =
+                                    upload_immutable_blob(provider, &merged_bytes)?;
                                 pending_bases.stage_book(merged_book);
                                 next_files.insert(
                                     rel_path.clone(),
@@ -848,15 +821,8 @@ pub fn run_incremental_sync(
                         })?;
                         match outcome {
                             StructuralMergeOutcome::Merged(_, merged_bytes) => {
-                                let (merged_sha, blob_key) = upload_immutable_blob(
-                                    provider,
-                                    &merged_bytes,
-                                    &mut uploaded_blobs_all_attempts,
-                                )?;
-                                let old_key = entry_remote_key(&rel_path, re);
-                                if old_key != blob_key {
-                                    obsolete_remote_keys.insert(old_key);
-                                }
+                                let (merged_sha, blob_key) =
+                                    upload_immutable_blob(provider, &merged_bytes)?;
                                 next_files.insert(
                                     rel_path.clone(),
                                     SyncFileEntry {
@@ -971,15 +937,8 @@ pub fn run_incremental_sync(
                             downloaded += 1;
                         }
                         ConflictAction::BinaryLocalPrimary(primary_bytes, updated_at) => {
-                            let (primary_sha, blob_key) = upload_immutable_blob(
-                                provider,
-                                &primary_bytes,
-                                &mut uploaded_blobs_all_attempts,
-                            )?;
-                            let old_key = entry_remote_key(&rel_path, re);
-                            if old_key != blob_key {
-                                obsolete_remote_keys.insert(old_key);
-                            }
+                            let (primary_sha, blob_key) =
+                                upload_immutable_blob(provider, &primary_bytes)?;
                             next_files.insert(
                                 rel_path.clone(),
                                 SyncFileEntry {
@@ -1007,15 +966,8 @@ pub fn run_incremental_sync(
                             conflicts_created += 1;
                         }
                         ConflictAction::ResolvedLocalPrimary(primary_bytes, updated_at) => {
-                            let (primary_sha, blob_key) = upload_immutable_blob(
-                                provider,
-                                &primary_bytes,
-                                &mut uploaded_blobs_all_attempts,
-                            )?;
-                            let old_key = entry_remote_key(&rel_path, re);
-                            if old_key != blob_key {
-                                obsolete_remote_keys.insert(old_key);
-                            }
+                            let (primary_sha, blob_key) =
+                                upload_immutable_blob(provider, &primary_bytes)?;
                             next_files.insert(
                                 rel_path.clone(),
                                 SyncFileEntry {
@@ -1040,8 +992,7 @@ pub fn run_incremental_sync(
                         continue;
                     };
                     let actual_size = bytes.len() as u64;
-                    let (actual_sha, blob_key) =
-                        upload_immutable_blob(provider, &bytes, &mut uploaded_blobs_all_attempts)?;
+                    let (actual_sha, blob_key) = upload_immutable_blob(provider, &bytes)?;
                     pending_bases.stage_from_bytes(&rel_path, &bytes);
                     next_files.insert(
                         rel_path.clone(),
@@ -1101,6 +1052,13 @@ pub fn run_incremental_sync(
             }
         }
 
+        total_downloaded += downloaded;
+        total_uploaded += uploaded;
+        total_deleted_local += deleted_local;
+        total_deleted_remote += deleted_remote;
+        total_merged += merged;
+        total_conflicts_created += conflicts_created;
+
         let now = Utc::now();
         let should_put_manifest = remote_mutated || manifest_missing_remotely || remote_manifest.rev == 0;
         let next_rev = if should_put_manifest {
@@ -1135,20 +1093,6 @@ pub fn run_incremental_sync(
             remote_etag
         };
 
-        // Manifest CAS committed; safely garbage-collect replaced/deleted or orphaned retry blobs
-        // that are no longer referenced by any active entry in `next_manifest`.
-        let referenced_keys: BTreeSet<String> = next_manifest
-            .files
-            .iter()
-            .filter(|(_, e)| !e.deleted)
-            .map(|(p, e)| entry_remote_key(p, e))
-            .collect();
-        for key in obsolete_remote_keys.union(&uploaded_blobs_all_attempts) {
-            if !referenced_keys.contains(key) {
-                let _ = provider.delete_file(key);
-            }
-        }
-
         pending_bases.commit(store);
 
         let mut next_base_manifest = next_manifest;
@@ -1170,32 +1114,34 @@ pub fn run_incremental_sync(
         local_state.next_retry_after = None;
         store.save_sync_state(&local_state)?;
 
-        let status = if conflicts_created > 0 {
+        let status = if total_conflicts_created > 0 {
             "conflict"
         } else {
             "synced"
         };
-        let message = if conflicts_created > 0 {
-            format!("同步完成，检测到 {conflicts_created} 处冲突已保留副本")
-        } else if downloaded == 0
-            && uploaded == 0
-            && merged == 0
-            && deleted_local == 0
-            && deleted_remote == 0
+        let message = if total_conflicts_created > 0 {
+            format!("同步完成，检测到 {total_conflicts_created} 处冲突已保留副本")
+        } else if total_downloaded == 0
+            && total_uploaded == 0
+            && total_merged == 0
+            && total_deleted_local == 0
+            && total_deleted_remote == 0
         {
             "已是最新".to_string()
         } else {
-            format!("同步完成：拉取 {downloaded}、推送 {uploaded}、合并 {merged}")
+            format!(
+                "同步完成：拉取 {total_downloaded}、推送 {total_uploaded}、合并 {total_merged}"
+            )
         };
 
         return Ok(SyncReport {
             status: status.to_string(),
-            downloaded,
-            uploaded,
-            deleted_local,
-            deleted_remote,
-            merged,
-            conflicts_created,
+            downloaded: total_downloaded,
+            uploaded: total_uploaded,
+            deleted_local: total_deleted_local,
+            deleted_remote: total_deleted_remote,
+            merged: total_merged,
+            conflicts_created: total_conflicts_created,
             rev: next_rev,
             synced_at: now,
             message,

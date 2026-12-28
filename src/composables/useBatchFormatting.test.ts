@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useBatchFormatting } from "./useBatchFormatting";
 import { useDialogStore } from "@/stores/dialog";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { BookMeta, NoteItem } from "@/types/models";
 
@@ -15,6 +16,7 @@ const apiMocks = vi.hoisted(() => ({
   getWorkspace: vi.fn(),
   listNotes: vi.fn(),
   saveNote: vi.fn(),
+  writeClientLog: vi.fn(async () => {}),
 }));
 
 vi.mock("@/api/tauri", () => ({
@@ -45,7 +47,9 @@ function makeBook(): BookMeta {
         hasConflict: false,
       },
     ],
-    bookOutlines: [],
+    bookOutlines: [
+      { id: "bo_1", title: "总纲一", order: 0, updatedAt: "2026-12-20T00:00:00Z" },
+    ],
     entityTagOrder: [],
     noteTagOrder: [],
     extensions: {},
@@ -70,6 +74,8 @@ describe("useBatchFormatting", () => {
     });
     const dialog = useDialogStore();
     vi.spyOn(dialog, "confirm").mockResolvedValue(true);
+    apiMocks.getBookTree.mockResolvedValue(makeBook());
+    apiMocks.getWorkspace.mockResolvedValue({ schemaVersion: 1, books: [], extensions: {} });
   });
 
   afterEach(() => {
@@ -81,35 +87,73 @@ describe("useBatchFormatting", () => {
     });
   });
 
-  it("skips overwriting active chapter if chapterEditVersion advances during snapshot", async () => {
+  it("locks the UI during chapter batch formatting, snapshots changed chapters, and updates active content", async () => {
     const ws = useWorkspaceStore();
-    const book = makeBook();
-    ws.currentBook = book;
+    const lock = useOperationLockStore();
+    ws.currentBook = makeBook();
     ws.currentChapterId = "ch_1";
     ws.chapterContent = "  旧段落一\n  旧段落二";
     vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
 
+    let lockedDuringSave = false;
     apiMocks.readChapter.mockResolvedValue({
       bookId: "bk_1",
       chapterId: "ch_1",
       content: "  旧段落一\n  旧段落二",
     });
-    apiMocks.createSystemSnapshot.mockImplementation(async () => {
-      // Simulate user editing while snapshot IPC is in flight, even if saveState returns to saved.
-      ws.updateChapterDraft("用户刚输入的新正文");
-      ws.applyRestoredChapterContent("用户刚输入的新正文");
+    apiMocks.createSystemSnapshot.mockResolvedValue(undefined);
+    apiMocks.saveChapter.mockImplementation(async () => {
+      lockedDuringSave = lock.isLocked;
     });
 
     const { formatBookChapters } = useBatchFormatting();
     await formatBookChapters();
 
-    expect(apiMocks.saveChapter).not.toHaveBeenCalled();
-    expect(ws.chapterContent).toBe("用户刚输入的新正文");
+    expect(lockedDuringSave).toBe(true);
+    expect(lock.isLocked).toBe(false);
+    expect(apiMocks.createSystemSnapshot).toHaveBeenCalledWith(
+      "bk_1",
+      "ch_1",
+      "pre-batch-format",
+      "chapter",
+    );
+    expect(apiMocks.saveChapter).toHaveBeenCalledTimes(1);
+    expect(ws.chapterContent).toBe("旧段落一\n\n旧段落二");
   });
 
-  it("skips formatting an open dirty note in formatBookNotes", async () => {
+  it("aborts and releases the operation lock when flushPendingSaves fails", async () => {
     const ws = useWorkspaceStore();
+    const lock = useOperationLockStore();
     ws.currentBook = makeBook();
+    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(false);
+
+    const { formatBookChapters } = useBatchFormatting();
+    await formatBookChapters();
+
+    expect(lock.isLocked).toBe(false);
+    expect(apiMocks.readChapter).not.toHaveBeenCalled();
+    expect(ws.errorMessage).toContain("保存失败");
+  });
+
+  it("formats outlines and notes under operation lock and syncs updated state", async () => {
+    const ws = useWorkspaceStore();
+    const lock = useOperationLockStore();
+    ws.currentBook = makeBook();
+    ws.currentChapterId = "ch_1";
+    ws.chapterOutline = "  旧章纲";
+    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
+
+    apiMocks.readOutline.mockResolvedValue({ bookId: "bk_1", content: "  旧大纲" });
+    apiMocks.createSystemSnapshot.mockResolvedValue(undefined);
+    apiMocks.saveOutline.mockResolvedValue(undefined);
+
+    const { formatBookOutlines, formatBookNotes } = useBatchFormatting();
+    await formatBookOutlines();
+
+    expect(lock.isLocked).toBe(false);
+    expect(apiMocks.saveOutline).toHaveBeenCalledTimes(2);
+    expect(ws.chapterOutline).toBe("旧大纲");
+
     const note: NoteItem = {
       schemaVersion: 1,
       id: "nt_1",
@@ -123,88 +167,13 @@ describe("useBatchFormatting", () => {
       extensions: {},
     };
     ws.bookNotes = [note];
-    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
     apiMocks.listNotes.mockResolvedValue([note]);
+    apiMocks.saveNote.mockResolvedValue(note);
 
-    let noteDirty = false;
-    ws.registerPendingSaveFlusher(() => Promise.resolve(true), {
-      getDocKey: () => "note:nt_1",
-      isDirty: () => noteDirty,
-    });
-    apiMocks.createSystemSnapshot.mockImplementation(async () => {
-      noteDirty = true;
-    });
-
-    const { formatBookNotes } = useBatchFormatting();
     await formatBookNotes();
-
-    expect(apiMocks.saveNote).not.toHaveBeenCalled();
-  });
-
-  it("skips formatting when a non-current chapter becomes active mid-loop", async () => {
-    const ws = useWorkspaceStore();
-    ws.currentBook = makeBook();
-    ws.currentChapterId = null;
-    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
-
-    apiMocks.readChapter.mockImplementation(async () => {
-      // User opens ch_1 mid-loop and edits it.
-      ws.currentChapterId = "ch_1";
-      ws.chapterContent = "刚切入编辑的正文";
-      return { bookId: "bk_1", chapterId: "ch_1", content: "  旧内容" };
-    });
-
-    const { formatBookChapters } = useBatchFormatting();
-    await formatBookChapters();
-
-    expect(apiMocks.saveChapter).not.toHaveBeenCalled();
-    expect(ws.chapterContent).toBe("刚切入编辑的正文");
-  });
-
-  it("skips dirty OutlineTabEditor in formatBookOutlines and updated note in formatBookNotes", async () => {
-    const ws = useWorkspaceStore();
-    const book = makeBook();
-    book.bookOutlines = [
-      { id: "bo_1", title: "总纲一", order: 0, updatedAt: "2026-12-20T00:00:00Z" },
-    ];
-    ws.currentBook = book;
-    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
-
-    // 1. OutlineTabEditor holds dirty state for book outline.
-    ws.registerPendingSaveFlusher(() => Promise.resolve(true), {
-      getDocKey: () => "outline:book:bo_1",
-      isDirty: () => true,
-    });
-    apiMocks.readOutline.mockResolvedValue({ bookId: "bk_1", content: "  旧章纲" });
-
-    const { formatBookOutlines, formatBookNotes } = useBatchFormatting();
-    await formatBookOutlines();
-    expect(apiMocks.saveOutline).not.toHaveBeenCalledWith(
-      "bk_1",
-      { book: { outlineId: "bo_1" } },
-      expect.anything(),
+    expect(lock.isLocked).toBe(false);
+    expect(apiMocks.saveNote).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "nt_1", content: "需要排版的内容" }),
     );
-
-    // 2. Note saved concurrently during snapshot (updatedAt advanced and no longer pending) must not be overwritten.
-    const staleNote: NoteItem = {
-      schemaVersion: 1,
-      id: "nt_1",
-      scope: "book",
-      bookId: "bk_1",
-      title: "旧标题",
-      tags: [],
-      content: "  需要排版",
-      createdAt: "2026-12-20T00:00:00Z",
-      updatedAt: "2026-12-20T00:00:00Z",
-      extensions: {},
-    };
-    ws.bookNotes = [staleNote];
-    apiMocks.listNotes.mockResolvedValue([staleNote]);
-    apiMocks.createSystemSnapshot.mockImplementation(async () => {
-      ws.bookNotes = [{ ...staleNote, title: "用户刚保存的新标题", updatedAt: "2026-12-20T00:01:00Z" }];
-    });
-
-    await formatBookNotes();
-    expect(apiMocks.saveNote).not.toHaveBeenCalled();
   });
 });

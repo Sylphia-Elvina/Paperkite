@@ -47,6 +47,11 @@ vi.mock("@/stores/dialog", () => ({
 vi.mock("@/stores/contextMenu", () => ({
   useContextMenuStore: () => mockCtxMenu,
 }));
+vi.mock("@/stores/operationLock", () => ({
+  useOperationLockStore: () => ({
+    runLocked: async <T,>(_opts: unknown, task: () => Promise<T>) => task(),
+  }),
+}));
 vi.mock("@/composables/useListDragReorder", () => ({
   useListDragReorder: (opts: {
     onReorder: (nextVisibleIds: string[]) => Promise<void>;

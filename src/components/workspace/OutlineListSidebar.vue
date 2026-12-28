@@ -37,6 +37,7 @@ import { useListSelection } from "@/composables/useListSelection";
 import { type ContextMenuEntry, useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { type OutlineGroupTab, useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { BookOutlineMeta, ChapterMeta, OutlineScope, VolumeMeta } from "@/types/models";
@@ -46,6 +47,7 @@ const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 const launcher = useModalLauncherStore();
+const operationLock = useOperationLockStore();
 
 const treeRef = ref<HTMLElement | null>(null);
 const createModalKind = ref<CreateModalKind | null>(null);
@@ -500,8 +502,16 @@ async function handleBatchDeleteBookOutlines() {
     danger: true,
   });
   if (!ok) return;
-  await ws.batchDeleteBookOutlines(ids);
-  selection.exit();
+  await operationLock.runLocked(
+    {
+      title: `正在删除 ${ids.length} 份总纲…`,
+      delayMs: 180,
+    },
+    async () => {
+      await ws.batchDeleteBookOutlines(ids);
+      selection.exit();
+    },
+  );
 }
 
 async function handleBatchClearOutlines() {
@@ -514,8 +524,16 @@ async function handleBatchClearOutlines() {
     danger: true,
   });
   if (!ok) return;
-  await ws.batchClearOutlines(scopes);
-  selection.exit();
+  await operationLock.runLocked(
+    {
+      title: `正在清空 ${scopes.length} 篇大纲…`,
+      delayMs: 180,
+    },
+    async () => {
+      await ws.batchClearOutlines(scopes);
+      selection.exit();
+    },
+  );
 }
 
 async function handleBatchMoveChapters(targetVolumeId: string | null) {

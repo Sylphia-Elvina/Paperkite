@@ -145,7 +145,7 @@ watch(
       ) {
         return;
       }
-      applyRestoredContent(doc.content);
+      applyRestoredContent(doc.content, { force: !isBroadcast });
     } catch (err) {
       if (seq === loadSeq) {
         ws.setError(err);
@@ -250,14 +250,14 @@ async function handleRenameBookOutline(outlineId: string) {
   }
 }
 
-function applyRestoredContent(nextContent: string) {
+function applyRestoredContent(nextContent: string, options?: { force?: boolean }) {
   saver.reset("saved");
   content.value = nextContent;
   const scope = effectiveScope.value;
   if ("chapter" in scope) {
     ws.syncChapterOutlineFromTab(scope.chapter.chapterId, nextContent, {
       bookId: loadedBookId.value ?? undefined,
-      force: true,
+      force: options?.force ?? true,
     });
   }
   emitState();
@@ -470,7 +470,7 @@ onMounted(() => {
     getDocKey: () => (loadedScopeKey.value ? `outline:${loadedScopeKey.value}` : null),
     isDirty: () => saver.hasPending(),
     onSuspend: () => {
-      saver.cancel();
+      saver.suspend();
     },
     onAbandon: () => {
       isDeleted = true;

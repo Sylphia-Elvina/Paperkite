@@ -303,7 +303,17 @@ async function handleRestore() {
   }
 }
 
+const isBusy = computed(() => acting.value);
+
+function handleClose() {
+  if (isBusy.value) return;
+  emit("close");
+}
+
 function handleBackPress(): boolean {
+  if (isBusy.value) {
+    return true;
+  }
   if (ui.isMobileViewport && mobileDetailOpen.value) {
     mobileDetailOpen.value = false;
     return true;
@@ -313,6 +323,7 @@ function handleBackPress(): boolean {
 
 defineExpose({
   handleBackPress,
+  isBusy: () => isBusy.value,
 });
 
 function formatTime(iso: string): string {
@@ -325,7 +336,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="modal-mask" v-backdrop-close="() => emit('close')">
+  <div class="modal-mask" v-backdrop-close="handleClose">
     <div class="modal-card wide" :class="{ mobile: ui.isMobileViewport }">
       <!-- List View Header (Desktop always / Mobile list layer) -->
       <div class="modal-head">
@@ -338,7 +349,7 @@ onMounted(() => {
             <Camera :size="13" />
             <span>立即留档</span>
           </button>
-          <button class="close-btn" title="关闭" @click="emit('close')">
+          <button class="close-btn" title="关闭" :disabled="isBusy" @click="handleClose">
             <X :size="16" />
           </button>
         </div>
@@ -512,6 +523,7 @@ onMounted(() => {
                 type="button"
                 class="detail-back-btn"
                 title="返回快照列表"
+                :disabled="acting"
                 @click="mobileDetailOpen = false"
               >
                 <ArrowLeft :size="18" />

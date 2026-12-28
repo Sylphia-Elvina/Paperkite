@@ -287,4 +287,39 @@ describe("useAutoSaveController", () => {
     expect(persist).toHaveBeenCalledTimes(2);
     expect(ctrl.saveState.value).toBe("saved");
   });
+
+  it("blocks markDirty, saveNow, and flush while suspended and resumes cleanly after resume()", async () => {
+    let draft = "待删草稿";
+    const persist = vi.fn(async () => {});
+
+    const ctrl = useAutoSaveController({
+      delayMs: 1000,
+      capture: () => draft,
+      persist,
+    });
+
+    ctrl.markDirty();
+    ctrl.suspend();
+    expect(ctrl.isSuspended.value).toBe(true);
+
+    // Neither debounce timers, saveNow(), nor flush() may persist while suspended.
+    draft = "挂起期输入";
+    ctrl.markDirty();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await ctrl.saveNow()).toBe(true);
+    expect(await ctrl.flush()).toBe(true);
+    expect(persist).not.toHaveBeenCalled();
+
+    // Resuming (e.g. delete API failed) lifts suspension and persists pending edits.
+    ctrl.resume();
+    expect(ctrl.isSuspended.value).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(persist).toHaveBeenCalledWith("挂起期输入");
+
+    // Resetting also clears suspended state for the next document.
+    ctrl.suspend();
+    ctrl.reset("saved");
+    expect(ctrl.isSuspended.value).toBe(false);
+  });
 });

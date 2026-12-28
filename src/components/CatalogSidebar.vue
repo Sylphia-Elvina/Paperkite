@@ -45,6 +45,7 @@ import { useListSelection } from "@/composables/useListSelection";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { ChapterMeta, VolumeMeta } from "@/types/models";
@@ -69,6 +70,7 @@ const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 const launcher = useModalLauncherStore();
+const operationLock = useOperationLockStore();
 
 const listRef = ref<HTMLElement | null>(null);
 const renameInputRef = ref<HTMLInputElement | null>(null);
@@ -548,8 +550,16 @@ async function handleBatchDeleteChapters() {
     danger: true,
   });
   if (!ok) return;
-  await ws.batchDeleteChapters(ids);
-  selection.exit();
+  await operationLock.runLocked(
+    {
+      title: `正在将 ${ids.length} 个章节移入回收站…`,
+      delayMs: 180,
+    },
+    async () => {
+      await ws.batchDeleteChapters(ids);
+      selection.exit();
+    },
+  );
 }
 
 // ---------- Row Context Menu ----------

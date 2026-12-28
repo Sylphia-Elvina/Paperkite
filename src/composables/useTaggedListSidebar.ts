@@ -7,6 +7,7 @@ import { useListDragReorder } from "@/composables/useListDragReorder";
 import { useListSelection } from "@/composables/useListSelection";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { reorderSubsetInGlobalList, resolveSubsetMoveIndices } from "@/utils/listReorder";
@@ -67,6 +68,7 @@ export function useTaggedListSidebar<T extends TaggedListItemBase>(
   const ws = useWorkspaceStore();
   const dialog = useDialogStore();
   const ctxMenu = useContextMenuStore();
+  const operationLock = useOperationLockStore();
 
   const showTagManager = ref(false);
   const showCreateModal = ref(false);
@@ -301,8 +303,16 @@ export function useTaggedListSidebar<T extends TaggedListItemBase>(
     });
     if (!ok) return;
     try {
-      await options.onBatchDelete(ids);
-      selection.exit();
+      await operationLock.runLocked(
+        {
+          title: `正在将 ${ids.length} 条${options.itemLabel}移入回收站…`,
+          delayMs: 180,
+        },
+        async () => {
+          await options.onBatchDelete(ids);
+          selection.exit();
+        },
+      );
     } catch (err) {
       ws.setError(err);
     }

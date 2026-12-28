@@ -179,11 +179,17 @@ async function handleOpenChapterFromAppearances(chapterId: string) {
   }
 }
 
+let mobileBackBusy = false;
+
 async function handlePopMobilePage() {
+  if (mobileBackBusy) return;
+  mobileBackBusy = true;
   try {
     await ws.popMobileWorkspacePage();
   } catch (err) {
     ws.setError(err);
+  } finally {
+    mobileBackBusy = false;
   }
 }
 
@@ -303,7 +309,16 @@ function handleBackPress(): boolean {
     return true;
   }
 
-  void ws.goToLobby().catch((err) => ws.setError(err));
+  if (mobileBackBusy) {
+    return true;
+  }
+  mobileBackBusy = true;
+  void ws
+    .goToLobby()
+    .catch((err) => ws.setError(err))
+    .finally(() => {
+      mobileBackBusy = false;
+    });
   return true;
 }
 

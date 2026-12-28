@@ -6,6 +6,7 @@ pub mod merge;
 pub mod path_filter;
 pub mod webdav;
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,31 @@ use crate::sync::config::{
 use crate::sync::conflict::ConflictItem;
 use crate::sync::credentials::{CredentialStore, SystemCredentialStore};
 use crate::sync::engine::{run_incremental_sync, SyncReport};
+use crate::sync::path_filter::is_valid_blob_remote_key;
 use crate::sync::webdav::WebDavProvider;
+
+const DEFAULT_PRUNE_GRACE_HOURS: u64 = 24;
+const MAX_PRUNE_GRACE_HOURS: u64 = 8760;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteBlobEntry {
+    pub remote_key: String,
+    pub size_bytes: Option<u64>,
+    pub last_modified: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneRemoteBlobsReport {
+    pub scanned: usize,
+    pub referenced: usize,
+    pub deleted: usize,
+    pub freed_bytes: u64,
+    pub skipped_recent: usize,
+    pub skipped_unknown_time: usize,
+    pub failed: usize,
+    pub grace_hours: u64,
+}
 
 /// Remote storage abstraction for BYOS synchronization.
 /// Phase 2 implements `WebDavProvider`; future providers (S3, Git, etc.) reuse the same trait.
@@ -37,6 +62,7 @@ pub trait SyncProvider: Send + Sync {
     fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>>;
     fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()>;
     fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()>;
+    fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>>;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +331,130 @@ impl SyncManager {
         let _active = self.mark_active();
         conflict::discard_conflict(store, conflict_id)
     }
+
+    pub fn prune_remote_blobs(
+        &self,
+        store: &WorkspaceStore,
+        grace_hours: Option<u64>,
+    ) -> PaperkiteResult<PruneRemoteBlobsReport> {
+        let hours = grace_hours.unwrap_or(DEFAULT_PRUNE_GRACE_HOURS);
+        if hours == 0 {
+            return Err(PaperkiteError::InvalidInput("安全宽限期至少为 1 小时".into()));
+        }
+        if hours > MAX_PRUNE_GRACE_HOURS {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "安全宽限期不能超过 {MAX_PRUNE_GRACE_HOURS} 小时"
+            )));
+        }
+
+        let _guard = self
+            .run_lock
+            .lock()
+            .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
+        let _active = self.mark_active();
+
+        let cfg = store.load_sync_config()?;
+        if !cfg.enabled || !cfg.is_configured() {
+            return Err(PaperkiteError::InvalidInput(
+                "请先在同步设置中启用并配置 WebDAV".into(),
+            ));
+        }
+
+        let creds = SystemCredentialStore;
+        let password = creds
+            .get_password(&cfg.credential_account())?
+            .ok_or_else(|| {
+                PaperkiteError::Sync("系统安全凭证库中未找到 WebDAV 密码，请重新保存配置".into())
+            })?;
+        let provider = WebDavProvider::new(
+            cfg.endpoint,
+            cfg.remote_base_path,
+            cfg.username,
+            password,
+        )?;
+        prune_remote_blobs_impl(
+            &provider,
+            Duration::hours(hours as i64),
+            hours,
+            Utc::now(),
+        )
+    }
+}
+
+pub(crate) fn prune_remote_blobs_impl(
+    provider: &dyn SyncProvider,
+    grace_duration: Duration,
+    grace_hours: u64,
+    now: DateTime<Utc>,
+) -> PaperkiteResult<PruneRemoteBlobsReport> {
+    let Some((manifest, _)) = provider.fetch_manifest()? else {
+        return Err(PaperkiteError::Sync(
+            "远端同步清单 (sync-manifest.json) 缺失，已中止清理历史对象以防误删".into(),
+        ));
+    };
+    if manifest.files.is_empty() {
+        return Err(PaperkiteError::Sync(
+            "远端同步清单 (sync-manifest.json) 为空，已中止清理历史对象以防误删".into(),
+        ));
+    }
+
+    let referenced_keys: BTreeSet<String> = manifest
+        .files
+        .values()
+        .filter(|entry| !entry.deleted)
+        .filter_map(|entry| entry.remote_key.as_deref())
+        .filter(|key| is_valid_blob_remote_key(key))
+        .map(|key| key.to_string())
+        .collect();
+
+    let mut seen_keys = BTreeSet::new();
+    let mut scanned = 0usize;
+    let mut deleted = 0usize;
+    let mut freed_bytes = 0u64;
+    let mut skipped_recent = 0usize;
+    let mut skipped_unknown_time = 0usize;
+    let mut failed = 0usize;
+
+    for entry in provider.list_blobs()? {
+        if !is_valid_blob_remote_key(&entry.remote_key) {
+            continue;
+        }
+        if !seen_keys.insert(entry.remote_key.clone()) {
+            continue;
+        }
+        scanned += 1;
+        if referenced_keys.contains(&entry.remote_key) {
+            continue;
+        }
+        let Some(last_modified) = entry.last_modified else {
+            skipped_unknown_time += 1;
+            continue;
+        };
+        if now.signed_duration_since(last_modified) < grace_duration {
+            skipped_recent += 1;
+            continue;
+        }
+        match provider.delete_file(&entry.remote_key) {
+            Ok(()) => {
+                deleted += 1;
+                freed_bytes = freed_bytes.saturating_add(entry.size_bytes.unwrap_or(0));
+            }
+            Err(_) => {
+                failed += 1;
+            }
+        }
+    }
+
+    Ok(PruneRemoteBlobsReport {
+        scanned,
+        referenced: referenced_keys.len(),
+        deleted,
+        freed_bytes,
+        skipped_recent,
+        skipped_unknown_time,
+        failed,
+        grace_hours,
+    })
 }
 
 #[cfg(test)]
@@ -323,6 +473,7 @@ mod tests {
         manifest: Arc<Mutex<Option<(SyncManifest, String)>>>,
         etag_seq: Arc<Mutex<u64>>,
         files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        blob_times: Arc<Mutex<HashMap<String, Option<DateTime<Utc>>>>>,
     }
 
     impl SyncProvider for MockCloud {
@@ -385,6 +536,20 @@ mod tests {
             let mut guard = self.files.lock().unwrap();
             guard.remove(remote_path);
             Ok(())
+        }
+
+        fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+            let files = self.files.lock().unwrap();
+            let times = self.blob_times.lock().unwrap();
+            Ok(files
+                .iter()
+                .filter(|(k, _)| is_valid_blob_remote_key(k))
+                .map(|(k, v)| RemoteBlobEntry {
+                    remote_key: k.clone(),
+                    size_bytes: Some(v.len() as u64),
+                    last_modified: times.get(k).cloned().unwrap_or_else(|| Some(Utc::now())),
+                })
+                .collect())
         }
     }
 
@@ -697,6 +862,9 @@ mod tests {
             fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
                 self.inner.delete_file(remote_path)
             }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                self.inner.list_blobs()
+            }
         }
 
         let root_a = std::env::temp_dir().join(format!("paperkite_cas_a_{}", Ulid::new()));
@@ -798,6 +966,9 @@ mod tests {
             }
             fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
                 self.inner.delete_file(remote_path)
+            }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                self.inner.list_blobs()
             }
         }
 
@@ -1145,6 +1316,9 @@ mod tests {
             }
             fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
                 self.inner.delete_file(remote_path)
+            }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                self.inner.list_blobs()
             }
         }
 
@@ -1633,6 +1807,9 @@ mod tests {
             fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
                 self.inner.delete_file(remote_path)
             }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                self.inner.list_blobs()
+            }
         }
 
         // Scenario A: Same-file chapter concurrent edit under 412 race.
@@ -1696,8 +1873,8 @@ mod tests {
         let (m1, _) = cloud1.fetch_manifest().unwrap().unwrap();
         let files1 = cloud1.files.lock().unwrap();
         assert!(
-            !files1.contains_key(&initial_ch1_key),
-            "replaced chapter blob must be garbage-collected"
+            files1.contains_key(&initial_ch1_key),
+            "replaced chapter blob must be retained (no immediate auto-DELETE)"
         );
         for (rel, entry) in m1.files.iter().filter(|(_, e)| !e.deleted) {
             let key = entry.remote_key.as_deref().unwrap_or(rel);
@@ -1772,12 +1949,12 @@ mod tests {
         let (m2, _) = cloud2.fetch_manifest().unwrap().unwrap();
         let files2 = cloud2.files.lock().unwrap();
         assert!(
-            !files2.contains_key(&initial_profile_key),
-            "replaced profile blob must be garbage-collected"
+            files2.contains_key(&initial_profile_key),
+            "replaced profile blob must be retained (no immediate auto-DELETE)"
         );
         assert!(
-            !files2.contains_key(&initial_book_key),
-            "replaced book blob must be garbage-collected"
+            files2.contains_key(&initial_book_key),
+            "replaced book blob must be retained (no immediate auto-DELETE)"
         );
         for (rel, entry) in m2.files.iter().filter(|(_, e)| !e.deleted) {
             let key = entry.remote_key.as_deref().unwrap_or(rel);
@@ -1844,6 +2021,9 @@ mod tests {
             }
             fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
                 self.inner.delete_file(remote_path)
+            }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                self.inner.list_blobs()
             }
         }
 
@@ -2208,13 +2388,40 @@ mod tests {
             .unwrap();
         assert_eq!(creds.get_password(&key1).unwrap().as_deref(), Some("secret-1"));
 
-        // 2. Same-origin path + username change migrates password and removes old key.
-        let key2 = crate::sync::credentials::SystemCredentialStore::account_key(ep1, "user2");
+        // 2. Same-origin path change with same username migrates password and removes old key.
+        let ep1_alt = "https://dav.example.com/dav-alt/";
+        let key1_alt =
+            crate::sync::credentials::SystemCredentialStore::account_key(ep1_alt, "user1");
         store
             .save_sync_config(
                 SaveSyncConfigInput {
                     enabled: true,
-                    endpoint: ep1.into(),
+                    endpoint: ep1_alt.into(),
+                    remote_base_path: "/dir2".into(),
+                    username: "user1".into(),
+                    password: None,
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
+        assert_eq!(
+            creds.get_password(&key1_alt).unwrap().as_deref(),
+            Some("secret-1")
+        );
+        assert_eq!(creds.get_password(&key1).unwrap(), None);
+
+        // 2b. Same-origin username change must NOT migrate password to the new account.
+        let key2 = crate::sync::credentials::SystemCredentialStore::account_key(ep1_alt, "user2");
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: ep1_alt.into(),
                     remote_base_path: "/dir2".into(),
                     username: "user2".into(),
                     password: None,
@@ -2227,8 +2434,31 @@ mod tests {
                 &creds,
             )
             .unwrap();
+        assert_eq!(creds.get_password(&key2).unwrap(), None);
+        assert_eq!(
+            creds.get_password(&key1_alt).unwrap().as_deref(),
+            Some("secret-1")
+        );
+
+        // Restore explicit password on key2 for the cross-origin test below.
+        store
+            .save_sync_config(
+                SaveSyncConfigInput {
+                    enabled: true,
+                    endpoint: ep1_alt.into(),
+                    remote_base_path: "/dir2".into(),
+                    username: "user2".into(),
+                    password: Some("secret-1".into()),
+                    clear_password: false,
+                    auto_sync: true,
+                    sync_on_typing: true,
+                    debounce_secs: 15,
+                    min_interval_secs: 60,
+                },
+                &creds,
+            )
+            .unwrap();
         assert_eq!(creds.get_password(&key2).unwrap().as_deref(), Some("secret-1"));
-        assert_eq!(creds.get_password(&key1).unwrap(), None);
 
         // 3. Cross-origin host change must NOT migrate old password.
         let ep_other = "https://other.example.com/dav/";
@@ -2462,5 +2692,279 @@ mod tests {
         assert!(conflict::list_conflicts(&store, Some(&book.id)).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_remote_manifest_aborts_sync_without_deleting_local_books() {
+        let root = std::env::temp_dir().join(format!("paperkite_empty_manifest_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let cloud = MockCloud::default();
+
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("正文内容".into()))
+            .unwrap();
+        run_incremental_sync(&store, &cloud, "dev_a").unwrap();
+
+        // Replace remote manifest with an empty files map.
+        {
+            let mut m_guard = cloud.manifest.lock().unwrap();
+            let (mut m, etag) = m_guard.clone().unwrap();
+            m.rev += 1;
+            m.files.clear();
+            *m_guard = Some((m, etag));
+        }
+
+        let err = run_incremental_sync(&store, &cloud, "dev_a").unwrap_err();
+        assert!(matches!(err, PaperkiteError::Sync(_)), "got {err:?}");
+        assert!(err.to_string().contains("空"), "unexpected message: {err}");
+        assert_eq!(
+            store.read_chapter(&book.id, &ch.id).unwrap().content,
+            "正文内容",
+            "local chapter must remain untouched"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cas_412_retry_accumulates_report_counters_across_attempts() {
+        struct RetryOnceProvider {
+            inner: MockCloud,
+            injected: Arc<Mutex<bool>>,
+            on_before_first_put: Arc<dyn Fn() + Send + Sync>,
+        }
+        impl SyncProvider for RetryOnceProvider {
+            fn provider_id(&self) -> &'static str {
+                "retry-count-mock"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                self.inner.test_connection()
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                self.inner.fetch_manifest()
+            }
+            fn put_manifest(
+                &self,
+                manifest: &SyncManifest,
+                expected_etag: Option<&str>,
+                create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                let mut done = self.injected.lock().unwrap();
+                if !*done {
+                    *done = true;
+                    drop(done);
+                    (self.on_before_first_put)();
+                }
+                self.inner.put_manifest(manifest, expected_etag, create_only)
+            }
+            fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                self.inner.download_file(remote_path)
+            }
+            fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+                self.inner.upload_file(remote_path, bytes)
+            }
+            fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
+                self.inner.delete_file(remote_path)
+            }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                self.inner.list_blobs()
+            }
+        }
+
+        let root_a = std::env::temp_dir().join(format!("paperkite_cnt_a_{}", Ulid::new()));
+        let root_b = std::env::temp_dir().join(format!("paperkite_cnt_b_{}", Ulid::new()));
+        let store_a = WorkspaceStore::new(root_a.clone());
+        let store_b = WorkspaceStore::new(root_b.clone());
+        store_a.ensure_initialized().unwrap();
+        store_b.ensure_initialized().unwrap();
+        let cloud = MockCloud::default();
+
+        let book = store_a
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch_remote = store_a
+            .create_chapter(&book.id, None, "远端章".into(), Some("初稿".into()))
+            .unwrap();
+        run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Device B updates ch_remote and pushes so Device A will download it in attempt 0.
+        store_b
+            .save_chapter(&book.id, &ch_remote.id, "远端更新稿".into())
+            .unwrap();
+        run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+        // Device A creates a local chapter to trigger upload + put_manifest on attempt 0.
+        store_a
+            .create_chapter(&book.id, None, "本地章".into(), Some("本地稿".into()))
+            .unwrap();
+
+        let b_clone = store_b.clone();
+        let c_clone = cloud.clone();
+        let provider = RetryOnceProvider {
+            inner: cloud.clone(),
+            injected: Arc::new(Mutex::new(false)),
+            on_before_first_put: Arc::new(move || {
+                b_clone
+                    .create_chapter(&book.id, None, "并发章".into(), Some("并发稿".into()))
+                    .unwrap();
+                run_incremental_sync(&b_clone, &c_clone, "dev_b").unwrap();
+            }),
+        };
+
+        let report = run_incremental_sync(&store_a, &provider, "dev_a").unwrap();
+        // Attempt 0 downloaded ch_remote; attempt 1 saw ch_remote already up to date and downloaded 并发章.
+        // Without accumulation across retries, downloaded would be lower than the true total across attempts.
+        assert!(
+            report.downloaded >= 2,
+            "expected accumulated downloaded count >= 2 across 412 retry, got {}",
+            report.downloaded
+        );
+        assert!(report.uploaded >= 1);
+
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn prune_remote_blobs_respects_manifest_grace_window_and_failures() {
+        struct FailOneDeleteProvider {
+            inner: MockCloud,
+            fail_key: String,
+        }
+        impl SyncProvider for FailOneDeleteProvider {
+            fn provider_id(&self) -> &'static str {
+                "fail-one-mock"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                self.inner.test_connection()
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                self.inner.fetch_manifest()
+            }
+            fn put_manifest(
+                &self,
+                manifest: &SyncManifest,
+                expected_etag: Option<&str>,
+                create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                self.inner.put_manifest(manifest, expected_etag, create_only)
+            }
+            fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                self.inner.download_file(remote_path)
+            }
+            fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+                self.inner.upload_file(remote_path, bytes)
+            }
+            fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
+                if remote_path == self.fail_key {
+                    return Err(PaperkiteError::Sync("simulated delete error".into()));
+                }
+                self.inner.delete_file(remote_path)
+            }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                let mut items = self.inner.list_blobs()?;
+                // Inject an invalid non-hex key to confirm secondary whitelist filtering.
+                items.push(RemoteBlobEntry {
+                    remote_key: "blobs/../escape".into(),
+                    size_bytes: Some(999),
+                    last_modified: Some(Utc::now() - Duration::hours(100)),
+                });
+                Ok(items)
+            }
+        }
+
+        let cloud = MockCloud::default();
+        let now = Utc::now();
+
+        // 1. Missing manifest must abort immediately.
+        let err = prune_remote_blobs_impl(&cloud, Duration::hours(24), 24, now).unwrap_err();
+        assert!(matches!(err, PaperkiteError::Sync(_)));
+
+        // 2. Grace hours validation on SyncManager.
+        let root = std::env::temp_dir().join(format!("paperkite_prune_val_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let mgr = SyncManager::new();
+        assert!(matches!(
+            mgr.prune_remote_blobs(&store, Some(0)),
+            Err(PaperkiteError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            mgr.prune_remote_blobs(&store, Some(8761)),
+            Err(PaperkiteError::InvalidInput(_))
+        ));
+        let _ = fs::remove_dir_all(&root);
+
+        // 3. Mixed blobs: referenced, recent unreferenced, unknown-time unreferenced, old deletable, old failing.
+        let active_key = format!("blobs/{}", sha256_hex(b"active"));
+        let recent_key = format!("blobs/{}", sha256_hex(b"recent"));
+        let unknown_key = format!("blobs/{}", sha256_hex(b"unknown"));
+        let old_ok_key = format!("blobs/{}", sha256_hex(b"old-ok-payload"));
+        let old_fail_key = format!("blobs/{}", sha256_hex(b"old-fail"));
+
+        let mut files_map = std::collections::BTreeMap::new();
+        files_map.insert(
+            "books/bk_1/chapters/ch_1.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"active"),
+                updated_at: now,
+                size: 6,
+                deleted: false,
+                remote_key: Some(active_key.clone()),
+            },
+        );
+        let manifest = SyncManifest {
+            schema_version: crate::models::SCHEMA_VERSION,
+            rev: 1,
+            updated_at: now,
+            files: files_map,
+            extensions: Default::default(),
+        };
+        cloud
+            .put_manifest(&manifest, None, true)
+            .unwrap();
+
+        {
+            let mut f = cloud.files.lock().unwrap();
+            f.insert(active_key.clone(), b"active".to_vec());
+            f.insert(recent_key.clone(), b"recent".to_vec());
+            f.insert(unknown_key.clone(), b"unknown".to_vec());
+            f.insert(old_ok_key.clone(), b"old-ok-payload".to_vec());
+            f.insert(old_fail_key.clone(), b"old-fail".to_vec());
+        }
+        {
+            let mut t = cloud.blob_times.lock().unwrap();
+            t.insert(active_key.clone(), Some(now - Duration::hours(100)));
+            t.insert(recent_key.clone(), Some(now - Duration::hours(2)));
+            t.insert(unknown_key.clone(), None);
+            t.insert(old_ok_key.clone(), Some(now - Duration::hours(48)));
+            t.insert(old_fail_key.clone(), Some(now - Duration::hours(48)));
+        }
+
+        let provider = FailOneDeleteProvider {
+            inner: cloud.clone(),
+            fail_key: old_fail_key.clone(),
+        };
+        let report = prune_remote_blobs_impl(&provider, Duration::hours(24), 24, now).unwrap();
+        assert_eq!(report.scanned, 5);
+        assert_eq!(report.referenced, 1);
+        assert_eq!(report.deleted, 1);
+        assert_eq!(report.freed_bytes, b"old-ok-payload".len() as u64);
+        assert_eq!(report.skipped_recent, 1);
+        assert_eq!(report.skipped_unknown_time, 1);
+        assert_eq!(report.failed, 1);
+        assert_eq!(report.grace_hours, 24);
+
+        let remaining = cloud.files.lock().unwrap();
+        assert!(remaining.contains_key(&active_key));
+        assert!(remaining.contains_key(&recent_key));
+        assert!(remaining.contains_key(&unknown_key));
+        assert!(!remaining.contains_key(&old_ok_key));
+        assert!(remaining.contains_key(&old_fail_key));
     }
 }

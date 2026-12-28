@@ -17,9 +17,11 @@ export interface UseCatalogActionsDeps {
   currentBook: Ref<BookMeta | null>;
   trashItems: Ref<TrashItem[]>;
   getGlobalNumbering: () => CatalogNumberingConfig;
-  flushPendingSaves: () => Promise<boolean>;
+  flushPendingSaves: (options?: { excludeDocKeys?: Iterable<string> }) => Promise<boolean>;
   suspendPendingSaves?: (docKeys: Iterable<string>) => void;
   abandonPendingSaves?: (docKeys: Iterable<string>) => void;
+  awaitInFlightPendingSaves?: (docKeys: Iterable<string>) => Promise<void>;
+  resumePendingSaves?: (docKeys: Iterable<string>) => void;
   refreshCurrentBookTree: () => Promise<void>;
   openChapterTab: (chapterId: string) => Promise<void>;
   closeTab: (tabKey: string, options?: { skipFlush?: boolean }) => Promise<void>;
@@ -231,10 +233,7 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
 
   async function deleteVolume(volumeId: string, deleteChapters: boolean) {
     if (!deps.currentBook.value) return;
-    const flushed = await deps.flushPendingSaves();
-    if (!flushed) {
-      throw new Error("当前存在未保存成功的修改，请先保存后再删除");
-    }
+    const bookId = deps.currentBook.value.id;
     const removedChapterIds = deleteChapters
       ? deps.currentBook.value.chapters.filter((c) => c.volumeId === volumeId).map((c) => c.id)
       : [];
@@ -242,12 +241,18 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
       `outline:vol:${volumeId}`,
       ...removedChapterIds.flatMap((cid) => [`chapter:${cid}`, `outline:chap:${cid}`]),
     ];
+    const flushed = await deps.flushPendingSaves({ excludeDocKeys: targetKeys });
+    if (!flushed) {
+      throw new Error("当前存在未保存成功的修改，请先保存后再删除");
+    }
     deps.suspendPendingSaves?.(targetKeys);
-    deps.currentBook.value = await api.deleteVolume(
-      deps.currentBook.value.id,
-      volumeId,
-      deleteChapters,
-    );
+    await deps.awaitInFlightPendingSaves?.(targetKeys);
+    try {
+      deps.currentBook.value = await api.deleteVolume(bookId, volumeId, deleteChapters);
+    } catch (err) {
+      deps.resumePendingSaves?.(targetKeys);
+      throw err;
+    }
     deps.abandonPendingSaves?.(targetKeys);
     deps.workspace.value = await api.getWorkspace();
     deps.trashItems.value = await api.listTrash();
@@ -359,13 +364,20 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
 
   async function deleteChapter(chapterId: string) {
     if (!deps.currentBook.value) return;
-    const flushed = await deps.flushPendingSaves();
+    const bookId = deps.currentBook.value.id;
+    const targetKeys = [`chapter:${chapterId}`, `outline:chap:${chapterId}`];
+    const flushed = await deps.flushPendingSaves({ excludeDocKeys: targetKeys });
     if (!flushed) {
       throw new Error("当前存在未保存成功的修改，请先保存后再删除");
     }
-    const targetKeys = [`chapter:${chapterId}`, `outline:chap:${chapterId}`];
     deps.suspendPendingSaves?.(targetKeys);
-    await api.deleteChapter(deps.currentBook.value.id, chapterId);
+    await deps.awaitInFlightPendingSaves?.(targetKeys);
+    try {
+      await api.deleteChapter(bookId, chapterId);
+    } catch (err) {
+      deps.resumePendingSaves?.(targetKeys);
+      throw err;
+    }
     deps.abandonPendingSaves?.(targetKeys);
     await deps.refreshCurrentBookTree();
     deps.trashItems.value = await api.listTrash();
@@ -428,26 +440,34 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
   async function batchDeleteChapters(chapterIds: string[]) {
     if (!deps.currentBook.value || chapterIds.length === 0) return;
     const bookId = deps.currentBook.value.id;
-    const flushed = await deps.flushPendingSaves();
+    const allTargetKeys = chapterIds.flatMap((cid) => [`chapter:${cid}`, `outline:chap:${cid}`]);
+    const flushed = await deps.flushPendingSaves({ excludeDocKeys: allTargetKeys });
     if (!flushed) {
       throw new Error("当前存在未保存成功的修改，请先保存后再删除");
     }
-    let deletedCount = 0;
+    deps.suspendPendingSaves?.(allTargetKeys);
+    await deps.awaitInFlightPendingSaves?.(allTargetKeys);
+
+    const deletedIds: string[] = [];
+    const deletedIdSet = new Set<string>();
     let firstError: unknown = null;
     try {
       for (const cid of chapterIds) {
-        const targetKeys = [`chapter:${cid}`, `outline:chap:${cid}`];
-        deps.suspendPendingSaves?.(targetKeys);
         await api.deleteChapter(bookId, cid);
-        deps.abandonPendingSaves?.(targetKeys);
-        deletedCount += 1;
-        await deps.closeTab(`chapter:${cid}`, { skipFlush: true });
-        await deps.closeTab(`outline:chap:${cid}`, { skipFlush: true });
+        deletedIds.push(cid);
+        deletedIdSet.add(cid);
+        deps.abandonPendingSaves?.([`chapter:${cid}`, `outline:chap:${cid}`]);
       }
     } catch (err) {
       firstError = err;
     } finally {
-      if (deletedCount > 0) {
+      const remainingKeys = chapterIds
+        .filter((cid) => !deletedIdSet.has(cid))
+        .flatMap((cid) => [`chapter:${cid}`, `outline:chap:${cid}`]);
+      if (remainingKeys.length > 0) {
+        deps.resumePendingSaves?.(remainingKeys);
+      }
+      if (deletedIds.length > 0) {
         await deps.refreshCurrentBookTree().catch((err) => {
           if (!firstError) firstError = err;
         });
@@ -455,15 +475,19 @@ export function useCatalogActions(deps: UseCatalogActionsDeps) {
           if (!firstError) firstError = err;
           return deps.trashItems.value;
         });
+        for (const cid of deletedIds) {
+          await deps.closeTab(`chapter:${cid}`, { skipFlush: true });
+          await deps.closeTab(`outline:chap:${cid}`, { skipFlush: true });
+        }
       }
     }
-    if (deletedCount > 0) {
+    if (deletedIds.length > 0) {
       deps.notifyMutation();
     }
     if (firstError) {
       throw firstError;
     }
-    deps.showToast(`已将 ${deletedCount} 个章节移入回收站`);
+    deps.showToast(`已将 ${deletedIds.length} 个章节移入回收站`);
   }
 
   return {

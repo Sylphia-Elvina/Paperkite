@@ -5,6 +5,28 @@
 
 ---
 
+## 2026-12-28 — v1.3.5：交互锁定做减法、WebDAV 同步护栏与云端历史对象手动清理
+
+### 交互减法与前端防复活收口
+- **统一轻量全屏操作锁定遮罩与弹窗执行期禁关**（`src/stores/operationLock.ts`, `src/components/common/OperationLockOverlay.vue`, `src/App.vue`, `useBatchFormatting.ts`, `BookSearchSidebar.vue`, `CatalogSidebar.vue`, `OutlineListSidebar.vue`, `useTaggedListSidebar.ts`, `SnapshotModal.vue`, `TrashModal.vue`, `TransferDialog.vue`, `SyncSettingsModal.vue`, `ConflictMergeModal.vue`, `src/stores/sync.ts`）：
+  - 新增 `useOperationLockStore` 与 `OperationLockOverlay`（短操作延迟 180ms 显字防闪烁，同时通过 capture 阶段键盘拦截与全屏遮罩锁死输入、快捷键、切页与 Android 返回键），复用于全书批量排版（章节/大纲/笔记）、书内批量替换与批量删除/批量清空。
+  - Windows 关窗退出采用锁定遮罩方案 A：本地刷盘成功后若需退出同步，立即弹出不可编辑的同步进度遮罩并附「跳过同步直接退出」按钮；**移除**原退出同步后的二次刷盘逻辑与 `useBatchFormatting` 内冗余的边改盘边输入并发守卫状态机。
+  - `SnapshotModal`、`TrashModal`、`TransferDialog`、`SyncSettingsModal` 补齐执行期禁关（拦截遮罩、`×`/取消按钮、`Escape` 与 Android 返回键）；`ConflictMergeModal` 打开期间暂停后台自动同步排程（`pauseAutoSync`/`resumeAutoSync`），若已有同步在途则禁用合并/丢弃并提示等待。
+- **前端防复活根因收拢、移动端修补与 CSS 静态守卫**（`useAutoSaveController.ts`, `useChapterDraft.ts`, `workspace.ts`, `useWorkspaceTabs.ts`, `useCatalogActions.ts`, `OutlineTabEditor.vue`, `{Entity,Note}TabEditor.vue`, `MobileLeftDrawer.vue`, `MobileBookWorkspace.vue`, `ConflictMergeModal.vue`, `scopedCssGuard.test.ts`）：
+  - `useAutoSaveController` 内置 `isSuspended` 挂起态并由 `useChapterDraft` 接入统一全局 Flush 注册表（覆盖全部五类编辑器）；`closeTab(..., { skipFlush: true })` 先清空已删章节状态再切邻近页签，`deleteVolume`/`deleteChapter`/`batchDeleteChapters` 补齐 `excludeDocKeys`、`awaitInFlightPendingSaves`、失败 `resumePendingSaves` 与批量删除后统一关标签。
+  - 大纲广播刷新移除 `force: true` 保护内嵌脏章纲；`EntityTabEditor`/`NoteTabEditor` 仅卸载或切文档时抑制 `saved` 事件，修复移动端 `"new"` 卡死；移动端左抽屉与退页补齐防重入锁。
+  - 修复 `ConflictMergeModal.vue` 4 处未定义变量 `--danger` → `--status-danger`，并在 `scopedCssGuard.test.ts` 固化全站未定义 CSS 自定义属性静态检查。
+
+### 后端 WebDAV 同步做减法、显性护栏、云端历史清理与本地回收站加固
+- **移除同步末尾即时自动 `DELETE` 并新增云端历史对象手动清理**（`sync/{engine,mod,webdav}.rs`, `commands/sync.rs`, `lib.rs`, `SyncSettingsModal.vue`）：
+  - 保留 `blobs/<sha256>` 不可变上传防并发撞车，**永久移除**同步末尾对 `blobs/*` 的即时自动 `DELETE` 与 `obsolete_remote_keys`/`uploaded_blobs_all_attempts` 追踪逻辑，从根源消除跨端 GC 误删活跃对象风险。
+  - 新增 `SyncProvider::list_blobs`（WebDAV `PROPFIND` `Depth: 1` 纯 Rust XML 解析与路径白名单校验）、`SyncManager::prune_remote_blobs` 与 `prune_remote_blobs` IPC 命令（IPC 总数增至 84），在同步设置页提供「清理历史对象」低频手动入口，仅在远端清单有效且超过安全宽限期（默认 24 小时）后清理未被引用且时间戳可确认的冗余 `blobs/*` 对象。
+- **同步显性护栏与本地回收站加固**（`sync/{engine,config,conflict}.rs`, `commands/sync.rs`, `storage/trash.rs`）：
+  - 空远端清单拦截补齐 `remote_manifest.files.is_empty()`；同源密码迁移新增 `username` 一致性校验；412 重试循环外累加落盘计数；冲突文件名升级毫秒精度（兼容旧秒级格式解析）；`save_sync_config`/`resolve_conflict`/`discard_conflict`/`reset_sync_baseline` 全部改为 `async + spawn_blocking` 避免阻塞 UI/安卓主线程。
+  - 回收站损坏或缺失 `meta.json` 时保护全部含载荷目录（章/大纲/设定/笔记/书），单删/清空/过期清理均按 `book -> workspace -> snapshot` 单向无环锁序补齐 `book_lock`。
+
+---
+
 ## 2026-12-28 — v1.3.4：防丢稿闭环、并发与事务容灾、WebDAV 同步一致性及安全边界加固
 
 ### 写作防丢稿与前端保存链路

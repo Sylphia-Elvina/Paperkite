@@ -107,16 +107,32 @@ function handleDrawerNoteSaved(id: string) {
   ui.openMobileLeftDetail({ kind: "note", id });
 }
 
+let drawerNavBusy = false;
+
+async function runDrawerNavLocked(task: () => Promise<void>) {
+  if (drawerNavBusy) return;
+  drawerNavBusy = true;
+  try {
+    await task();
+  } finally {
+    drawerNavBusy = false;
+  }
+}
+
 async function handleBackFromDrawerDetail() {
-  const ok = await flushCurrentDrawerDetail();
-  if (!ok) return;
-  ui.backFromMobileLeftDetail();
+  await runDrawerNavLocked(async () => {
+    const ok = await flushCurrentDrawerDetail();
+    if (!ok) return;
+    ui.backFromMobileLeftDetail();
+  });
 }
 
 async function handleCloseDrawer() {
-  const ok = await flushCurrentDrawerDetail();
-  if (!ok) return;
-  ui.closeMobileLeftDrawer();
+  await runDrawerNavLocked(async () => {
+    const ok = await flushCurrentDrawerDetail();
+    if (!ok) return;
+    ui.closeMobileLeftDrawer();
+  });
 }
 
 const leftTools: Array<{ id: BookLeftTool; label: string; icon: typeof FileText }> = [
@@ -160,31 +176,33 @@ const mobileLeftDetailTitle = computed(() => {
 });
 
 async function openCurrentDetailInMainEditor() {
-  const detail = ui.mobileLeftDetail;
-  if (!detail) return;
-  if (detail.kind === "chapter") {
-    await ws.openMobileChapter(detail.chapterId, null, true);
-    return;
-  }
-  if (detail.kind === "outline") {
-    const ok = await drawerOutlineEditorRef.value?.flushSave();
-    if (ok === false) return;
-    ui.pushMobilePage({ page: "detail", detail: { ...detail, title: mobileLeftDetailTitle.value } });
-    return;
-  }
-  if (detail.kind === "note") {
-    const ok = await drawerNoteEditorRef.value?.flushSave();
-    if (ok === false) return;
-    const updatedDetail = ui.mobileLeftDetail ?? detail;
-    ui.pushMobilePage({ page: "detail", detail: updatedDetail });
-    return;
-  }
-  if (detail.kind === "entity") {
-    const ok = await drawerEntityEditorRef.value?.flushSave();
-    if (ok === false) return;
-    const updatedDetail = ui.mobileLeftDetail ?? detail;
-    ui.pushMobilePage({ page: "detail", detail: updatedDetail });
-  }
+  await runDrawerNavLocked(async () => {
+    const detail = ui.mobileLeftDetail;
+    if (!detail) return;
+    if (detail.kind === "chapter") {
+      await ws.openMobileChapter(detail.chapterId, null, true);
+      return;
+    }
+    if (detail.kind === "outline") {
+      const ok = await drawerOutlineEditorRef.value?.flushSave();
+      if (ok === false) return;
+      ui.pushMobilePage({ page: "detail", detail: { ...detail, title: mobileLeftDetailTitle.value } });
+      return;
+    }
+    if (detail.kind === "note") {
+      const ok = await drawerNoteEditorRef.value?.flushSave();
+      if (ok === false) return;
+      const updatedDetail = ui.mobileLeftDetail ?? detail;
+      ui.pushMobilePage({ page: "detail", detail: updatedDetail });
+      return;
+    }
+    if (detail.kind === "entity") {
+      const ok = await drawerEntityEditorRef.value?.flushSave();
+      if (ok === false) return;
+      const updatedDetail = ui.mobileLeftDetail ?? detail;
+      ui.pushMobilePage({ page: "detail", detail: updatedDetail });
+    }
+  });
 }
 
 async function handleDrawerChapterRename(ch: ChapterMeta) {
@@ -363,10 +381,12 @@ function onDrawerTouchEnd() {
 }
 
 async function handleMobileLeftToolClick(tool: BookLeftTool) {
-  const ok = await flushCurrentDrawerDetail();
-  if (!ok) return;
-  ui.bookLeftTool = tool;
-  ui.mobileLeftDetail = null;
+  await runDrawerNavLocked(async () => {
+    const ok = await flushCurrentDrawerDetail();
+    if (!ok) return;
+    ui.bookLeftTool = tool;
+    ui.mobileLeftDetail = null;
+  });
 }
 
 function handleMobileConflictFromCatalog(chapterId: string) {

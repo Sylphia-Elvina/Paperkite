@@ -373,8 +373,10 @@ impl WorkspaceStore {
             && next.is_configured()
             && old_key != new_key
             && is_same_origin(&prev.endpoint, &next.endpoint)
+            && prev.username.trim() == next.username.trim()
         {
-            // Only migrate existing password across same-origin endpoints (never cross-origin or HTTPS -> HTTP).
+            // Only migrate existing password across same-origin endpoints with the same username
+            // (never cross-origin, HTTPS -> HTTP, or across different accounts).
             if let Some(existing_pw) = creds.get_password(&old_key)? {
                 creds.set_password(&new_key, &existing_pw)?;
                 keys_to_delete_after_save.push(old_key.clone());

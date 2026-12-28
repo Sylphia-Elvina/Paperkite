@@ -25,6 +25,17 @@ export interface UseChapterDraftDeps {
   snapshots: Ref<SnapshotMeta[]>;
   errorMessage: Ref<string | null>;
   notifyMutation: (kind?: "typing" | "leave" | "other") => void;
+  registerPendingSaveFlusher?: (
+    flusher: () => Promise<boolean>,
+    options?: {
+      getDocKey?: () => string | null;
+      isDirty?: () => boolean;
+      onSuspend?: () => void;
+      onAbandon?: () => void;
+      waitForInFlight?: () => Promise<void>;
+      onResume?: () => void;
+    },
+  ) => () => void;
 }
 
 /**
@@ -158,6 +169,37 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
   const saveState = chapterSaver.saveState;
   const outlineSaveState = outlineSaver.saveState;
 
+  deps.registerPendingSaveFlusher?.(() => chapterSaver.flush(), {
+    getDocKey: () => (currentChapterId.value ? `chapter:${currentChapterId.value}` : null),
+    isDirty: () => chapterSaver.hasPending(),
+    onSuspend: () => {
+      chapterSaver.suspend();
+    },
+    onAbandon: () => {
+      chapterSaver.reset("saved");
+      chapterDirtySinceLeave = false;
+    },
+    waitForInFlight: () => chapterSaver.waitForInFlight(),
+    onResume: () => {
+      chapterSaver.resume();
+    },
+  });
+
+  deps.registerPendingSaveFlusher?.(() => outlineSaver.flush(), {
+    getDocKey: () => (currentChapterId.value ? `outline:chap:${currentChapterId.value}` : null),
+    isDirty: () => outlineSaver.hasPending(),
+    onSuspend: () => {
+      outlineSaver.suspend();
+    },
+    onAbandon: () => {
+      outlineSaver.reset("saved");
+    },
+    waitForInFlight: () => outlineSaver.waitForInFlight(),
+    onResume: () => {
+      outlineSaver.resume();
+    },
+  });
+
   function applyDailyStats(stats: DailyStatsLog) {
     dailyStats.value = stats;
     const today = getTodayKey();
@@ -225,12 +267,19 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     return chOk && outOk;
   }
 
+  function hasDirtySinceLeave(): boolean {
+    return chapterSaver.hasPending() || outlineSaver.hasPending() || chapterDirtySinceLeave;
+  }
+
+  function markLeaveSynced() {
+    chapterDirtySinceLeave = false;
+  }
+
   async function flushAndNotifyLeaveIfDirty(): Promise<boolean> {
-    const hadPending =
-      chapterSaver.hasPending() || outlineSaver.hasPending() || chapterDirtySinceLeave;
+    const hadPending = hasDirtySinceLeave();
     const ok = await flushPendingSaves();
     if (ok && hadPending) {
-      chapterDirtySinceLeave = false;
+      markLeaveSynced();
       deps.notifyMutation("leave");
     }
     return ok;
@@ -361,6 +410,8 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     clearActiveChapterState,
     flushPendingSaves,
     flushAndNotifyLeaveIfDirty,
+    hasDirtySinceLeave,
+    markLeaveSynced,
     selectChapter,
     updateChapterDraft,
     saveCurrentChapterNow,

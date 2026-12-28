@@ -17,6 +17,7 @@ import {
 import { api } from "@/api/tauri";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { OutlineScope, SearchMatch, SearchScope } from "@/types/models";
@@ -26,6 +27,7 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const launcher = useModalLauncherStore();
+const operationLock = useOperationLockStore();
 let searchSeq = 0;
 
 const query = ref("");
@@ -228,23 +230,30 @@ async function runReplaceSelected() {
     confirmText: "确认替换",
     danger: false,
   });
-  if (!ok || !ws.currentBook || ws.currentBook.id !== bookId) return;
+  if (!ok || ws.currentBook?.id !== bookId) return;
 
-  const flushed = await ws.flushPendingSaves();
-  if (!flushed || !ws.currentBook || ws.currentBook.id !== bookId) return;
   replacing.value = true;
   try {
-    const rep = await api.replaceInBook({
-      bookId,
-      query: query.value,
-      replacement: replacement.value,
-      scope: "all",
-      caseSensitive: caseSensitive.value,
-      targetIds,
-    });
-    if (ws.currentBook?.id === bookId) {
-      await ws.refreshCurrentBookTree();
-      if (ws.currentBook?.id === bookId) {
+    await operationLock.runLocked(
+      {
+        title: "正在批量替换…",
+        detail: "替换期间暂禁编辑与切换，完成后将自动刷新文档。",
+        delayMs: 180,
+      },
+      async () => {
+        const flushed = await ws.flushPendingSaves();
+        if (!flushed) {
+          throw new Error("当前文档保存失败，已中止批量替换以防覆盖最新修改");
+        }
+        const rep = await api.replaceInBook({
+          bookId,
+          query: query.value,
+          replacement: replacement.value,
+          scope: "all",
+          caseSensitive: caseSensitive.value,
+          targetIds,
+        });
+        await ws.refreshCurrentBookTree();
         if (ws.currentChapterId) {
           await ws.selectChapter(ws.currentChapterId);
         }
@@ -265,13 +274,11 @@ async function runReplaceSelected() {
         launcher.notifyAllOutlinesUpdated();
         launcher.notifyAllNotesUpdated();
         launcher.notifyEntityRestored("*");
-      }
-    }
-    ws.notifyMutation();
-    ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
-    if (ws.currentBook?.id === bookId) {
-      await runSearch();
-    }
+        ws.notifyMutation();
+        ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
+        await runSearch();
+      },
+    );
   } catch (err) {
     ws.setError(err);
   } finally {

@@ -133,6 +133,7 @@ pub fn run() {
             commands::resolve_conflict,
             commands::discard_conflict,
             commands::reset_sync_baseline,
+            commands::prune_remote_blobs,
             commands::get_author_profile,
             commands::save_author_profile,
             commands::set_book_cover,

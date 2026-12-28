@@ -388,12 +388,12 @@ async function handleOpenAppearanceChapter(chapterId: string) {
 
 onMounted(() => {
   unregisterFlusher = ws.registerPendingSaveFlusher(
-    () => saveNow({ suppressEmitSaved: true }),
+    () => saveNow(),
     {
       getDocKey: () => (activeEntityId.value ? `entity:${activeEntityId.value}` : "entity:new"),
       isDirty: () => saver.hasPending(),
       onSuspend: () => {
-        saver.cancel();
+        saver.suspend();
       },
       onAbandon: () => {
         isDeleted = true;

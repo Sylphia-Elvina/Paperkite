@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import {
   CheckCircle2,
   Cloud,
@@ -7,6 +7,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   Wifi,
   X,
   AlertCircle,
@@ -41,9 +42,28 @@ const saving = ref(false);
 const testing = ref(false);
 const syncingNow = ref(false);
 const resettingBaseline = ref(false);
+const pruningBlobs = ref(false);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
 const actionError = ref<string | null>(null);
 const showGuide = ref(false);
+
+const isBusy = computed(
+  () =>
+    saving.value ||
+    testing.value ||
+    syncingNow.value ||
+    resettingBaseline.value ||
+    pruningBlobs.value,
+);
+
+function handleClose() {
+  if (isBusy.value) return;
+  emit("close");
+}
+
+defineExpose({
+  isBusy: () => isBusy.value,
+});
 
 function hydrateFromStore() {
   const cfg = sync.config;
@@ -141,7 +161,7 @@ async function handleSyncNow() {
 }
 
 async function handleResetBaseline() {
-  if (resettingBaseline.value || sync.syncing) return;
+  if (isBusy.value || sync.syncing) return;
   const ok = await dialog.confirm({
     title: "重置本地同步基线",
     message:
@@ -162,6 +182,42 @@ async function handleResetBaseline() {
   }
 }
 
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function handlePruneRemoteBlobs() {
+  if (isBusy.value || sync.syncing || !sync.isConfigured) return;
+  const ok = await dialog.confirm({
+    title: "清理云端历史对象",
+    message:
+      "仅清理云端超过 24 小时且未被当前同步清单引用的冗余历史对象，以释放网盘空间。正在使用的稿件与 24 小时内的新对象不会被删除。确认开始清理吗？",
+    confirmText: "开始清理",
+  });
+  if (!ok) return;
+  pruningBlobs.value = true;
+  actionError.value = null;
+  testResult.value = null;
+  try {
+    const report = await sync.pruneRemoteBlobs(24);
+    if (report.deleted > 0) {
+      const sizeText = report.freedBytes > 0 ? `，释放约 ${formatByteSize(report.freedBytes)}` : "";
+      const failText = report.failed > 0 ? `（${report.failed} 个删除失败）` : "";
+      ws.showToast(`已清理 ${report.deleted} 个云端历史对象${sizeText}${failText}`);
+    } else if (report.skippedRecent > 0 || report.skippedUnknownTime > 0) {
+      ws.showToast("暂无超过安全宽限期的冗余历史对象可清理");
+    } else {
+      ws.showToast("云端存储干净，暂无未引用的历史对象");
+    }
+  } catch (err) {
+    actionError.value = extractErr(err);
+  } finally {
+    pruningBlobs.value = false;
+  }
+}
+
 function formatTime(iso: string | null): string {
   return formatShortDateTime(iso, { includeSeconds: true, emptyFallback: "尚未同步" });
 }
@@ -179,14 +235,14 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="modal-mask" v-backdrop-close="() => emit('close')">
+  <div class="modal-mask" v-backdrop-close="handleClose">
     <div class="modal-card">
       <div class="modal-head">
         <div class="head-title">
           <Cloud :size="16" />
           <span>WebDAV 全自动增量同步</span>
         </div>
-        <button class="close-btn" title="关闭" @click="emit('close')">
+        <button class="close-btn" title="关闭" :disabled="isBusy" @click="handleClose">
           <X :size="16" />
         </button>
       </div>
@@ -217,8 +273,17 @@ onMounted(async () => {
               </button>
               <button
                 class="secondary-btn"
+                title="仅清理超过 24 小时且当前同步清单未引用的云端冗余历史对象"
+                :disabled="isBusy || sync.syncing || !sync.isConfigured"
+                @click="handlePruneRemoteBlobs"
+              >
+                <Trash2 :size="13" />
+                <span>{{ pruningBlobs ? "清理中…" : "清理历史对象" }}</span>
+              </button>
+              <button
+                class="secondary-btn"
                 title="清空本机同步基线记录，保留所有本地书库文件"
-                :disabled="resettingBaseline || syncingNow || sync.syncing"
+                :disabled="isBusy || sync.syncing"
                 @click="handleResetBaseline"
               >
                 <RotateCcw :size="13" />
@@ -226,7 +291,7 @@ onMounted(async () => {
               </button>
               <button
                 class="secondary-btn"
-                :disabled="syncingNow || sync.syncing || sync.manualCooldownActive || !sync.isConfigured"
+                :disabled="isBusy || sync.syncing || sync.manualCooldownActive || !sync.isConfigured"
                 @click="handleSyncNow"
               >
                 <RefreshCw :size="13" :class="{ spin: syncingNow || sync.syncing }" />
@@ -392,13 +457,13 @@ onMounted(async () => {
       </div>
 
       <div class="modal-foot">
-        <button class="secondary-btn" :disabled="testing" @click="handleTest">
+        <button class="secondary-btn" :disabled="isBusy" @click="handleTest">
           <Wifi :size="13" />
           <span>{{ testing ? "测试中…" : "测试连接" }}</span>
         </button>
         <div class="foot-right">
-          <button class="secondary-btn" @click="emit('close')">关闭</button>
-          <button class="primary-btn" :disabled="saving" @click="handleSave">
+          <button class="secondary-btn" :disabled="isBusy" @click="handleClose">关闭</button>
+          <button class="primary-btn" :disabled="isBusy" @click="handleSave">
             {{ saving ? "保存中…" : "保存配置" }}
           </button>
         </div>

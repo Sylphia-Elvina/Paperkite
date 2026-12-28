@@ -93,8 +93,8 @@ flowchart TD
 ```
 
 ### 3.2 防丢稿与运行日志不变量
-- **前端统一保存闭环与编辑器隔离**：章节正文、内嵌章纲与大纲/笔记/设定辅助编辑器统一收口至 single-flight + 代次保护自动保存控制器（`useAutoSaveController`）与 Store 级全局 Flush 注册表；Windows 关窗与自动更新前必须刷盘校验（失败弹窗确认/中止），Android 切后台无条件优先本地落盘再按配置触发同步；CodeMirror 6 通过 `docKey` 切换原地重建 `EditorState` 彻底隔离跨文档 Undo 历史，外部同步/恢复不污染撤销栈且 IME 组合期零破坏重建。
-- **后端并发事务与启动降级自救**：全后端写路径严格遵守 `book_lock -> workspace_lock -> snapshot_lock` 单向无环锁层级；回收站移入/还原、删卷及换封面/头像采用两阶段事务（先落盘备份/新资源、提交索引，最后清理旧源）；`read_chapter` 对缺失 `.txt` 显式报错阻断假清空覆写；启动初始化失败进入安全保护降级态（`StartupHealth`），提供打开目录与备份损坏索引后从 `books/*/book.json` 重建的自救入口（高版本 `schemaVersion` 拒绝降级覆盖）。
+- **前端统一保存闭环、操作锁定与编辑器隔离**：章节正文、内嵌章纲与大纲/笔记/设定五类编辑器全部接入 single-flight + 代次保护 + `isSuspended` 挂起态自动保存控制器（`useAutoSaveController`）与 Store 级全局 Flush 注册表；全书批量排版、书内批量替换、批量删除/清空及 Windows 关窗退出同步统一复用全屏轻量操作锁定遮罩（`OperationLockOverlay`，退出同步附「跳过同步直接退出」按钮），从交互源头禁止执行期编辑与切页；`SnapshotModal`/`TrashModal`/`TransferDialog`/`SyncSettingsModal`/`ConflictMergeModal` 均落实执行期禁关（拦截遮罩、关闭按钮、`Escape` 与 Android 返回键），冲突合并弹窗打开期自动暂停后台同步排程；Android 切后台无条件优先本地落盘再按配置触发同步；CodeMirror 6 通过 `docKey` 切换原地重建 `EditorState` 彻底隔离跨文档 Undo 历史，外部同步/恢复不污染撤销栈且 IME 组合期零破坏重建。
+- **后端并发事务与启动降级自救**：全后端写路径与回收站彻底清理（含单删、清空、过期清理）严格遵守 `book_lock -> workspace_lock -> snapshot_lock` 单向无环锁层级；回收站移入/还原、删卷及换封面/头像采用两阶段事务（先落盘备份/新资源、提交索引，最后清理旧源），且损坏或缺失 `meta.json` 时保护全部含载荷目录（章/大纲/设定/笔记/书）；`read_chapter` 对缺失 `.txt` 显式报错阻断假清空覆写；启动初始化失败进入安全保护降级态（`StartupHealth`），提供打开目录与备份损坏索引后从 `books/*/book.json` 重建的自救入口（高版本 `schemaVersion` 拒绝降级覆盖）。
 - **全文档双配额快照**：覆盖章节、三级大纲与本书笔记；满足定时/定量阈值或在同步覆写、冲突解决、批量替换、批量排版、快照恢复等破坏性操作前自动留档；手动留档与自动/系统备份独立配额滚动淘汰，互不挤占；彻底清理回收站或删除总纲/分卷时联动清除孤儿快照及同步基线。
 - **软删除回收站**：删除书籍、章节、设定、笔记均先进入回收站，按用户可配保留天数在启动与打开时自动清理。
 - **防膨胀运行日志**：独立于工作区并排除同步，自动捕获 Rust Panic、IPC 失败与前端未捕获异常，具备容量上限、滚动轮转与高频重复抑制。
@@ -134,7 +134,7 @@ sequenceDiagram
     App->>LocalState: 3. 更新本地同步基线
 ```
 
-- **防限流、并发安全、三路合并与协议边界**：支持自动/仅手动模式、防抖与最小同步间隔限流及 `429`/`503` 有上限（`<= 3600s`）指数退避；`sync-manifest.json` 拉取经 `read_json_bytes` 拦截高版本 `schemaVersion`，写入附加 `If-Match` / `If-None-Match: *` 乐观并发锁（遇 `412` 自动重试合并，仅提交成功后落盘本地基线）；新对象采用向后兼容的内容寻址不可变路径 `blobs/<sha256>`（清单登记可选 `remoteKey`，缺失时回退逻辑 `rel_path` 兼容存量云端书库），在 CAS 提交前零覆写、零删改已提交对象，提交后仅安全回收不再被任何活跃条目引用的旧对象，彻底杜绝并发死锁与延迟 DELETE 竞态；切换同步目标（`endpoint`/`remoteBasePath`/`username`）自动重置本地基线与 `sync-bases/`，未切换目标但远端清单意外缺失且本地基线非空时中止同步防清空本地书库（提供手动「重置本地同步基线」恢复入口）；全路径下载强校验实测 SHA-256 与远端清单一致，变更子文件前前置预检核心索引 JSON（`workspace.json`/`profile.json`/`book.json`/`daily-stats.json`），并覆盖 `entities/*.json`/`notes/*.json` 的结构与 ID/bookId 校验（含 Case 3D）；网络下载/合并落盘及 Case 0 基线刷新均在写锁内复核磁盘 SHA-256 防 TOCTOU 覆盖实时输入与基线污染；头像/封面按 LWW 收敛，`resolve_conflict` 校验父书与 JSON ID 一致性并支持对孤立/损坏冲突直接 `discard_conflict` 丢弃；`hasConflict` 角标由本地目录扫描实时派生；凭证自动迁移仅限同源且写配置成功后清理旧键；公网 WebDAV 强制 HTTPS 并禁止降级或跨源重定向。
+- **防限流、并发安全、三路合并与协议边界**：支持自动/仅手动模式、防抖与最小同步间隔限流及 `429`/`503` 有上限（`<= 3600s`）指数退避；`sync-manifest.json` 拉取经 `read_json_bytes` 拦截高版本 `schemaVersion`，写入附加 `If-Match` / `If-None-Match: *` 乐观并发锁（遇 `412` 自动重试合并并在循环外累加落盘计数，仅提交成功后落盘本地基线）；新对象采用向后兼容的内容寻址不可变路径 `blobs/<sha256>`（清单登记可选 `remoteKey`，缺失时回退逻辑 `rel_path` 兼容存量云端书库），同步末尾**不再**自动 `DELETE` `blobs/*`，彻底消除跨端 GC 误删活跃对象竞态，冗余历史对象统一交由同步设置中的「清理历史对象」低频手动入口（先拉取非空远端清单，仅在默认 24 小时安全宽限期后清理未被引用且时间戳可确认的合法 `blobs/<64hex>`）；切换同步目标（`endpoint`/`remoteBasePath`/`username`）自动重置本地基线与 `sync-bases/`，未切换目标但远端清单缺失或为空且本地基线非空时中止同步防清空本地书库（提供手动「重置本地同步基线」恢复入口）；全路径下载强校验实测 SHA-256 与远端清单一致，变更子文件前前置预检核心索引 JSON（`workspace.json`/`profile.json`/`book.json`/`daily-stats.json`），并覆盖 `entities/*.json`/`notes/*.json` 的结构与 ID/bookId 校验（含 Case 3D）；网络下载/合并落盘及 Case 0 基线刷新均在写锁内复核磁盘 SHA-256 防 TOCTOU 覆盖实时输入与基线污染；头像/封面按 LWW 收敛，冲突文件名采用毫秒精度并兼容旧秒级格式解析，`resolve_conflict` 校验父书与 JSON ID 一致性并支持对孤立/损坏冲突直接 `discard_conflict` 丢弃；`hasConflict` 角标由本地目录扫描实时派生；凭证自动迁移仅限同源且 `username` 一致并在写配置成功后清理旧键；全部同步写/网络/冲突管理命令统一经 `async + spawn_blocking` 执行防阻塞 UI/安卓主线程；公网 WebDAV 强制 HTTPS 并禁止降级或跨源重定向。
 
 ---
 

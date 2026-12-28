@@ -1,20 +1,24 @@
 use std::collections::HashSet;
+use std::io::Read;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use reqwest::blocking::{Client, RequestBuilder, Response};
-use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH, RETRY_AFTER};
+use reqwest::header::{CONTENT_TYPE, ETAG, IF_MATCH, IF_NONE_MATCH, RETRY_AFTER};
 use reqwest::{redirect, Method, StatusCode, Url};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::sync::SyncManifest;
 use crate::storage::read_json_bytes;
 use crate::sync::config::normalize_endpoint;
-use crate::sync::SyncProvider;
+use crate::sync::path_filter::is_valid_blob_remote_key;
+use crate::sync::{RemoteBlobEntry, SyncProvider};
 
 const MANIFEST_FILENAME: &str = "sync-manifest.json";
 const MAX_RETRIES: u32 = 3;
+const MAX_PROPFIND_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// WebDAV implementation of `SyncProvider` tuned for Jianguoyun / Nextcloud / NAS.
 /// Uses single-request `sync-manifest.json` diffing, session-level MKCOL caching,
@@ -408,6 +412,406 @@ impl SyncProvider for WebDavProvider {
             status.as_u16()
         )))
     }
+
+    fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+        let propfind = Method::from_bytes(b"PROPFIND")
+            .map_err(|e| PaperkiteError::Sync(format!("构造 PROPFIND 失败: {e}")))?;
+        let url = self.build_url("blobs", true);
+        let body = r#"<?xml version="1.0" encoding="utf-8" ?><D:propfind xmlns:D="DAV:"><D:prop><D:getlastmodified/><D:getcontentlength/></D:prop></D:propfind>"#;
+        let resp = self.send_with_retry(|c| {
+            c.request(propfind.clone(), &url)
+                .header("Depth", "1")
+                .header(CONTENT_TYPE, "application/xml; charset=utf-8")
+                .body(body)
+        })?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(PaperkiteError::Sync(format!(
+                "WebDAV 认证失败 ({})，请重新检查账号与应用密码",
+                status.as_u16()
+            )));
+        }
+        if !(status.is_success() || status == StatusCode::MULTI_STATUS) {
+            return Err(PaperkiteError::Sync(format!(
+                "列举远端历史对象失败 ({})",
+                status.as_u16()
+            )));
+        }
+
+        let mut raw = Vec::new();
+        resp.take((MAX_PROPFIND_BODY_BYTES + 1) as u64)
+            .read_to_end(&mut raw)
+            .map_err(|e| PaperkiteError::Sync(format!("读取远端对象列表响应失败: {e}")))?;
+        if raw.len() > MAX_PROPFIND_BODY_BYTES {
+            return Err(PaperkiteError::Sync(
+                "远端对象列表响应体积超出安全上限，已中止清理".into(),
+            ));
+        }
+        let xml = String::from_utf8(raw)
+            .map_err(|_| PaperkiteError::Sync("远端对象列表响应不是有效的 UTF-8 XML".into()))?;
+        let base_url_str = self.build_url("", true);
+        let base_url_path = Url::parse(&base_url_str)
+            .map(|u| u.path().to_string())
+            .unwrap_or_default();
+        Ok(parse_webdav_blobs_propfind(&xml, &base_url_path))
+    }
+}
+
+/// Parses a WebDAV PROPFIND XML multistatus body and returns validated `blobs/<64hex>` entries.
+pub(crate) fn parse_webdav_blobs_propfind(xml: &str, base_url_path: &str) -> Vec<RemoteBlobEntry> {
+    let base_prefix = normalize_decoded_dav_path(base_url_path);
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+
+    let mut pos = 0usize;
+    let bytes = xml.as_bytes();
+    while let Some(rel_start) = find_next_open_tag(xml, pos, "response") {
+        let Some(content_start) = skip_tag_end(bytes, rel_start) else {
+            break;
+        };
+        let is_self_closing = is_self_closing_before(bytes, content_start);
+        if is_self_closing {
+            pos = content_start;
+            continue;
+        }
+        let Some((content_end, after_close)) = find_matching_close_tag(xml, content_start, "response")
+        else {
+            break;
+        };
+        let resp_body = &xml[content_start..content_end];
+        pos = after_close;
+
+        let Some(raw_href) = extract_first_element_text(resp_body, "href") else {
+            continue;
+        };
+        let unescaped_href = xml_unescape(raw_href.trim());
+        let Some(remote_key) = extract_valid_blob_key_from_href(&unescaped_href, &base_prefix) else {
+            continue;
+        };
+        if !seen.insert(remote_key.clone()) {
+            continue;
+        }
+
+        let (size_bytes, last_modified) = extract_blob_props_from_response(resp_body);
+        entries.push(RemoteBlobEntry {
+            remote_key,
+            size_bytes,
+            last_modified,
+        });
+    }
+
+    entries
+}
+
+fn xml_local_name(tag_name: &str) -> String {
+    let local = match tag_name.rsplit_once(':') {
+        Some((_, name)) => name,
+        None => tag_name,
+    };
+    local.trim().to_ascii_lowercase()
+}
+
+fn skip_xml_special(xml: &str, start: usize) -> Option<usize> {
+    let rest = &xml[start..];
+    if rest.starts_with("<!--") {
+        return rest.find("-->").map(|i| start + i + 3);
+    }
+    if rest.starts_with("<![CDATA[") {
+        return rest.find("]]>").map(|i| start + i + 3);
+    }
+    if rest.starts_with("<?") {
+        return rest.find("?>").map(|i| start + i + 2);
+    }
+    if rest.starts_with("<!") {
+        return rest.find('>').map(|i| start + i + 1);
+    }
+    None
+}
+
+fn parse_tag_name(bytes: &[u8], name_start: usize) -> (usize, &str) {
+    let mut i = name_start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || b == b'>' || b == b'/' {
+            break;
+        }
+        i += 1;
+    }
+    let name = std::str::from_utf8(&bytes[name_start..i]).unwrap_or("");
+    (i, name)
+}
+
+fn skip_tag_end(bytes: &[u8], tag_start: usize) -> Option<usize> {
+    let mut i = tag_start;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_self_closing_before(bytes: &[u8], after_gt: usize) -> bool {
+    if after_gt < 2 || bytes.get(after_gt - 1) != Some(&b'>') {
+        return false;
+    }
+    let mut i = after_gt - 2;
+    while i > 0 && bytes[i].is_ascii_whitespace() {
+        i -= 1;
+    }
+    bytes[i] == b'/'
+}
+
+fn find_next_open_tag(xml: &str, mut pos: usize, local_target: &str) -> Option<usize> {
+    let bytes = xml.as_bytes();
+    while pos < bytes.len() {
+        let rel = xml[pos..].find('<')?;
+        let lt = pos + rel;
+        if let Some(next) = skip_xml_special(xml, lt) {
+            pos = next;
+            continue;
+        }
+        if bytes.get(lt + 1) == Some(&b'/') {
+            pos = skip_tag_end(bytes, lt + 2)?;
+            continue;
+        }
+        let (_, name) = parse_tag_name(bytes, lt + 1);
+        if xml_local_name(name) == local_target {
+            return Some(lt);
+        }
+        pos = skip_tag_end(bytes, lt + 1)?;
+    }
+    None
+}
+
+fn find_matching_close_tag(xml: &str, content_start: usize, local_target: &str) -> Option<(usize, usize)> {
+    let bytes = xml.as_bytes();
+    let mut pos = content_start;
+    let mut depth = 1usize;
+    while pos < bytes.len() {
+        let rel = xml[pos..].find('<')?;
+        let lt = pos + rel;
+        if let Some(next) = skip_xml_special(xml, lt) {
+            pos = next;
+            continue;
+        }
+        if bytes.get(lt + 1) == Some(&b'/') {
+            let (_, name) = parse_tag_name(bytes, lt + 2);
+            let after_gt = skip_tag_end(bytes, lt + 2)?;
+            if xml_local_name(name) == local_target {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((lt, after_gt));
+                }
+            }
+            pos = after_gt;
+            continue;
+        }
+        let (_, name) = parse_tag_name(bytes, lt + 1);
+        let after_gt = skip_tag_end(bytes, lt + 1)?;
+        if !is_self_closing_before(bytes, after_gt) && xml_local_name(name) == local_target {
+            depth += 1;
+        }
+        pos = after_gt;
+    }
+    None
+}
+
+fn extract_first_element_text<'a>(xml: &'a str, local_target: &str) -> Option<&'a str> {
+    let bytes = xml.as_bytes();
+    let open = find_next_open_tag(xml, 0, local_target)?;
+    let content_start = skip_tag_end(bytes, open)?;
+    if is_self_closing_before(bytes, content_start) {
+        return Some("");
+    }
+    let (content_end, _) = find_matching_close_tag(xml, content_start, local_target)?;
+    Some(&xml[content_start..content_end])
+}
+
+fn extract_blob_props_from_response(resp_body: &str) -> (Option<u64>, Option<DateTime<Utc>>) {
+    let mut size_bytes = None;
+    let mut last_modified = None;
+    let bytes = resp_body.as_bytes();
+    let mut pos = 0usize;
+    let mut saw_propstat = false;
+
+    while let Some(open) = find_next_open_tag(resp_body, pos, "propstat") {
+        saw_propstat = true;
+        let Some(content_start) = skip_tag_end(bytes, open) else {
+            break;
+        };
+        if is_self_closing_before(bytes, content_start) {
+            pos = content_start;
+            continue;
+        }
+        let Some((content_end, after_close)) =
+            find_matching_close_tag(resp_body, content_start, "propstat")
+        else {
+            break;
+        };
+        let propstat_body = &resp_body[content_start..content_end];
+        pos = after_close;
+
+        let is_ok = match extract_first_element_text(propstat_body, "status") {
+            Some(status_text) => status_text.split_whitespace().any(|tok| tok == "200"),
+            None => true,
+        };
+        if !is_ok {
+            continue;
+        }
+        let prop_scope = extract_first_element_text(propstat_body, "prop").unwrap_or(propstat_body);
+        if size_bytes.is_none() {
+            size_bytes = extract_first_element_text(prop_scope, "getcontentlength")
+                .and_then(|raw| xml_unescape(raw.trim()).parse::<u64>().ok());
+        }
+        if last_modified.is_none() {
+            last_modified = extract_first_element_text(prop_scope, "getlastmodified")
+                .and_then(|raw| parse_dav_last_modified(&xml_unescape(raw.trim())));
+        }
+    }
+
+    if !saw_propstat {
+        let prop_scope = extract_first_element_text(resp_body, "prop").unwrap_or(resp_body);
+        size_bytes = extract_first_element_text(prop_scope, "getcontentlength")
+            .and_then(|raw| xml_unescape(raw.trim()).parse::<u64>().ok());
+        last_modified = extract_first_element_text(prop_scope, "getlastmodified")
+            .and_then(|raw| parse_dav_last_modified(&xml_unescape(raw.trim())));
+    }
+
+    (size_bytes, last_modified)
+}
+
+fn parse_dav_last_modified(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc2822(trimmed)
+        .or_else(|_| DateTime::parse_from_rfc3339(trimmed))
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn xml_unescape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp..];
+        if let Some(semi) = after.find(';') {
+            let entity = &after[1..semi];
+            let replaced = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
+                _ => None,
+            };
+            if let Some(ch) = replaced {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = *bytes.get(i + 1)?;
+            let lo = *bytes.get(i + 2)?;
+            let hex_val = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            let byte = (hex_val(hi)? << 4) | hex_val(lo)?;
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn normalize_decoded_dav_path(raw: &str) -> String {
+    let decoded = percent_decode(raw).unwrap_or_else(|| raw.to_string());
+    let trimmed = decoded.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("/{trimmed}/")
+    }
+}
+
+fn extract_valid_blob_key_from_href(href: &str, base_prefix: &str) -> Option<String> {
+    if href.is_empty() || href.contains('\\') {
+        return None;
+    }
+    let path_part = if href.starts_with("http://") || href.starts_with("https://") {
+        let parsed = Url::parse(href).ok()?;
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return None;
+        }
+        parsed.path().to_string()
+    } else {
+        if href.contains('?') || href.contains('#') {
+            return None;
+        }
+        href.to_string()
+    };
+    let decoded = percent_decode(&path_part)?;
+    if decoded.contains('\\') || decoded.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    let normalized = format!("/{}", decoded.trim_matches('/'));
+    let rel = if base_prefix.is_empty() {
+        normalized.trim_start_matches('/')
+    } else {
+        let base_no_trailing = base_prefix.trim_end_matches('/');
+        if normalized == base_no_trailing {
+            return None;
+        }
+        let with_slash = format!("{base_no_trailing}/");
+        normalized.strip_prefix(&with_slash)?
+    };
+    if is_valid_blob_remote_key(rel) {
+        Some(rel.to_string())
+    } else {
+        None
+    }
 }
 
 pub(crate) fn parse_retry_after_str(raw: &str) -> Option<u64> {
@@ -501,5 +905,88 @@ mod tests {
         assert!(validate_redirect_url(&base, &downgrade, 1).is_err());
         assert!(validate_redirect_url(&base, &cross_host, 1).is_err());
         assert!(validate_redirect_url(&base, &cross_port, 1).is_err());
+    }
+
+    #[test]
+    fn parse_webdav_blobs_propfind_handles_namespaces_malicious_paths_and_dates() {
+        let hex1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let hex2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let hex3 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/Paperkite/%E6%88%91%E7%9A%84%E4%B9%A6%E5%BA%93/blobs/</D:href>
+    <D:propstat><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+  <d:response xmlns:d="DAV:">
+    <d:href>/dav/Paperkite/%E6%88%91%E7%9A%84%E4%B9%A6%E5%BA%93/blobs/{hex1}</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified>Mon, 28 Dec 2026 07:00:00 GMT</d:getlastmodified>
+        <d:getcontentlength>1234</d:getcontentlength>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+    <d:propstat>
+      <d:prop><d:getcontentlength>99999</d:getcontentlength></d:prop>
+      <d:status>HTTP/1.1 404 Not Found</d:status>
+    </d:propstat>
+  </d:response>
+  <response>
+    <href>https://dav.example.com/dav/Paperkite/我的书库/blobs/{hex2}</href>
+    <propstat>
+      <prop>
+        <getlastmodified>2026-12-28T07:05:00Z</getlastmodified>
+        <getcontentlength>42</getcontentlength>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+  </response>
+  <DAV:response>
+    <DAV:href>/dav/Paperkite/我的书库/blobs/{hex3}</DAV:href>
+    <DAV:propstat>
+      <DAV:prop><DAV:getlastmodified/></DAV:prop>
+      <DAV:status>HTTP/1.1 200 OK</DAV:status>
+    </DAV:propstat>
+  </DAV:response>
+  <D:response>
+    <D:href>/dav/Paperkite/我的书库/blobs/../sync-manifest.json</D:href>
+  </D:response>
+  <D:response>
+    <D:href>/dav/Paperkite/我的书库/blobs/not-a-sha256</D:href>
+  </D:response>
+  <D:response>
+    <D:href>/other/Paperkite/我的书库/blobs/{hex1}</D:href>
+  </D:response>
+  <D:response>
+    <D:href>/dav/Paperkite/我的书库/blobs/{hex1}</D:href>
+  </D:response>
+</D:multistatus>"#
+        );
+
+        let entries = parse_webdav_blobs_propfind(
+            &xml,
+            "/dav/Paperkite/%E6%88%91%E7%9A%84%E4%B9%A6%E5%BA%93/",
+        );
+        assert_eq!(entries.len(), 3);
+
+        assert_eq!(entries[0].remote_key, format!("blobs/{hex1}"));
+        assert_eq!(entries[0].size_bytes, Some(1234));
+        assert_eq!(
+            entries[0].last_modified.map(|t| t.to_rfc3339()),
+            Some("2026-12-28T07:00:00+00:00".into())
+        );
+
+        assert_eq!(entries[1].remote_key, format!("blobs/{hex2}"));
+        assert_eq!(entries[1].size_bytes, Some(42));
+        assert_eq!(
+            entries[1].last_modified.map(|t| t.to_rfc3339()),
+            Some("2026-12-28T07:05:00+00:00".into())
+        );
+
+        assert_eq!(entries[2].remote_key, format!("blobs/{hex3}"));
+        assert_eq!(entries[2].size_bytes, None);
+        assert_eq!(entries[2].last_modified, None);
     }
 }

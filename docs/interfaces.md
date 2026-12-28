@@ -35,12 +35,12 @@
 | `WorkspaceStore`, `atomic_write_*` & `util` | `src-tauri/src/storage/mod.rs`, `src-tauri/src/util.rs` | 三层无环并发写锁（`book -> workspace -> snapshot`）、安全相对路径解析、SHA-256、行尾规范化、临时文件 → `sync_all` → 原子重命名替换 |
 | `Exporter` (`TxtExporter` / `MarkdownExporter`) & `transfer/*` | `src-tauri/src/transfer/{mod,chapters,bundle,staging}.rs`, `src-tauri/src/transfer/structured/{mod,entities,outlines,notes}.rs`, `src-tauri/plugins/paperkite-android-transfer/` | 单章/分卷/批量章节（`ExportScope::Chapters { chapterIds }`）/整书/设定/大纲/笔记导出（TXT / Markdown / `.zip` 无损书包）、staging 临时落盘与双端原生另存为（Windows `tauri-plugin-dialog` + Android SAF 插件） |
 | `Importer` (`TextImporter` & structured/bundle importers) | `src-tauri/src/transfer/{chapters,bundle}.rs`, `src-tauri/src/transfer/structured/` | 正则分章导入、`.zip` 书包异步无损预览与建书还原、设定键值对/大纲/笔记结构化及纯文本兜底导入（支持 `KeepBoth`/`Overwrite`/`Skip` 策略） |
-| `SyncProvider` (`WebDavProvider`), `CredentialStore` & Android 插件 | `src-tauri/src/sync/{mod,engine,merge,path_filter,conflict,config,webdav,credentials}.rs`, `src-tauri/plugins/paperkite-{keystore,android-nav,android-ime,android-transfer}/` | WebDAV 清单增量同步（`put_manifest` 支持 `If-Match`/`If-None-Match` 乐观锁重试）、防 TOCTOU 复核写入、429 有上限指数退避、`workspace.json`/`book.json` 本地基线字段级真三路合并与冲突管理、桌面 `keyring` / Android Keystore 事务加固安全凭证、系统返回拦截、原生 WindowInsets IME 避让与 SAF 导出 |
-| `EntityMatcher`, `EditorExtensionRegistry` & `useAutoSaveController` | `src/editor/entityMatcher.ts`, `src/editor/extensions.ts`, `src/composables/useAutoSaveController.ts` | Aho-Corasick 最长词优先匹配、CodeMirror 6 视口装饰层/跨文档状态重置与插件扩展口、前端统一 single-flight 自动保存控制器与全局 Flush 注册表 |
+| `SyncProvider` (`WebDavProvider`), `CredentialStore` & Android 插件 | `src-tauri/src/sync/{mod,engine,merge,path_filter,conflict,config,webdav,credentials}.rs`, `src-tauri/plugins/paperkite-{keystore,android-nav,android-ime,android-transfer}/` | WebDAV 清单增量同步（`put_manifest` 支持 `If-Match`/`If-None-Match` 乐观锁重试、`list_blobs` 支持 `PROPFIND` 枚举与宽限期安全清理）、防 TOCTOU 复核写入、429 有上限指数退避、`workspace.json`/`book.json` 本地基线字段级真三路合并与冲突管理、桌面 `keyring` / Android Keystore 事务加固安全凭证、系统返回拦截、原生 WindowInsets IME 避让与 SAF 导出 |
+| `EntityMatcher`, `EditorExtensionRegistry`, `useAutoSaveController` & `useOperationLockStore` | `src/editor/entityMatcher.ts`, `src/editor/extensions.ts`, `src/composables/useAutoSaveController.ts`, `src/stores/operationLock.ts` | Aho-Corasick 最长词优先匹配、CodeMirror 6 视口装饰层/跨文档状态重置与插件扩展口、前端统一 single-flight 含 `isSuspended` 挂起态自动保存控制器与全五类编辑器全局 Flush 注册表、以及轻量全屏操作锁定遮罩 |
 
 ---
 
-## 3. Tauri IPC Commands 清单（83 个）
+## 3. Tauri IPC Commands 清单（84 个）
 
 > 前端统一经 `src/api/tauri.ts` 强类型调用；Rust 按业务域拆分在 `src-tauri/src/commands/{system,workspace,catalog,content,snapshot,trash,search,transfer,sync}.rs` 并统一经 `src-tauri/src/lib.rs` 注册，命令返回边界统一落错日志且错误序列化为 `{ code, message }`。
 
@@ -55,4 +55,4 @@
 | **Snapshot** | `list_snapshots`, `read_snapshot`, `create_manual_snapshot`, `create_system_snapshot`, `restore_snapshot`, `delete_snapshot` | 章节/大纲/笔记全文档快照列表（索引加速）、读取解压、手动留档、批量操作前系统快照留档（归入自动配额）、恢复前兜底留档与单条手动删除 |
 | **Trash** | `list_trash`, `restore_trash_item`, `purge_trash_item`, `empty_trash`, `get_trash_config`, `set_trash_config` | 软删除回收站查看/还原/清理与本地自动清理保留天数配置 |
 | **Search & Transfer** | `search_workspace`, `search_book`, `replace_in_book`, `preview_import_txt`, `execute_import_txt`, `export_book`, `export_and_save`, `preview_import_book_bundle`, `execute_import_book_bundle`, `preview_import_entities`, `execute_import_entities`, `preview_import_outlines`, `execute_import_outlines`, `preview_import_notes`, `execute_import_notes` | 全库检索、书内多命中检索与按勾选文档批量替换、正则分章导入、双端原生路径导出（TXT/MD/整书 `.zip` 书包）以及设定/大纲/笔记结构化导入预览与执行 |
-| **Sync & Conflict** | `get_sync_config`, `save_sync_config`, `test_sync_connection`, `trigger_sync`, `get_sync_status`, `reset_sync_baseline`, `list_conflicts`, `resolve_conflict`, `discard_conflict` | WebDAV 配置、连接测试、增量同步、状态查询、本地同步基线重置、冲突列表、Diff 解决与孤立冲突丢弃 |
+| **Sync & Conflict** | `get_sync_config`, `save_sync_config`, `test_sync_connection`, `trigger_sync`, `get_sync_status`, `reset_sync_baseline`, `prune_remote_blobs`, `list_conflicts`, `resolve_conflict`, `discard_conflict` | WebDAV 配置、连接测试、增量同步、状态查询、本地同步基线重置、云端冗余历史对象宽限期手动清理、冲突列表、Diff 解决与孤立冲突丢弃 |

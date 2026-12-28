@@ -411,12 +411,12 @@ async function handleDelete() {
 
 onMounted(() => {
   unregisterFlusher = ws.registerPendingSaveFlusher(
-    () => saveNow({ suppressEmitSaved: true }),
+    () => saveNow(),
     {
       getDocKey: () => (activeNoteId.value ? `note:${activeNoteId.value}` : "note:new"),
       isDirty: () => saver.hasPending(),
       onSuspend: () => {
-        saver.cancel();
+        saver.suspend();
       },
       onAbandon: () => {
         isDeleted = true;

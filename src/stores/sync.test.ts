@@ -222,4 +222,28 @@ describe("useSyncStore version tracking & syncBeforeLeave", () => {
     hangingSync.resolve(makeReport(2));
     await Promise.resolve();
   });
+
+  it("pauses background auto-sync scheduling while paused and resumes when still dirty", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    apiMocks.triggerSync.mockResolvedValue(makeReport(2));
+
+    sync.pauseAutoSync();
+    expect(sync.autoSyncPaused).toBe(true);
+
+    sync.notifyLocalChange("other");
+    sync.scheduleAutoSync(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(apiMocks.triggerSync).not.toHaveBeenCalled();
+
+    sync.resumeAutoSync();
+    expect(sync.autoSyncPaused).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(apiMocks.triggerSync).toHaveBeenCalledTimes(1);
+    sync.clearScheduledSync();
+  });
 });

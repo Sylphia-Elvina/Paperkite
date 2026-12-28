@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { AlertTriangle, Check, GitMerge, Trash2, X } from "@lucide/vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
@@ -29,6 +29,8 @@ const choices = ref<Record<number, "left" | "right" | "both">>({});
 const mergedDraft = ref("");
 const manualEdited = ref(false);
 const resolving = ref(false);
+const syncBusy = computed(() => sync.syncing);
+const actionLocked = computed(() => resolving.value || syncBusy.value);
 
 const selectedConflict = computed<ConflictItem | null>(
   () => sync.conflicts.find((c) => c.id === selectedId.value) ?? sync.conflicts[0] ?? null,
@@ -134,7 +136,7 @@ async function adoptAll(side: "left" | "right") {
 
 async function handleResolve() {
   const conflict = selectedConflict.value;
-  if (!conflict || resolving.value || conflict.targetMissing || conflict.readError) return;
+  if (!conflict || actionLocked.value || conflict.targetMissing || conflict.readError) return;
   // Snapshot merged content before any async flush so selection/UI mutations cannot cross-write.
   const resolvedText = mergedDraft.value;
   resolving.value = true;
@@ -209,7 +211,7 @@ async function handleResolve() {
 
 async function handleDiscard() {
   const conflict = selectedConflict.value;
-  if (!conflict || resolving.value) return;
+  if (!conflict || actionLocked.value) return;
   const ok = await dialog.confirm({
     title: "丢弃冲突副本",
     message: conflict.targetMissing
@@ -242,6 +244,7 @@ defineExpose({
 });
 
 onMounted(async () => {
+  sync.pauseAutoSync();
   await sync.refreshStatusAndConflicts();
   if (props.focusChapterId) {
     const target = sync.conflicts.find((c) => c.chapterId === props.focusChapterId);
@@ -249,6 +252,10 @@ onMounted(async () => {
       selectedId.value = target.id;
     }
   }
+});
+
+onUnmounted(() => {
+  sync.resumeAutoSync();
 });
 </script>
 
@@ -323,6 +330,11 @@ onMounted(async () => {
                 全选右侧（副本）
               </button>
             </div>
+          </div>
+
+          <div v-if="syncBusy" class="conflict-sync-banner">
+            <AlertTriangle :size="14" />
+            <span>后台同步正在进行中，为避免读写冲突已暂禁合并操作，请等待同步完成。</span>
           </div>
 
           <div
@@ -438,7 +450,7 @@ onMounted(async () => {
             <div class="foot-actions">
               <button
                 class="danger-ghost-btn"
-                :disabled="resolving"
+                :disabled="actionLocked"
                 @click="handleDiscard"
               >
                 <Trash2 :size="13" />
@@ -446,11 +458,19 @@ onMounted(async () => {
               </button>
               <button
                 class="primary-btn"
-                :disabled="resolving || selectedConflict.targetMissing || Boolean(selectedConflict.readError)"
+                :disabled="actionLocked || selectedConflict.targetMissing || Boolean(selectedConflict.readError)"
                 @click="handleResolve"
               >
                 <Check :size="14" />
-                <span>{{ resolving ? "写入中…" : "确认合并并解决此冲突" }}</span>
+                <span>
+                  {{
+                    resolving
+                      ? "写入中…"
+                      : syncBusy
+                        ? "等待后台同步完成…"
+                        : "确认合并并解决此冲突"
+                  }}
+                </span>
               </button>
             </div>
           </div>
@@ -792,13 +812,26 @@ onMounted(async () => {
   gap: 8px;
 }
 
+.conflict-sync-banner {
+  margin: 10px 14px 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--status-warn);
+  background: var(--bg-sidebar);
+  color: var(--status-warn);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .conflict-alert-banner {
   margin: 10px 14px 0;
   padding: 8px 12px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--danger);
+  border: 1px solid var(--status-danger);
   background: var(--bg-sidebar);
-  color: var(--danger);
+  color: var(--status-danger);
   font-size: 12.5px;
   display: flex;
   align-items: center;
@@ -813,13 +846,13 @@ onMounted(async () => {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-sidebar);
-  color: var(--danger);
+  color: var(--status-danger);
   font-size: 12px;
 }
 
 .danger-ghost-btn:hover:not(:disabled) {
   background: var(--bg-hover);
-  border-color: var(--danger);
+  border-color: var(--status-danger);
 }
 
 .danger-ghost-btn:disabled {

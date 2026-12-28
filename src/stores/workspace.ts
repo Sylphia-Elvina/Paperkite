@@ -76,6 +76,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   let toastTimer: number | null = null;
   let bookLoadSeq = 0;
   let reloadSeq = 0;
+  let mobileNavBusy = false;
   const mutationListeners = new Set<(kind: "typing" | "leave" | "other") => void>();
   const pendingSaveFlushers = new Set<PendingSaveFlusherEntry>();
   const inFlightBackgroundSaves = new Set<Promise<boolean>>();
@@ -265,6 +266,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     snapshots,
     errorMessage,
     notifyMutation,
+    registerPendingSaveFlusher,
   });
 
   async function flushPendingSaves(options?: {
@@ -283,7 +285,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
           .catch(() => false),
       );
     const tasks: Array<Promise<boolean>> = [
-      draft.flushPendingSaves().catch(() => false),
       ...flusherTasks,
       ...Array.from(inFlightBackgroundSaves),
     ];
@@ -292,8 +293,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function flushAllAndNotifyLeaveIfDirty(): Promise<boolean> {
+    const hadChapterLeaveDirty = draft.hasDirtySinceLeave();
     const tasks: Array<Promise<boolean>> = [
-      draft.flushAndNotifyLeaveIfDirty().catch(() => false),
       ...Array.from(pendingSaveFlushers).map((entry) =>
         Promise.resolve()
           .then(() => entry.flusher())
@@ -302,7 +303,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       ...Array.from(inFlightBackgroundSaves),
     ];
     const results = await Promise.all(tasks);
-    return results.every(Boolean);
+    const ok = results.every(Boolean);
+    if (ok && hadChapterLeaveDirty) {
+      draft.markLeaveSynced();
+      notifyMutation("leave");
+    }
+    return ok;
   }
 
   // Domain 2: Book entities, notes, snapshots, and trash
@@ -352,6 +358,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     flushPendingSaves,
     suspendPendingSaves,
     abandonPendingSaves,
+    awaitInFlightPendingSaves,
+    resumePendingSaves,
     refreshCurrentBookTree,
     openChapterTab: tabs.openChapterTab,
     closeTab: tabs.closeTab,
@@ -582,20 +590,27 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     returnToDetail: import("@/stores/ui").MobileLeftDetail | null = null,
     push = false,
   ) {
-    if (!currentBook.value) return;
+    if (mobileNavBusy || !currentBook.value) return;
+    const bookId = currentBook.value.id;
     const ch = currentBook.value.chapters.find((c) => c.id === chapterId);
     if (!ch) return;
-    const ok = await flushAllAndNotifyLeaveIfDirty();
-    if (!ok) return;
-    await draft.selectChapter(ch.id);
-    if (push) {
-      ui.pushMobilePage({ page: "chapter", chapterId: ch.id });
-    } else {
-      ui.openMobileChapterPage(returnToDetail, ch.id);
+    mobileNavBusy = true;
+    try {
+      const ok = await flushAllAndNotifyLeaveIfDirty();
+      if (!ok || currentBook.value?.id !== bookId) return;
+      await draft.selectChapter(ch.id);
+      if (currentBook.value?.id !== bookId) return;
+      if (push) {
+        ui.pushMobilePage({ page: "chapter", chapterId: ch.id });
+      } else {
+        ui.openMobileChapterPage(returnToDetail, ch.id);
+      }
+    } finally {
+      mobileNavBusy = false;
     }
   }
 
-  async function exitMobileChapterToHub() {
+  async function exitMobileChapterToHubUnlocked() {
     const ok = await flushAllAndNotifyLeaveIfDirty();
     if (!ok) return;
     const prev = ui.backFromMobileChapter();
@@ -606,18 +621,34 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
   }
 
-  async function popMobileWorkspacePage() {
-    if (ui.mobileBookPage === "chapter") {
-      await exitMobileChapterToHub();
-      return;
+  async function exitMobileChapterToHub() {
+    if (mobileNavBusy) return;
+    mobileNavBusy = true;
+    try {
+      await exitMobileChapterToHubUnlocked();
+    } finally {
+      mobileNavBusy = false;
     }
-    const ok = await flushAllAndNotifyLeaveIfDirty();
-    if (!ok) return;
-    const prev = ui.popMobilePage();
-    if (prev?.page === "chapter" && prev.chapterId) {
-      if (draft.currentChapterId.value !== prev.chapterId) {
-        await draft.selectChapter(prev.chapterId);
+  }
+
+  async function popMobileWorkspacePage() {
+    if (mobileNavBusy) return;
+    mobileNavBusy = true;
+    try {
+      if (ui.mobileBookPage === "chapter") {
+        await exitMobileChapterToHubUnlocked();
+        return;
       }
+      const ok = await flushAllAndNotifyLeaveIfDirty();
+      if (!ok) return;
+      const prev = ui.popMobilePage();
+      if (prev?.page === "chapter" && prev.chapterId) {
+        if (draft.currentChapterId.value !== prev.chapterId) {
+          await draft.selectChapter(prev.chapterId);
+        }
+      }
+    } finally {
+      mobileNavBusy = false;
     }
   }
 

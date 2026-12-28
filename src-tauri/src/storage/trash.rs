@@ -375,16 +375,16 @@ impl WorkspaceStore {
                     return Err(err);
                 }
                 Err(_) => {
-                    // Protect book directories whose trash metadata is corrupted.
-                    if item_dir.join("book").exists() {
+                    // Protect trash directories containing any payload when metadata is corrupted.
+                    if has_trash_payload(item_dir) {
                         return Ok(false);
                     }
                     None
                 }
             }
         } else {
-            // Protect orphaned rollback-preserved book directories that lack finalized meta.json.
-            if item_dir.join("book").exists() {
+            // Protect orphaned rollback-preserved directories lacking finalized meta.json.
+            if has_trash_payload(item_dir) {
                 return Ok(false);
             }
             None
@@ -399,30 +399,76 @@ impl WorkspaceStore {
         Ok(true)
     }
 
+    /// Acquires locks in strict `book -> workspace` order (retrying if `meta.json` changes
+    /// before locking) and purges a single trash directory.
+    fn purge_trash_item_dir(
+        &self,
+        item_dir: &Path,
+        cutoff: Option<DateTime<Utc>>,
+    ) -> PaperkiteResult<bool> {
+        const MAX_LOCK_RETRIES: usize = 3;
+        for _ in 0..MAX_LOCK_RETRIES {
+            if !item_dir.exists() {
+                return Ok(false);
+            }
+            let peeked_book_id = peek_trash_book_id(item_dir);
+            let book_lock = match peeked_book_id.as_deref() {
+                Some(bid) => Some(self.book_mutex(bid)?),
+                None => None,
+            };
+            let _book_guard = book_lock
+                .as_ref()
+                .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
+            let _ws_guard = self.lock_workspace();
+
+            if !item_dir.exists() {
+                return Ok(false);
+            }
+            if peek_trash_book_id(item_dir) != peeked_book_id {
+                continue;
+            }
+            if let Some(cutoff_ts) = cutoff {
+                let meta_path = item_dir.join("meta.json");
+                if !meta_path.exists() {
+                    return Ok(false);
+                }
+                let Ok(item) = read_json_file::<TrashItem>(&meta_path) else {
+                    return Ok(false);
+                };
+                if item.deleted_at > cutoff_ts {
+                    return Ok(false);
+                }
+            }
+            return self.purge_trash_dir_unlocked(item_dir);
+        }
+        Ok(false)
+    }
+
     pub fn purge_expired_trash(&self) -> PaperkiteResult<usize> {
-        let _ws_guard = self.lock_workspace();
         let cfg = self.get_trash_config()?;
         if cfg.auto_purge_days == 0 {
             return Ok(0);
         }
-        let dir = self.trash_dir();
-        if !dir.exists() {
-            return Ok(0);
-        }
         let cutoff = Utc::now() - Duration::days(i64::from(cfg.auto_purge_days));
-        let mut purged = 0usize;
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            let meta_path = path.join("meta.json");
-            if !meta_path.exists() {
-                continue;
+        let candidate_dirs = {
+            let _ws_guard = self.lock_workspace();
+            let dir = self.trash_dir();
+            if !dir.exists() {
+                return Ok(0);
             }
-            if let Ok(item) = read_json_file::<TrashItem>(&meta_path) {
-                if item.deleted_at <= cutoff && self.purge_trash_dir_unlocked(&path).unwrap_or(false)
-                {
-                    purged += 1;
+            let mut dirs = Vec::new();
+            for entry in fs::read_dir(&dir)? {
+                let path = entry?.path();
+                if path.is_dir() && path.join("meta.json").exists() {
+                    dirs.push(path);
                 }
+            }
+            dirs
+        };
+        let mut purged = 0usize;
+        for path in candidate_dirs {
+            if self.purge_trash_item_dir(&path, Some(cutoff)).unwrap_or(false) {
+                purged += 1;
             }
         }
         Ok(purged)
@@ -600,22 +646,31 @@ impl WorkspaceStore {
 
     pub fn purge_trash_item(&self, trash_id: &str) -> PaperkiteResult<()> {
         validate_id(trash_id)?;
-        let _ws_guard = self.lock_workspace();
         let item_dir = self.trash_dir().join(trash_id);
-        let _ = self.purge_trash_dir_unlocked(&item_dir)?;
+        let _ = self.purge_trash_item_dir(&item_dir, None)?;
         Ok(())
     }
 
     pub fn empty_trash(&self) -> PaperkiteResult<()> {
-        let _ws_guard = self.lock_workspace();
-        let dir = self.trash_dir();
-        if dir.exists() {
+        let entries = {
+            let _ws_guard = self.lock_workspace();
+            let dir = self.trash_dir();
+            if !dir.exists() {
+                return Ok(());
+            }
+            let mut list = Vec::new();
             for entry in fs::read_dir(&dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.is_dir() {
-                    let _ = self.purge_trash_dir_unlocked(&path);
-                } else {
+                let path = entry?.path();
+                list.push((path.is_dir(), path));
+            }
+            list
+        };
+        for (is_dir, path) in entries {
+            if is_dir {
+                let _ = self.purge_trash_item_dir(&path, None);
+            } else {
+                let _ws_guard = self.lock_workspace();
+                if path.is_file() {
                     let _ = fs::remove_file(path);
                 }
             }
@@ -677,6 +732,42 @@ impl WorkspaceStore {
             TrashItemKind::Entity => {}
         }
     }
+}
+
+fn has_trash_payload(item_dir: &Path) -> bool {
+    const KNOWN_PAYLOADS: &[&str] = &["book", "content.txt", "outline.md", "entity.json", "note.json"];
+    if KNOWN_PAYLOADS.iter().any(|name| item_dir.join(name).exists()) {
+        return true;
+    }
+    if let Ok(entries) = fs::read_dir(item_dir) {
+        for entry in entries.flatten() {
+            if entry.file_name() == "meta.json" {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_dir() || meta.len() > 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn peek_trash_book_id(item_dir: &Path) -> Option<String> {
+    let meta_path = item_dir.join("meta.json");
+    if !meta_path.exists() {
+        return None;
+    }
+    let item = read_json_file::<TrashItem>(&meta_path).ok()?;
+    let bid = if item.kind == TrashItemKind::Note {
+        read_trash_note_ref(item_dir, &item)
+            .and_then(|(note_bid, _)| note_bid)
+            .or(item.book_id)
+    } else {
+        item.book_id
+    };
+    bid.filter(|id| validate_id(id).is_ok())
 }
 
 fn read_trash_note_ref(
@@ -1033,6 +1124,99 @@ mod tests {
             sync_base_path.exists(),
             "live book sync base must be preserved"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_or_missing_meta_protects_all_trash_payload_types_and_allows_empty_shell_cleanup() {
+        let root = std::env::temp_dir().join(format!("paperkite_trash_payload_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+
+        let cases = [
+            ("tr_miss_book", false, "book/book.json", b"{}".as_slice()),
+            ("tr_miss_ch", false, "content.txt", b"".as_slice()),
+            ("tr_corrupt_outline", true, "outline.md", b"# outline".as_slice()),
+            ("tr_corrupt_entity", true, "entity.json", b"{}".as_slice()),
+            ("tr_corrupt_note", true, "note.json", b"{}".as_slice()),
+            ("tr_corrupt_other", true, "extra.bin", b"data".as_slice()),
+        ];
+
+        for (id, write_corrupt_meta, rel_file, content) in cases {
+            let dir = store.trash_dir().join(id);
+            let file_path = dir.join(rel_file);
+            fs::create_dir_all(file_path.parent().unwrap()).unwrap();
+            fs::write(&file_path, content).unwrap();
+            if write_corrupt_meta {
+                fs::write(dir.join("meta.json"), "{bad-json").unwrap();
+            }
+            store.purge_trash_item(id).unwrap();
+            assert!(
+                file_path.exists(),
+                "payload {rel_file} in {id} must be protected when meta is missing/corrupt"
+            );
+        }
+
+        // Empty shell dir with corrupt meta.json and no payload can be purged cleanly.
+        let shell_dir = store.trash_dir().join("tr_empty_shell");
+        fs::create_dir_all(&shell_dir).unwrap();
+        fs::write(shell_dir.join("meta.json"), "{bad-json").unwrap();
+        store.purge_trash_item("tr_empty_shell").unwrap();
+        assert!(!shell_dir.exists());
+
+        // empty_trash also protects all payload-bearing dirs.
+        store.empty_trash().unwrap();
+        for (id, _, rel_file, _) in cases {
+            assert!(
+                store.trash_dir().join(id).join(rel_file).exists(),
+                "empty_trash must preserve {id}/{rel_file}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn purge_and_empty_trash_respect_book_lock_order() {
+        let root = std::env::temp_dir().join(format!("paperkite_trash_lock_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let ch = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("正文".into()))
+            .unwrap();
+        store
+            .maybe_create_snapshot(&book.id, &ch.id, "快照", true, "manual")
+            .unwrap();
+        let tr_ch = store.move_chapter_to_trash(&book.id, &ch.id).unwrap();
+
+        // Hold workspace lock is NOT allowed while purging with book_lock,
+        // and holding book_lock blocks purge until released (proving purge acquires book_lock first).
+        let book_mutex = store.book_mutex(&book.id).unwrap();
+        let guard = book_mutex.lock().unwrap();
+        let store_clone = store.clone();
+        let tr_id = tr_ch.id.clone();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_clone = done.clone();
+
+        let handle = std::thread::spawn(move || {
+            store_clone.purge_trash_item(&tr_id).unwrap();
+            done_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(
+            !done.load(std::sync::atomic::Ordering::SeqCst),
+            "purge_trash_item must wait for book_lock before proceeding"
+        );
+        drop(guard);
+        handle.join().unwrap();
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!store.trash_dir().join(&tr_ch.id).exists());
 
         let _ = fs::remove_dir_all(&root);
     }

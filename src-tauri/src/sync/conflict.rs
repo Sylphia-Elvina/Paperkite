@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::Path;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
@@ -63,7 +63,7 @@ pub fn make_conflict_rel_path(target_rel_path: &str, tag: &str, ts: DateTime<Utc
     } else {
         clean_tag
     };
-    let ts_part = ts.format("%Y%m%dT%H%M%SZ").to_string();
+    let ts_part = ts.format("%Y%m%dT%H%M%S%.3fZ").to_string();
 
     let (dir, filename) = match target_rel_path.rsplit_once('/') {
         Some((d, f)) => (Some(d), f),
@@ -81,6 +81,43 @@ pub fn make_conflict_rel_path(target_rel_path: &str, tag: &str, ts: DateTime<Utc
     }
 }
 
+/// Parses a conflict filename timestamp in either millisecond precision
+/// (`%Y%m%dT%H%M%S%.3fZ`) or legacy second precision (`%Y%m%dT%H%M%SZ`).
+pub fn parse_conflict_timestamp(raw: &str) -> Option<DateTime<Utc>> {
+    NaiveDateTime::parse_from_str(raw, "%Y%m%dT%H%M%S%.3fZ")
+        .or_else(|_| NaiveDateTime::parse_from_str(raw, "%Y%m%dT%H%M%SZ"))
+        .ok()
+        .map(|dt| dt.and_utc())
+}
+
+fn parse_conflict_suffix(after: &str) -> (Option<DateTime<Utc>>, Option<&str>) {
+    let parts: Vec<&str> = after.split('.').collect();
+    if parts.len() >= 4 {
+        let maybe_ms_with_ext = format!("{}.{}", parts[parts.len() - 3], parts[parts.len() - 2]);
+        if let Some(dt) = parse_conflict_timestamp(&maybe_ms_with_ext) {
+            return (Some(dt), Some(parts[parts.len() - 1]));
+        }
+        let maybe_ms_no_ext = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+        if let Some(dt) = parse_conflict_timestamp(&maybe_ms_no_ext) {
+            return (Some(dt), None);
+        }
+        let legacy_ts = parse_conflict_timestamp(parts[parts.len() - 2]);
+        return (legacy_ts, Some(parts[parts.len() - 1]));
+    }
+    if parts.len() == 3 {
+        let maybe_ms_no_ext = format!("{}.{}", parts[1], parts[2]);
+        if let Some(dt) = parse_conflict_timestamp(&maybe_ms_no_ext) {
+            return (Some(dt), None);
+        }
+        let legacy_ts = parse_conflict_timestamp(parts[1]);
+        return (legacy_ts, Some(parts[2]));
+    }
+    if parts.len() == 2 {
+        return (parse_conflict_timestamp(parts[1]), None);
+    }
+    (None, None)
+}
+
 /// Derives the primary target relative path from a conflict file relative path.
 pub fn parse_target_from_conflict_rel_path(conflict_rel_path: &str) -> Option<String> {
     let (dir, filename) = match conflict_rel_path.rsplit_once('/') {
@@ -90,19 +127,29 @@ pub fn parse_target_from_conflict_rel_path(conflict_rel_path: &str) -> Option<St
     let idx = filename.find(".conflict.")?;
     let stem = &filename[..idx];
     let after = &filename[idx + ".conflict.".len()..];
-    // Expect `<tag>.<ts>.<ext>` or `<tag>.<ts>`
-    let parts: Vec<&str> = after.split('.').collect();
-    let primary_name = if parts.len() >= 3 {
-        let ext = parts[parts.len() - 1];
-        format!("{stem}.{ext}")
-    } else {
-        stem.to_string()
+    // Expect `<tag>.<ts>.<ext>` or `<tag>.<ts>` where `<ts>` may contain milliseconds (`.123Z`).
+    let (_, ext) = parse_conflict_suffix(after);
+    let primary_name = match ext {
+        Some(ext) => format!("{stem}.{ext}"),
+        None => stem.to_string(),
     };
 
     Some(match dir {
         Some(d) => format!("{d}/{primary_name}"),
         None => primary_name,
     })
+}
+
+/// Parses the embedded creation timestamp from a conflict filename, if present.
+pub fn parse_conflict_created_at(conflict_rel_path: &str) -> Option<DateTime<Utc>> {
+    let filename = conflict_rel_path
+        .rsplit_once('/')
+        .map(|(_, f)| f)
+        .unwrap_or(conflict_rel_path);
+    let idx = filename.find(".conflict.")?;
+    let after = &filename[idx + ".conflict.".len()..];
+    let (ts, _) = parse_conflict_suffix(after);
+    ts
 }
 
 pub fn is_conflict_filename(name: &str) -> bool {
@@ -216,10 +263,14 @@ pub fn list_conflicts(
             || (book_id.is_some() && book_title.is_none())
             || (kind == ConflictKind::Chapter && chapter_title.is_none());
 
-        let created_at = fs::metadata(&conflict_abs)
-            .and_then(|m| m.modified())
-            .map(DateTime::<Utc>::from)
-            .unwrap_or_else(|_| Utc::now());
+        let created_at = parse_conflict_created_at(&rel)
+            .or_else(|| {
+                fs::metadata(&conflict_abs)
+                    .and_then(|m| m.modified())
+                    .map(DateTime::<Utc>::from)
+                    .ok()
+            })
+            .unwrap_or_else(Utc::now);
 
         let conflict_file_name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
 
@@ -447,4 +498,59 @@ pub fn discard_conflict(store: &WorkspaceStore, conflict_id: &str) -> PaperkiteR
     }
     fs::remove_file(&conflict_abs)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn conflict_filename_uses_milliseconds_and_parses_both_formats() {
+        let ts_ms = Utc.with_ymd_and_hms(2026, 12, 28, 7, 30, 15).unwrap()
+            + chrono::Duration::milliseconds(456);
+        let rel_txt = make_conflict_rel_path("books/bk_1/chapters/ch_1.txt", "dev_a", ts_ms);
+        assert_eq!(
+            rel_txt,
+            "books/bk_1/chapters/ch_1.conflict.dev_a.20261228T073015.456Z.txt"
+        );
+        assert_eq!(
+            parse_target_from_conflict_rel_path(&rel_txt).as_deref(),
+            Some("books/bk_1/chapters/ch_1.txt")
+        );
+        assert_eq!(parse_conflict_created_at(&rel_txt), Some(ts_ms));
+
+        // Same-second conflicts with distinct milliseconds must not collide.
+        let ts_ms_2 = ts_ms + chrono::Duration::milliseconds(1);
+        let rel_txt_2 = make_conflict_rel_path("books/bk_1/chapters/ch_1.txt", "dev_a", ts_ms_2);
+        assert_ne!(rel_txt, rel_txt_2);
+
+        // No-extension file with millisecond timestamp must not treat "456Z" as an extension.
+        let rel_no_ext = make_conflict_rel_path("books/bk_1/README", "remote", ts_ms);
+        assert_eq!(
+            rel_no_ext,
+            "books/bk_1/README.conflict.remote.20261228T073015.456Z"
+        );
+        assert_eq!(
+            parse_target_from_conflict_rel_path(&rel_no_ext).as_deref(),
+            Some("books/bk_1/README")
+        );
+        assert_eq!(parse_conflict_created_at(&rel_no_ext), Some(ts_ms));
+
+        // Backward compatibility with legacy second-precision filenames.
+        let ts_sec = Utc.with_ymd_and_hms(2026, 12, 28, 7, 30, 15).unwrap();
+        let legacy_txt = "books/bk_1/chapters/ch_1.conflict.remote.20261228T073015Z.txt";
+        assert_eq!(
+            parse_target_from_conflict_rel_path(legacy_txt).as_deref(),
+            Some("books/bk_1/chapters/ch_1.txt")
+        );
+        assert_eq!(parse_conflict_created_at(legacy_txt), Some(ts_sec));
+
+        let legacy_no_ext = "books/bk_1/README.conflict.remote.20261228T073015Z";
+        assert_eq!(
+            parse_target_from_conflict_rel_path(legacy_no_ext).as_deref(),
+            Some("books/bk_1/README")
+        );
+        assert_eq!(parse_conflict_created_at(legacy_no_ext), Some(ts_sec));
+    }
 }

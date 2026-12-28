@@ -142,8 +142,12 @@ function createHarness(initialBook: BookMeta = makeBook()) {
   );
 
   const flushPendingSaves = vi.fn(async () => true);
+  const suspendPendingSaves = vi.fn();
+  const abandonPendingSaves = vi.fn();
+  const awaitInFlightPendingSaves = vi.fn(async () => {});
+  const resumePendingSaves = vi.fn();
   const refreshCurrentBookTree = vi.fn(async () => {});
-  const closeTab = vi.fn(async () => {});
+  const closeTab = vi.fn(async (_tabKey: string, _options?: { skipFlush?: boolean }) => {});
 
   const actions = useCatalogActions({
     workspace,
@@ -151,6 +155,10 @@ function createHarness(initialBook: BookMeta = makeBook()) {
     trashItems,
     getGlobalNumbering: () => DEFAULT_NUMBERING_CONFIG,
     flushPendingSaves,
+    suspendPendingSaves,
+    abandonPendingSaves,
+    awaitInFlightPendingSaves,
+    resumePendingSaves,
     refreshCurrentBookTree,
     openChapterTab: vi.fn(async () => {}),
     closeTab,
@@ -164,6 +172,10 @@ function createHarness(initialBook: BookMeta = makeBook()) {
     showToast,
     notifyMutation,
     flushPendingSaves,
+    suspendPendingSaves,
+    abandonPendingSaves,
+    awaitInFlightPendingSaves,
+    resumePendingSaves,
     refreshCurrentBookTree,
     closeTab,
     actions,
@@ -380,16 +392,49 @@ describe("useCatalogActions delete guards & tab cleanup", () => {
     expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1", { skipFlush: true });
   });
 
-  it("batchDeleteChapters closes tabs and refreshes tree/trash even when a middle deletion fails", async () => {
-    const { actions, closeTab, refreshCurrentBookTree, notifyMutation } = createHarness();
-    deleteChapterMock
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error("磁盘写入失败"));
+  it("batchDeleteChapters closes tabs after all deletions finish and resumes failed items", async () => {
+    const {
+      actions,
+      closeTab,
+      flushPendingSaves,
+      suspendPendingSaves,
+      awaitInFlightPendingSaves,
+      abandonPendingSaves,
+      resumePendingSaves,
+      refreshCurrentBookTree,
+      notifyMutation,
+    } = createHarness();
+    const callOrder: string[] = [];
+    deleteChapterMock.mockImplementation(async (_bookId: string, cid: string) => {
+      callOrder.push(`delete:${cid}`);
+      if (cid === "ch_2") {
+        throw new Error("磁盘写入失败");
+      }
+    });
+    closeTab.mockImplementation(async (key: string) => {
+      callOrder.push(`close:${key}`);
+    });
 
     await expect(actions.batchDeleteChapters(["ch_1", "ch_2"])).rejects.toThrow("磁盘写入失败");
 
-    expect(closeTab).toHaveBeenCalledWith("chapter:ch_1", { skipFlush: true });
-    expect(closeTab).toHaveBeenCalledWith("outline:chap:ch_1", { skipFlush: true });
+    expect(flushPendingSaves).toHaveBeenCalledWith({
+      excludeDocKeys: ["chapter:ch_1", "outline:chap:ch_1", "chapter:ch_2", "outline:chap:ch_2"],
+    });
+    expect(suspendPendingSaves).toHaveBeenCalledWith([
+      "chapter:ch_1",
+      "outline:chap:ch_1",
+      "chapter:ch_2",
+      "outline:chap:ch_2",
+    ]);
+    expect(awaitInFlightPendingSaves).toHaveBeenCalledTimes(1);
+    expect(abandonPendingSaves).toHaveBeenCalledWith(["chapter:ch_1", "outline:chap:ch_1"]);
+    expect(resumePendingSaves).toHaveBeenCalledWith(["chapter:ch_2", "outline:chap:ch_2"]);
+    expect(callOrder).toEqual([
+      "delete:ch_1",
+      "delete:ch_2",
+      "close:chapter:ch_1",
+      "close:outline:chap:ch_1",
+    ]);
     expect(closeTab).not.toHaveBeenCalledWith("chapter:ch_2", { skipFlush: true });
     expect(refreshCurrentBookTree).toHaveBeenCalledTimes(1);
     expect(listTrashMock).toHaveBeenCalledTimes(1);

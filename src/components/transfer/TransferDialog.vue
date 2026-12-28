@@ -81,6 +81,16 @@ const importStrategy = ref<ImportConflictStrategy>("keepBoth");
 const importing = ref(false);
 const previewing = ref(false);
 const errorMsg = ref<string | null>(null);
+const isBusy = computed(() => exporting.value || importing.value || previewing.value);
+
+function handleClose() {
+  if (isBusy.value) return;
+  emit("close");
+}
+
+defineExpose({
+  isBusy: () => isBusy.value,
+});
 
 const chapterPreviews = ref<ImportChapterPreview[]>([]);
 const entityPreviews = ref<ImportEntityPreview[]>([]);
@@ -445,7 +455,7 @@ async function handleImportSubmit() {
 </script>
 
 <template>
-  <div class="td-mask" v-backdrop-close="() => emit('close')">
+  <div class="td-mask" v-backdrop-close="handleClose">
     <div class="td-card">
       <div class="td-head">
         <div class="td-title-wrap">
@@ -453,7 +463,7 @@ async function handleImportSubmit() {
           <Download v-else :size="16" class="td-head-ico" />
           <h3>{{ dialogTitle }}</h3>
         </div>
-        <button class="td-close-btn" title="关闭" @click="emit('close')">
+        <button class="td-close-btn" title="关闭" :disabled="isBusy" @click="handleClose">
           <X :size="16" />
         </button>
       </div>
@@ -510,7 +520,7 @@ async function handleImportSubmit() {
       </div>
 
       <div class="td-foot">
-        <button class="td-btn-ghost" @click="emit('close')">取消</button>
+        <button class="td-btn-ghost" :disabled="isBusy" @click="handleClose">取消</button>
         <button
           v-if="isExportMode"
           class="td-btn-primary"

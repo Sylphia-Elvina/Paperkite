@@ -1,13 +1,48 @@
 import { compileStyle, parse } from "vue/compiler-sfc";
 import { describe, expect, it } from "vitest";
 import baseCss from "./base.css?raw";
+import modalCss from "./modal.css?raw";
+import sidebarListCss from "./sidebarList.css?raw";
 import tokensCss from "./tokens.css?raw";
+import appearanceSettingsTs from "../stores/ui/useAppearanceSettings.ts?raw";
 
 const vueSources = import.meta.glob("../**/*.vue", {
   query: "?raw",
   import: "default",
   eager: true,
 }) as Record<string, string>;
+
+function extractRuntimeCssVarDefinitions(source: string): Set<string> {
+  const defs = new Set<string>();
+  const re = /setProperty\(\s*["'](--[a-zA-Z0-9_-]+)["']/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source)) !== null) {
+    defs.add(match[1]);
+  }
+  return defs;
+}
+
+function extractCssVarDefinitions(source: string): Set<string> {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  const defs = new Set<string>();
+  const re = /(--[a-zA-Z0-9_-]+)\s*:/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(stripped)) !== null) {
+    defs.add(match[1]);
+  }
+  return defs;
+}
+
+function extractCssVarReferences(source: string): string[] {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  const refs: string[] = [];
+  const re = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(stripped)) !== null) {
+    refs.push(match[1]);
+  }
+  return refs;
+}
 
 describe("Vue SFC scoped CSS regression guard", () => {
   it("never uses :global(...) inside <style scoped> or emits bare html/theme rules", () => {
@@ -76,5 +111,46 @@ describe("Vue SFC scoped CSS regression guard", () => {
     const sidebarVue = vueSources["../components/workspace/EntityListSidebar.vue"];
     expect(sidebarVue).toContain("pk-entity-tone");
     expect(sidebarVue).not.toMatch(/--hl-|tone-place|tone-item/);
+  });
+
+  it("never references undefined CSS custom properties in stylesheets or Vue SFC styles", () => {
+    const styleSheets: Array<[string, string]> = [
+      ["src/styles/tokens.css", tokensCss],
+      ["src/styles/base.css", baseCss],
+      ["src/styles/modal.css", modalCss],
+      ["src/styles/sidebarList.css", sidebarListCss],
+    ];
+
+    const globalDefined = extractRuntimeCssVarDefinitions(appearanceSettingsTs);
+    for (const [, css] of styleSheets) {
+      for (const name of extractCssVarDefinitions(css)) {
+        globalDefined.add(name);
+      }
+    }
+
+    const violations: string[] = [];
+
+    for (const [filePath, css] of styleSheets) {
+      for (const refName of extractCssVarReferences(css)) {
+        if (!globalDefined.has(refName)) {
+          violations.push(`${filePath}: undefined CSS variable ${refName}`);
+        }
+      }
+    }
+
+    const entries = Object.entries(vueSources).sort(([a], [b]) => a.localeCompare(b));
+    for (const [relPath, source] of entries) {
+      const { descriptor } = parse(source, { filename: relPath });
+      const localDefined = extractCssVarDefinitions(source);
+      for (const [idx, style] of descriptor.styles.entries()) {
+        for (const refName of extractCssVarReferences(style.content)) {
+          if (!globalDefined.has(refName) && !localDefined.has(refName)) {
+            violations.push(`${relPath} (style[${idx}]): undefined CSS variable ${refName}`);
+          }
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
   });
 });

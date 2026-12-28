@@ -6,6 +6,7 @@ import { AlertTriangle, FolderOpen, Minimize2, RefreshCw, X } from "@lucide/vue"
 import AppConfirmDialog from "@/components/common/AppConfirmDialog.vue";
 import AppContextMenu from "@/components/common/AppContextMenu.vue";
 import AppTooltip from "@/components/common/AppTooltip.vue";
+import OperationLockOverlay from "@/components/common/OperationLockOverlay.vue";
 import ConflictMergeModal from "@/components/ConflictMergeModal.vue";
 import EntityPopover from "@/components/EntityPopover.vue";
 import GlobalSearchModal from "@/components/GlobalSearchModal.vue";
@@ -22,6 +23,7 @@ import type { EntityHoverPayload } from "@/editor/entityHighlight";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -41,6 +43,7 @@ const sync = useSyncStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 const launcher = useModalLauncherStore();
+const operationLock = useOperationLockStore();
 
 useGlobalImeDomSync();
 
@@ -60,7 +63,10 @@ const surfaceTransitionName = computed(() => {
 const showGlobalSearch = ref(false);
 const snapshotModalRef = ref<InstanceType<typeof SnapshotModal> | null>(null);
 const showTrashModal = ref(false);
+const trashModalRef = ref<InstanceType<typeof TrashModal> | null>(null);
+const transferDialogRef = ref<InstanceType<typeof TransferDialog> | null>(null);
 const showSyncModal = ref(false);
+const syncModalRef = ref<InstanceType<typeof SyncSettingsModal> | null>(null);
 const showConflictModal = ref(false);
 const conflictModalRef = ref<InstanceType<typeof ConflictMergeModal> | null>(null);
 const focusedConflictChapterId = ref<string | null>(null);
@@ -201,6 +207,7 @@ function closeSnapshotModal() {
 
 const hasActiveBackLayer = computed(
   () =>
+    operationLock.isLocked ||
     Boolean(dialog.active) ||
     Boolean(ctxMenu.menu) ||
     showConflictModal.value ||
@@ -218,6 +225,9 @@ const hasActiveBackLayer = computed(
 );
 
 function handleAppBackNavigation(): boolean {
+  if (operationLock.isLocked) {
+    return true;
+  }
   if (dialog.active) {
     dialog.cancel();
     return true;
@@ -234,6 +244,9 @@ function handleAppBackNavigation(): boolean {
     return true;
   }
   if (showSyncModal.value) {
+    if (syncModalRef.value?.isBusy()) {
+      return true;
+    }
     showSyncModal.value = false;
     return true;
   }
@@ -242,6 +255,9 @@ function handleAppBackNavigation(): boolean {
     return true;
   }
   if (launcher.snapshotRequest) {
+    if (snapshotModalRef.value?.isBusy()) {
+      return true;
+    }
     if (snapshotModalRef.value?.handleBackPress()) {
       return true;
     }
@@ -249,10 +265,16 @@ function handleAppBackNavigation(): boolean {
     return true;
   }
   if (showTrashModal.value) {
+    if (trashModalRef.value?.isBusy()) {
+      return true;
+    }
     showTrashModal.value = false;
     return true;
   }
   if (launcher.transferRequest) {
+    if (transferDialogRef.value?.isBusy()) {
+      return true;
+    }
     launcher.closeTransfer();
     return true;
   }
@@ -312,6 +334,15 @@ async function handleVisibilityChange() {
 }
 
 async function handleGlobalKeydown(event: KeyboardEvent) {
+  if (operationLock.isLocked) {
+    const target = event.target as HTMLElement | null;
+    const isOverlayActionBtn = Boolean(target?.closest(".op-lock-action-btn"));
+    if (!isOverlayActionBtn || (event.key !== "Enter" && event.key !== " ")) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
     const ok = await ws.flushPendingSaves();
@@ -332,13 +363,27 @@ async function handleGlobalKeydown(event: KeyboardEvent) {
       if (!conflictModalRef.value?.isResolving()) {
         showConflictModal.value = false;
       }
+    } else if (showSyncModal.value) {
+      if (!syncModalRef.value?.isBusy()) {
+        showSyncModal.value = false;
+      }
+    } else if (showGlobalSearch.value) {
+      showGlobalSearch.value = false;
+    } else if (launcher.snapshotRequest) {
+      if (!snapshotModalRef.value?.isBusy()) {
+        closeSnapshotModal();
+      }
+    } else if (showTrashModal.value) {
+      if (!trashModalRef.value?.isBusy()) {
+        showTrashModal.value = false;
+      }
+    } else if (launcher.transferRequest) {
+      if (!transferDialogRef.value?.isBusy()) {
+        launcher.closeTransfer();
+      }
+    } else if (ui.focusMode) {
+      ui.toggleFocusMode();
     }
-    else if (showSyncModal.value) showSyncModal.value = false;
-    else if (showGlobalSearch.value) showGlobalSearch.value = false;
-    else if (launcher.snapshotRequest) closeSnapshotModal();
-    else if (showTrashModal.value) showTrashModal.value = false;
-    else if (launcher.transferRequest) launcher.closeTransfer();
-    else if (ui.focusMode) ui.toggleFocusMode();
   }
 }
 
@@ -394,7 +439,7 @@ async function handleOpenRecoveryFolder(kind: "workspace" | "logs") {
 }
 
 onMounted(async () => {
-  window.addEventListener("keydown", handleGlobalKeydown);
+  window.addEventListener("keydown", handleGlobalKeydown, true);
   document.addEventListener("visibilitychange", handleVisibilityChange);
   try {
     appInfo.value = await getAppInfo();
@@ -428,6 +473,7 @@ onMounted(async () => {
         if (isClosingWindow) return;
         isClosingWindow = true;
         let shouldDestroy = false;
+        let lockToken: number | undefined;
         try {
           const flushedOk = await ws.flushPendingSaves();
           if (!flushedOk) {
@@ -443,22 +489,46 @@ onMounted(async () => {
             }
           }
           shouldDestroy = true;
-          if (sync.isConfigured && sync.config?.autoSync && sync.dirtySinceLastSync) {
-            ws.showToast("正在退出前同步最新稿件…");
+          if (
+            flushedOk &&
+            sync.isConfigured &&
+            sync.config?.autoSync &&
+            (sync.dirtySinceLastSync || sync.syncing)
+          ) {
+            let resolveSkip: (() => void) | null = null;
+            const skipPromise = new Promise<void>((resolve) => {
+              resolveSkip = resolve;
+            });
+            lockToken = operationLock.beginLock({
+              title: "正在退出前同步最新稿件…",
+              detail: "所有本地改动已保存，等待云端同步完成后自动关闭窗口。",
+              delayMs: 0,
+              actionButton: {
+                label: "跳过同步直接退出",
+                onClick: () => {
+                  sync.clearScheduledSync();
+                  resolveSkip?.();
+                },
+              },
+            });
             try {
-              await sync.syncBeforeLeave(5000);
+              await Promise.race([
+                sync.syncBeforeLeave(5000).catch(() => undefined),
+                skipPromise,
+              ]);
             } catch {
               // Exit sync error must not block user-confirmed window destruction
             }
           }
-          // Re-flush in case the user typed new content while waiting for exit sync.
-          await ws.flushPendingSaves().catch(() => false);
         } catch (err) {
           ws.setError(err);
         } finally {
           if (shouldDestroy) {
             await win.destroy();
           } else {
+            if (lockToken !== undefined) {
+              operationLock.endLock(lockToken);
+            }
             isClosingWindow = false;
           }
         }
@@ -470,7 +540,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", handleGlobalKeydown);
+  window.removeEventListener("keydown", handleGlobalKeydown, true);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
   unregisterMutation?.();
   unlistenCloseRequested?.();
@@ -627,11 +697,12 @@ onBeforeUnmount(() => {
       />
     </Transition>
     <Transition name="pk-modal">
-      <TrashModal v-if="showTrashModal" @close="showTrashModal = false" />
+      <TrashModal v-if="showTrashModal" ref="trashModalRef" @close="showTrashModal = false" />
     </Transition>
     <Transition name="pk-modal">
       <TransferDialog
         v-if="launcher.transferRequest"
+        ref="transferDialogRef"
         :request="launcher.transferRequest"
         @close="launcher.closeTransfer()"
       />
@@ -639,6 +710,7 @@ onBeforeUnmount(() => {
     <Transition name="pk-modal">
       <SyncSettingsModal
         v-if="showSyncModal"
+        ref="syncModalRef"
         @close="showSyncModal = false"
         @open-conflicts="openConflictMerger(null)"
       />
@@ -652,7 +724,8 @@ onBeforeUnmount(() => {
       />
     </Transition>
 
-    <!-- Global Confirm Dialog, Context Menu & Custom Tooltip -->
+    <!-- Global Operation Lock Overlay, Confirm Dialog, Context Menu & Custom Tooltip -->
+    <OperationLockOverlay />
     <AppConfirmDialog />
     <AppContextMenu />
     <AppTooltip />

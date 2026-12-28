@@ -16,6 +16,16 @@ const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const updatingRetention = ref(false);
 const acting = ref(false);
+const isBusy = computed(() => acting.value || updatingRetention.value);
+
+function handleClose() {
+  if (isBusy.value) return;
+  emit("close");
+}
+
+defineExpose({
+  isBusy: () => isBusy.value,
+});
 
 const RETENTION_OPTIONS: AppSelectOption[] = [
   { value: "7", label: "7 天" },
@@ -144,7 +154,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="modal-mask" v-backdrop-close="() => emit('close')">
+  <div class="modal-mask" v-backdrop-close="handleClose">
     <div class="modal-card">
       <div class="modal-head">
         <div class="head-title">
@@ -155,12 +165,12 @@ onMounted(() => {
           <button
             v-if="ws.trashItems.length > 0"
             class="danger-btn"
-            :disabled="acting"
+            :disabled="isBusy"
             @click="handleEmpty"
           >
             清空回收站
           </button>
-          <button class="close-btn" title="关闭" @click="emit('close')">
+          <button class="close-btn" title="关闭" :disabled="isBusy" @click="handleClose">
             <X :size="16" />
           </button>
         </div>

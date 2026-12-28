@@ -30,6 +30,7 @@ import type {
   NoteScope,
   OutlineDocument,
   OutlineScope,
+  PruneRemoteBlobsReport,
   ReplaceReport,
   SaveChapterResult,
   SaveEntityInput,
@@ -346,6 +347,8 @@ export const api = {
   discardConflict: (conflictId: string) =>
     invoke<void>("discard_conflict", { conflictId }),
   resetSyncBaseline: () => invoke<void>("reset_sync_baseline"),
+  pruneRemoteBlobs: (graceHours?: number | null) =>
+    invoke<PruneRemoteBlobsReport>("prune_remote_blobs", { graceHours: graceHours ?? null }),
 
   getAuthorProfile: () => invoke<AuthorProfileView>("get_author_profile"),
   saveAuthorProfile: (params: {

@@ -285,4 +285,35 @@ describe("useWorkspaceTabs", () => {
     expect(tabs.currentBookTabs.value.map((t) => t.key)).toEqual(["chapter:ch_1", "entity:new"]);
     expect(tabs.activeTabKey.value).toBe("entity:new");
   });
+
+  it("clears active chapter state BEFORE selecting the next tab when closeTab uses skipFlush", async () => {
+    const book = makeBook();
+    const currentBook = ref<BookMeta | null>(book);
+    const currentChapterId = ref<string | null>(null);
+    const order: string[] = [];
+
+    const tabs = useWorkspaceTabs({
+      currentBook,
+      currentChapterId,
+      entityById: computed(() => new Map()),
+      bookNotes: ref([]),
+      flushAndNotifyLeaveIfDirty: vi.fn(async () => true),
+      selectChapter: vi.fn(async (id: string) => {
+        order.push(`select:${id}:prev=${currentChapterId.value}`);
+        currentChapterId.value = id;
+      }),
+      clearActiveChapterState: vi.fn(() => {
+        order.push(`clear:${currentChapterId.value}`);
+        currentChapterId.value = null;
+      }),
+    });
+
+    await tabs.openChapterTab("ch_1");
+    await tabs.openChapterTab("ch_2");
+    order.length = 0;
+
+    await tabs.closeTab("chapter:ch_2", { skipFlush: true });
+    expect(order).toEqual(["clear:ch_2", "select:ch_1:prev=null"]);
+    expect(tabs.activeTabKey.value).toBe("chapter:ch_1");
+  });
 });

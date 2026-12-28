@@ -5,7 +5,9 @@ use crate::storage::WorkspaceStore;
 use crate::sync::config::{SaveSyncConfigInput, SyncConfigView, TestSyncConnectionInput};
 use crate::sync::conflict::ConflictItem;
 use crate::sync::engine::SyncReport;
-use crate::sync::{SyncConnectionTestResult, SyncManager, SyncStatusSnapshot};
+use crate::sync::{
+    PruneRemoteBlobsReport, SyncConnectionTestResult, SyncManager, SyncStatusSnapshot,
+};
 
 use super::log_cmd_result;
 
@@ -18,12 +20,19 @@ pub fn get_sync_config(
 }
 
 #[tauri::command]
-pub fn save_sync_config(
+pub async fn save_sync_config(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
     input: SaveSyncConfigInput,
 ) -> PaperkiteResult<SyncConfigView> {
-    log_cmd_result(sync.save_config(&store, input))
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res =
+        tauri::async_runtime::spawn_blocking(move || sync_arc.save_config(&store_owned, input))
+            .await
+            .map_err(|e| PaperkiteError::Sync(format!("保存同步配置任务异常: {e}")))
+            .and_then(|inner| inner);
+    log_cmd_result(res)
 }
 
 #[tauri::command]
@@ -77,28 +86,68 @@ pub fn list_conflicts(
 }
 
 #[tauri::command]
-pub fn resolve_conflict(
+pub async fn resolve_conflict(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
     conflict_id: String,
     resolved_content: String,
 ) -> PaperkiteResult<()> {
-    log_cmd_result(sync.resolve_conflict(&store, &conflict_id, resolved_content))
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        sync_arc.resolve_conflict(&store_owned, &conflict_id, resolved_content)
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("解决同步冲突任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
 }
 
 #[tauri::command]
-pub fn discard_conflict(
+pub async fn discard_conflict(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
     conflict_id: String,
 ) -> PaperkiteResult<()> {
-    log_cmd_result(sync.discard_conflict(&store, &conflict_id))
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        sync_arc.discard_conflict(&store_owned, &conflict_id)
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("放弃同步冲突副本任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
 }
 
 #[tauri::command]
-pub fn reset_sync_baseline(
+pub async fn reset_sync_baseline(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
 ) -> PaperkiteResult<()> {
-    log_cmd_result(sync.reset_sync_baseline(&store))
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res =
+        tauri::async_runtime::spawn_blocking(move || sync_arc.reset_sync_baseline(&store_owned))
+            .await
+            .map_err(|e| PaperkiteError::Sync(format!("重置同步基线任务异常: {e}")))
+            .and_then(|inner| inner);
+    log_cmd_result(res)
+}
+
+#[tauri::command]
+pub async fn prune_remote_blobs(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    grace_hours: Option<u64>,
+) -> PaperkiteResult<PruneRemoteBlobsReport> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        sync_arc.prune_remote_blobs(&store_owned, grace_hours)
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("清理云端历史对象任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
 }
