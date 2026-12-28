@@ -153,13 +153,13 @@ jobs:
         shell: bash
         run: node .github/scripts/android-release.mjs prepare
 
-      - name: Run Android plugin JVM unit tests
-        shell: bash
-        run: node .github/scripts/android-release.mjs test-plugins
-
       - name: Build unsigned Android APK
         shell: bash
         run: node .github/scripts/android-release.mjs build-unsigned --version "${{ needs.verify.outputs.version }}"
+
+      - name: Run Android plugin JVM unit tests
+        shell: bash
+        run: node .github/scripts/android-release.mjs test-plugins
 
       - name: Sign & validate Android APK
         shell: bash

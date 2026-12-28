@@ -908,14 +908,14 @@ describe("release.yml workflow invariants", () => {
   it("validates tauri.properties and APK metadata only after tauri android build", () => {
     const setupIdx = workflowText.indexOf("android-release.mjs setup-env");
     const prepareIdx = workflowText.indexOf("android-release.mjs prepare");
-    const testPluginsIdx = workflowText.indexOf("android-release.mjs test-plugins");
     const buildIdx = workflowText.indexOf("android-release.mjs build-unsigned");
+    const testPluginsIdx = workflowText.indexOf("android-release.mjs test-plugins");
     const signIdx = workflowText.indexOf("android-release.mjs sign");
     expect(setupIdx).toBeGreaterThan(-1);
     expect(prepareIdx).toBeGreaterThan(setupIdx);
-    expect(testPluginsIdx).toBeGreaterThan(prepareIdx);
-    expect(buildIdx).toBeGreaterThan(testPluginsIdx);
-    expect(signIdx).toBeGreaterThan(buildIdx);
+    expect(buildIdx).toBeGreaterThan(prepareIdx);
+    expect(testPluginsIdx).toBeGreaterThan(buildIdx);
+    expect(signIdx).toBeGreaterThan(testPluginsIdx);
 
     const buildFnStart = androidScriptText.indexOf("export function runAndroidBuildUnsigned");
     const tauriBuildIdx = androidScriptText.indexOf('"tauri", "android", "build"', buildFnStart);
