@@ -15,6 +15,23 @@ export function formatShortDateTime(
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    hour12: false,
     ...(options.includeSeconds ? { second: "2-digit" } : {}),
   });
+}
+
+export function formatTimeOnly(
+  iso: string | null | undefined,
+  emptyFallback = "",
+): string {
+  if (!iso) return emptyFallback;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return emptyFallback;
+  return d.toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+export function safeDateTimestamp(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const t = new Date(iso).getTime();
+  return Number.isFinite(t) ? t : 0;
 }

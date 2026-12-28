@@ -26,6 +26,7 @@ pub fn create_book(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn update_book(
     store: State<'_, WorkspaceStore>,
     book_id: String,
@@ -39,13 +40,15 @@ pub fn update_book(
 ) -> PaperkiteResult<BookMeta> {
     log_cmd_result(store.update_book(
         &book_id,
-        title,
-        author,
-        summary,
-        status,
-        entity_tag_order,
-        note_tag_order,
-        extensions,
+        crate::storage::workspace::BookUpdatePatch {
+            title,
+            author,
+            summary,
+            status,
+            entity_tag_order,
+            note_tag_order,
+            extensions,
+        },
     ))
 }
 

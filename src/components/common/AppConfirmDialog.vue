@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
 import { X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import { useDialogStore } from "@/stores/dialog";
 
 const dialog = useDialogStore();
@@ -27,12 +28,11 @@ function submitPrompt() {
 <template>
   <Teleport to="body">
     <Transition name="pk-modal">
-      <div
+      <AppModalShell
         v-if="dialog.active"
         class="pk-confirm-mask"
-        role="dialog"
-        aria-modal="true"
-        v-backdrop-close="() => dialog.cancel()"
+        :aria-label="dialog.active.title || '确认操作'"
+        @close="dialog.cancel()"
       >
         <div class="pk-confirm-card">
           <div class="pk-confirm-head">
@@ -71,7 +71,7 @@ function submitPrompt() {
             </button>
           </div>
         </div>
-      </div>
+      </AppModalShell>
     </Transition>
   </Teleport>
 </template>

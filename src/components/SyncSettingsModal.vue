@@ -13,6 +13,7 @@ import {
   AlertCircle,
 } from "@lucide/vue";
 import { useDialogStore } from "@/stores/dialog";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import { useSyncStore } from "@/stores/sync";
 import { formatShortDateTime } from "@/utils/dateFormat";
 import { formatErrorMessage } from "@/utils/error";
@@ -150,6 +151,20 @@ async function handleSave() {
   saving.value = true;
   actionError.value = null;
   try {
+    const rawDebounce =
+      typeof debounceSecs.value === "number"
+        ? debounceSecs.value
+        : Number.parseFloat(String(debounceSecs.value));
+    const rawMinInterval =
+      typeof minIntervalSecs.value === "number"
+        ? minIntervalSecs.value
+        : Number.parseFloat(String(minIntervalSecs.value));
+    const clampedDebounce = Number.isFinite(rawDebounce)
+      ? Math.min(120, Math.max(5, Math.round(rawDebounce)))
+      : 15;
+    const clampedMinInterval = Number.isFinite(rawMinInterval)
+      ? Math.min(600, Math.max(15, Math.round(rawMinInterval)))
+      : 60;
     await sync.saveConfig({
       enabled: enabled.value,
       endpoint: endpoint.value,
@@ -160,8 +175,8 @@ async function handleSave() {
       autoSync: autoSync.value,
       syncOnTyping: syncOnTyping.value,
       confirmBeforePull: confirmBeforePull.value,
-      debounceSecs: Number(debounceSecs.value) || 15,
-      minIntervalSecs: Number(minIntervalSecs.value) || 60,
+      debounceSecs: clampedDebounce,
+      minIntervalSecs: clampedMinInterval,
     });
     password.value = "";
     clearPassword.value = false;
@@ -259,7 +274,7 @@ async function handlePruneRemoteBlobs() {
   const ok = await dialog.confirm({
     title: "清理云端历史对象",
     message:
-      "仅清理云端超过 24 小时且未被当前同步清单引用的冗余历史对象，以释放网盘空间。正在使用的稿件与 24 小时内的新对象不会被删除。确认开始清理吗？",
+      "仅清理云端超过 24 小时且未被当前同步清单引用的冗余历史对象，以及超过保留期的过期删除记录，以释放网盘空间。正在使用的稿件与 24 小时内的新对象不会被删除。确认开始清理吗？",
     confirmText: "开始清理",
   });
   if (!ok) return;
@@ -268,10 +283,15 @@ async function handlePruneRemoteBlobs() {
   testResult.value = null;
   try {
     const report = await sync.pruneRemoteBlobs(24);
+    const tombstoneCount = report.prunedTombstones ?? 0;
+    const tombstoneText = tombstoneCount > 0 ? `、${tombstoneCount} 条过期删除记录` : "";
     if (report.deleted > 0) {
       const sizeText = report.freedBytes > 0 ? `，释放约 ${formatByteSize(report.freedBytes)}` : "";
       const failText = report.failed > 0 ? `（${report.failed} 个删除失败）` : "";
-      ws.showToast(`已清理 ${report.deleted} 个云端历史对象${sizeText}${failText}`);
+      ws.showToast(`已清理 ${report.deleted} 个云端历史对象${tombstoneText}${sizeText}${failText}`);
+    } else if (tombstoneCount > 0) {
+      const failText = report.failed > 0 ? `（${report.failed} 项删除失败）` : "";
+      ws.showToast(`已清理 ${tombstoneCount} 条过期删除记录${failText}`);
     } else if (report.skippedRecent > 0 || report.skippedUnknownTime > 0) {
       ws.showToast("暂无超过安全宽限期的冗余历史对象可清理");
     } else {
@@ -301,7 +321,12 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="modal-mask" v-backdrop-close="handleClose">
+  <AppModalShell
+    class="modal-mask"
+    aria-label="云同步设置"
+    :close-disabled="isBusy"
+    @close="handleClose"
+  >
     <div class="modal-card">
       <div class="modal-head">
         <div class="head-title">
@@ -570,7 +595,7 @@ onMounted(async () => {
             <div class="maintenance-info">
               <div class="maintenance-name">清理历史对象</div>
               <div class="maintenance-desc">
-                仅清理云端超过 24 小时且不再被引用的旧版本历史文件，不影响当前全部稿件与同步清单，用于释放网盘空间。
+                仅清理云端超过 24 小时且不再被引用的旧版本历史文件及过期删除记录，不影响当前全部稿件与同步清单，用于释放网盘空间。
               </div>
             </div>
             <button
@@ -650,7 +675,7 @@ onMounted(async () => {
         </div>
       </div>
     </div>
-  </div>
+  </AppModalShell>
 </template>
 
 <style scoped>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowUpRight, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import { computeKeyboardOffsetPx, useAndroidImeState } from "@/composables/useAndroidImeState";
 import { usePointerDragStateMachine } from "@/composables/usePointerDragStateMachine";
 import { punctuationCursorOffset, useUiStore } from "@/stores/ui";
@@ -272,7 +273,12 @@ function removePunctuation(idx: number) {
     <!-- Custom Punctuation Editor Dialog -->
     <Teleport to="body">
       <Transition name="pk-modal">
-        <div v-if="showCustomize" class="punct-modal-mask" v-backdrop-close="() => (showCustomize = false)">
+        <AppModalShell
+          v-if="showCustomize"
+          class="punct-modal-mask"
+          aria-label="自定义快捷标点"
+          @close="showCustomize = false"
+        >
           <div class="punct-modal-card">
             <div class="pm-head">
               <h4>自定义快捷标点</h4>
@@ -340,7 +346,7 @@ function removePunctuation(idx: number) {
               <button class="pm-done-btn" @click="showCustomize = false">完成</button>
             </div>
           </div>
-        </div>
+        </AppModalShell>
       </Transition>
     </Teleport>
 

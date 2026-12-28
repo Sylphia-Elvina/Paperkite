@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { FolderInput, X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 import type { VolumeMeta } from "@/types/models";
 
@@ -33,7 +34,11 @@ function handleConfirm() {
 
 <template>
   <Teleport to="body">
-    <div class="bm-mask" v-backdrop-close="() => emit('close')">
+    <AppModalShell
+      class="bm-mask"
+      aria-label="批量移动到分卷"
+      @close="emit('close')"
+    >
       <div class="bm-card" @click.stop>
         <div class="bm-head">
           <div class="bm-title">
@@ -55,7 +60,7 @@ function handleConfirm() {
           <button class="bm-btn-primary" @click="handleConfirm">确认移动</button>
         </div>
       </div>
-    </div>
+    </AppModalShell>
   </Teleport>
 </template>
 

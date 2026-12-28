@@ -223,6 +223,7 @@ impl WorkspaceStore {
                 .position(|c| c.id == chapter_id)
                 .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
             let ch = book.chapters.remove(idx);
+            let removed_words = ch.word_count;
             let book_title = book.title.clone();
             let staged = self.stage_chapter_trash_entry(book_id, &book_title, ch)?;
 
@@ -233,6 +234,16 @@ impl WorkspaceStore {
             }
             cleanup_source_files(&staged.source_files);
             let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+            if removed_words > 0 {
+                if let Err(err) =
+                    self.record_daily_delta_unlocked(book_id, -(removed_words as i64), total_words, 0)
+                {
+                    crate::logging::log_backend_warn(
+                        "storage:trash",
+                        &format!("章节移入回收站更新当日字数统计失败 ({book_id}): {err}"),
+                    );
+                }
+            }
             (staged.item, total_words)
         };
         let _ = self.sync_book_summary_words(book_id, total_words);
@@ -490,7 +501,7 @@ impl WorkspaceStore {
                 }
             }
         }
-        items.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
+        items.sort_by_key(|a| std::cmp::Reverse(a.deleted_at));
         Ok(items)
     }
 
@@ -604,11 +615,22 @@ impl WorkspaceStore {
                     atomic_write_bytes(&outline_dst, &outline_bytes)?;
                 }
 
+                let restored_words = ch.word_count;
                 ch.updated_at = Utc::now();
                 book.chapters.push(ch);
                 book.updated_at = Utc::now();
                 self.save_book_tree_unlocked(&book)?;
                 let total_words = book.chapters.iter().map(|c| c.word_count).sum();
+                if restored_words > 0 {
+                    if let Err(err) =
+                        self.record_daily_delta_unlocked(bid, restored_words as i64, total_words, 0)
+                    {
+                        crate::logging::log_backend_warn(
+                            "storage:trash",
+                            &format!("恢复章节更新当日字数统计失败 ({bid}): {err}"),
+                        );
+                    }
+                }
                 let _ = self.sync_book_summary_words_unlocked(bid, total_words);
             }
             TrashItemKind::Entity => {
@@ -1217,6 +1239,70 @@ mod tests {
         handle.join().unwrap();
         assert!(done.load(std::sync::atomic::Ordering::SeqCst));
         assert!(!store.trash_dir().join(&tr_ch.id).exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn daily_stats_update_on_chapter_trash_volume_delete_and_restore() {
+        let root = std::env::temp_dir().join(format!("paperkite_trash_stats_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+
+        let book = store
+            .create_book("统计测试作品".into(), "".into(), "".into())
+            .unwrap();
+        let vol_keep = store.create_volume(&book.id, "保留分卷".into()).unwrap();
+        let vol_del = store.create_volume(&book.id, "删除分卷".into()).unwrap();
+
+        // 10 chars, 20 chars, 30 chars
+        let ch1 = store
+            .create_chapter(&book.id, None, "第一章".into(), Some("字".repeat(10)))
+            .unwrap();
+        let _ch2 = store
+            .create_chapter(
+                &book.id,
+                Some(vol_keep.id.clone()),
+                "第二章".into(),
+                Some("字".repeat(20)),
+            )
+            .unwrap();
+        let _ch3 = store
+            .create_chapter(
+                &book.id,
+                Some(vol_del.id.clone()),
+                "第三章".into(),
+                Some("字".repeat(30)),
+            )
+            .unwrap();
+
+        let stats = store.get_daily_stats(&book.id).unwrap();
+        assert_eq!(stats.entries[0].total_words, 60);
+        assert_eq!(stats.entries[0].net_words, 60);
+
+        // Move chapter 1 (10 words) to trash -> both total_words and net_words drop by 10.
+        let tr_ch1 = store.move_chapter_to_trash(&book.id, &ch1.id).unwrap();
+        let stats = store.get_daily_stats(&book.id).unwrap();
+        assert_eq!(stats.entries[0].total_words, 50);
+        assert_eq!(stats.entries[0].net_words, 50);
+
+        // Delete volume without deleting chapters -> stats unchanged.
+        store.delete_volume(&book.id, &vol_keep.id, false).unwrap();
+        let stats = store.get_daily_stats(&book.id).unwrap();
+        assert_eq!(stats.entries[0].total_words, 50);
+        assert_eq!(stats.entries[0].net_words, 50);
+
+        // Delete volume with chapters (30 words) -> both total_words and net_words drop by 30.
+        store.delete_volume(&book.id, &vol_del.id, true).unwrap();
+        let stats = store.get_daily_stats(&book.id).unwrap();
+        assert_eq!(stats.entries[0].total_words, 20);
+        assert_eq!(stats.entries[0].net_words, 20);
+
+        // Restore chapter 1 (10 words) -> both total_words and net_words rise by 10.
+        store.restore_trash_item(&tr_ch1.id).unwrap();
+        let stats = store.get_daily_stats(&book.id).unwrap();
+        assert_eq!(stats.entries[0].total_words, 30);
+        assert_eq!(stats.entries[0].net_words, 30);
 
         let _ = fs::remove_dir_all(&root);
     }

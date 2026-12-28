@@ -19,12 +19,9 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
-import java.security.MessageDigest
 import javax.crypto.AEADBadTagException
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 @InvokeArg
 class SetPasswordArgs {
@@ -40,9 +37,6 @@ class AccountArgs {
 @TauriPlugin
 class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity) {
 
-    private class CorruptedCiphertextException(message: String, cause: Throwable? = null) :
-        IllegalStateException(message, cause)
-
     private val vaultLock = Any()
 
     companion object {
@@ -50,8 +44,6 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
         private const val KEY_ALIAS = "io.paperkite.webdav.master_key"
         private const val LEGACY_PREFS_NAME = "io.paperkite.keystore.vault"
         private const val VAULT_FILE_NAME = "paperkite_keystore_vault.json"
-        private const val TRANSFORMATION = "AES/GCM/NoPadding"
-        private const val GCM_TAG_BITS = 128
     }
 
     private fun legacyPrefs() =
@@ -119,11 +111,8 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
         }
     }
 
-    private fun accountStorageKey(account: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(account.trim().toByteArray(StandardCharsets.UTF_8))
-        return "acct_" + digest.joinToString("") { "%02x".format(it) }
-    }
+    private fun accountStorageKey(account: String): String =
+        KeystoreCryptoEnvelope.accountStorageKey(account)
 
     private fun getOrCreateSecretKeyLocked(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -145,39 +134,21 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
         return keyGenerator.generateKey()
     }
 
-    private fun encryptLocked(plainText: String): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKeyLocked())
-        val iv = cipher.iv
-        val encrypted = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
-        val combined = ByteArray(1 + iv.size + encrypted.size)
-        combined[0] = iv.size.toByte()
-        System.arraycopy(iv, 0, combined, 1, iv.size)
-        System.arraycopy(encrypted, 0, combined, 1 + iv.size, encrypted.size)
-        return Base64.encodeToString(combined, Base64.NO_WRAP)
-    }
+    private fun encryptLocked(plainText: String, accountKey: String): String =
+        KeystoreCryptoEnvelope.encryptV2(
+            plainText = plainText,
+            accountKey = accountKey,
+            secretKey = getOrCreateSecretKeyLocked(),
+            base64Encode = { bytes -> Base64.encodeToString(bytes, Base64.NO_WRAP) },
+        )
 
-    private fun decryptLocked(encoded: String): String {
-        val combined = try {
-            Base64.decode(encoded, Base64.NO_WRAP)
-        } catch (err: IllegalArgumentException) {
-            throw CorruptedCiphertextException("Invalid Base64 keystore payload", err)
-        }
-        if (combined.size < 2) {
-            throw CorruptedCiphertextException("Corrupted keystore ciphertext payload")
-        }
-        val ivLen = combined[0].toInt() and 0xFF
-        if (ivLen == 0 || combined.size <= 1 + ivLen) {
-            throw CorruptedCiphertextException("Invalid keystore IV length")
-        }
-        val iv = combined.copyOfRange(1, 1 + ivLen)
-        val cipherBytes = combined.copyOfRange(1 + ivLen, combined.size)
-
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKeyLocked(), GCMParameterSpec(GCM_TAG_BITS, iv))
-        val plainBytes = cipher.doFinal(cipherBytes)
-        return String(plainBytes, StandardCharsets.UTF_8)
-    }
+    private fun decryptLocked(encoded: String, accountKey: String): DecryptedEnvelope =
+        KeystoreCryptoEnvelope.decrypt(
+            encoded = encoded,
+            accountKey = accountKey,
+            secretKey = getOrCreateSecretKeyLocked(),
+            base64Decode = { raw -> Base64.decode(raw, Base64.NO_WRAP) },
+        )
 
     private fun removeLegacyKeyLocked(key: String) {
         val prefs = legacyPrefs()
@@ -207,7 +178,7 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
             }
             val key = accountStorageKey(args.account)
             synchronized(vaultLock) {
-                val cipherText = encryptLocked(args.password)
+                val cipherText = encryptLocked(args.password, key)
                 val vault = readVaultLocked()
                 vault.put(key, cipherText)
                 writeVaultLocked(vault)
@@ -241,10 +212,15 @@ class PaperkiteKeystorePlugin(private val activity: Activity) : Plugin(activity)
                 }
                 if (encoded != null) {
                     try {
-                        val plain = decryptLocked(encoded)
-                        ret.put("password", plain)
-                        if (fromLegacy) {
-                            vault.put(key, encoded)
+                        val decrypted = decryptLocked(encoded, key)
+                        ret.put("password", decrypted.plainText)
+                        if (fromLegacy || decrypted.needsMigrationToV2) {
+                            val upgraded = if (decrypted.needsMigrationToV2) {
+                                encryptLocked(decrypted.plainText, key)
+                            } else {
+                                encoded
+                            }
+                            vault.put(key, upgraded)
                             writeVaultLocked(vault)
                         }
                         if (legacyPrefs().contains(key)) {

@@ -39,6 +39,13 @@ pub fn run() {
             let startup_status = match store.ensure_initialized() {
                 Ok(_) => {
                     let _ = store.purge_expired_trash();
+                    let store_clone = store.clone();
+                    std::thread::spawn(move || {
+                        let _ = store_clone
+                            .sweep_stale_temp_files(std::time::Duration::from_secs(3600));
+                        let staging = crate::transfer::staging::staging_dir(&store_clone);
+                        crate::transfer::staging::cleanup_stale_staging_files(&staging);
+                    });
                     StartupStatus::healthy(workspace_path)
                 }
                 Err(err) => {

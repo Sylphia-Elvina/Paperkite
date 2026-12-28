@@ -546,6 +546,7 @@ export interface PruneRemoteBlobsReport {
   skippedUnknownTime: number;
   failed: number;
   graceHours: number;
+  prunedTombstones: number;
 }
 
 export interface ClearRemoteSyncResult {

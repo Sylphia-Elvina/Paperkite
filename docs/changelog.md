@@ -5,7 +5,17 @@
 
 ---
 
-## 2026-12-28 — 未发布：云端同步拉取前预览确认、大书性能与双端体验全量闭环（包 C）、开源分发前安全防线（包 B）与云端同步清空
+## 2026-12-28 — v1.4.0：云端拉取预览确认、安全防线、大书性能双端体验与工程收官（包 B/C/D 全闭环）
+
+### 低危工程细节、架构债与测试盲区全量闭环（包 D，8 项）
+- **`P2-04` 前端边界校验、日期兜底、行为型统一弹窗外壳与死代码清理**（`src/utils/{dialogStack,dateFormat,numbering}.ts`, `src/components/common/{AppModalShell,AppConfirmDialog,OperationLockOverlay,AppSelect,AppContextMenu}.vue`, 全站 16 独立 + 4 内联弹窗, `src/stores/ui/{useAppearanceSettings,useEditorPreferences,useSidebarViewState}.ts`, `src/stores/{sync,workspace}.ts`, `src/styles/modalA11yGuard.test.ts`）：
+  - 新建 `dialogStack.ts` 与行为型统一外壳 `AppModalShell.vue`（全局模态栈顶层裁决 `Escape`/`Tab` 焦点环、执行期禁关、关闭焦点回弹、`OperationLockOverlay` 顶层阻塞），迁移全部 20 处模态弹窗并补充 `modalA11yGuard.test.ts` 防漏静态守卫；3 处移动端手势弹层补齐 `role="dialog"`/`aria-modal="true"`；`AppSelect` 与 `AppContextMenu` 补全 `↑/↓/Home/End/Enter` 键盘导航。
+  - 为 `loadTypography`、`loadNumbering` 与同步间隔参数补齐 `Number.isFinite`/范围钳位与白名单校验；`dateFormat.ts` 新增 `formatTimeOnly`/`safeDateTimestamp` 消除全站 `Invalid Date`/`NaN` 排序风险；删除零引用 `src/styles/modal.css` 并在 `deleteBook` 同步回收 `bookSidebarStates[bookId]`。
+- **`P2-05` 原子写盘加固、启动清扫与 `book_locks` 自动回收**（`src-tauri/src/{lib.rs,storage/mod.rs,transfer/staging.rs}`）：`atomic_write_bytes` 与 `copy_staged_to_destination` 统一复用 `rename_replace_with_retry`（Windows 杀软/索引器瞬时占用 5 次短重试，消除先删后重命名窗口）并在 Unix 追加父目录 `sync_all()`；启动后台线程按 1h TTL 清扫孤儿 `.*.tmp` 与 `exports-staging`（不误伤 Android SAF pending 源文件）；`book_locks` 改用 `Weak<Mutex<()>>` 保持互斥并自动回收死键。
+- **`P2-06` 轻量冲突计数与手动墓碑清理**（`src-tauri/src/sync/{conflict,mod}.rs`, `src/types/models.ts`, `src/components/SyncSettingsModal.vue`）：新增 `conflict::count_conflicts` 供 `get_sync_status` 轻量计数；`prune_remote_blobs_impl` 顺带按宽限期走 `If-Match` CAS（遇 412 重试一次，全墓碑库至少留底 1 条防触发空清单护栏）清理过期 `deleted: true` 墓碑并经 `PruneRemoteBlobsReport.prunedTombstones` 在 UI 回报。
+- **`P2-07` SemVer 2.0.0 与删章/恢复每日统计联动**（`src-tauri/src/{update.rs,storage/trash.rs,storage/catalog.rs}`）：`update.rs` 按 SemVer 2.0.0 §11.4 严格剥离 `+build` 并分段比对数字/字符预发布号；`move_chapter_to_trash`、`delete_volume(delete_chapters=true)` 与 `restore_trash_item(Chapter)` 同步刷新 `daily-stats.json` 的 `total_words` 与 `net_words` 差值。
+- **`P2-08` 安装包、冷启动防闪白、Keystore `v2:` AAD 无损升级与 Capabilities 拆分**（`src-tauri/windows/installer.nsi`, `public/theme-init.js`, `index.html`, `src-tauri/plugins/paperkite-keystore/`, `src-tauri/tauri.conf.json`, `src-tauri/capabilities/{default,desktop}.json`）：NSIS 无条件检测 `$PreviousInstallDir` 并在既有安装时锁定 `/D=` 防止绕过覆盖确认页；外链 `public/theme-init.js` 在严格 CSP `script-src 'self'` 下消除深色模式闪白；`paperkite-keystore` 引入 `v2:` 封包（显式 `ivLen == 12`、`cipherBytes >= 16`、绑定 `accountStorageKey` 的 GCM AAD）且读取旧 `v1` 凭证自动无损重加密升级；`tauri.conf.json` 收敛 `targets: ["nsis"]` 并移除闲置 `wix` 配置，拆分跨端 `default.json` 与桌面 `desktop.json` 权限。
+- **`P2-09` / `O-04` 与 `O-06` 构建收口及 4 个 Android 插件自动化单测**（`src-tauri/Cargo.toml`, `src-tauri/plugins/*`, `vite.config.ts`, `.github/scripts/android-release.mjs`, `.github/workflows/release.yml`, `.github/scripts/ci-scripts.test.ts`）：收口单一非虚拟 Cargo Workspace、删除 3 份插件冗余 `Cargo.lock` 并清零全部 9 条 `cargo clippy` 提示；配置 Vite 8 Rolldown `codeSplitting.groups` 拆出 4 个 vendor chunk 并将霞鹜文楷 CSS 改为选中楷体时按需动态加载；4 个 Android 插件全部抽离纯 JVM 可测 helper（`KeystoreCryptoEnvelope`/`TransferPathGuard`/`ImeThemeHelper`/`NavBackState`）并补齐 JUnit 4 + Rust workspace 单测（含 Windows MSVC 测试 manifest 注入），经 `android-release.mjs test-plugins` 接入 `release.yml` 打包前门禁。
 
 ### 云端同步拉取前预览确认与同步设置 UI 升级（里程碑 2）
 - **两阶段拉取暂存与可读变更包导出后端**（`src-tauri/src/error.rs`, `src-tauri/src/sync/{config,engine,preview,mod}.rs`, `src-tauri/src/commands/{sync,transfer}.rs`, `src-tauri/src/lib.rs`）：

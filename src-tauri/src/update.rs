@@ -114,21 +114,71 @@ fn normalize_version_tag(raw: &str) -> String {
 
 fn parse_semver(raw: &str) -> Option<ParsedSemver> {
     let clean = normalize_version_tag(raw);
-    let (core, pre) = match clean.split_once('-') {
-        Some((c, p)) => (c, Some(p.to_string())),
-        None => (clean.as_str(), None),
+    let without_build = clean.split('+').next().unwrap_or(clean.as_str());
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => {
+            if p.is_empty() {
+                return None;
+            }
+            (c, Some(p.to_string()))
+        }
+        None => (without_build, None),
     };
-    let core = core.split('+').next().unwrap_or(core);
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
     let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if let Some(ref pre_str) = pre {
+        if pre_str.split('.').any(|id| id.is_empty()) {
+            return None;
+        }
+    }
     Some(ParsedSemver {
         major,
         minor,
         patch,
         pre,
     })
+}
+
+fn cmp_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut a_parts = a.split('.');
+    let mut b_parts = b.split('.');
+    loop {
+        match (a_parts.next(), b_parts.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(ai), Some(bi)) => {
+                if ai == bi {
+                    continue;
+                }
+                let a_num = if !ai.is_empty() && ai.bytes().all(|b| b.is_ascii_digit()) {
+                    ai.parse::<u128>().ok()
+                } else {
+                    None
+                };
+                let b_num = if !bi.is_empty() && bi.bytes().all(|b| b.is_ascii_digit()) {
+                    bi.parse::<u128>().ok()
+                } else {
+                    None
+                };
+                let ord = match (a_num, b_num) {
+                    (Some(an), Some(bn)) => an.cmp(&bn),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => ai.cmp(bi),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
 }
 
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
@@ -149,7 +199,7 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     match (l.pre, c.pre) {
         (None, Some(_)) => true,
         (Some(_), None) => false,
-        (Some(lp), Some(cp)) => lp > cp,
+        (Some(lp), Some(cp)) => cmp_prerelease(&lp, &cp) == std::cmp::Ordering::Greater,
         (None, None) => false,
     }
 }
@@ -496,7 +546,7 @@ pub fn sanitize_installer_filename(asset_name: Option<&str>, url: &Url) -> Strin
         .filter(|s| !s.is_empty())
         .or_else(|| {
             url.path_segments()
-                .and_then(|segs| segs.filter(|s| !s.is_empty()).next_back())
+                .and_then(|mut segs| segs.rfind(|s| !s.is_empty()))
         })
         .unwrap_or("Paperkite-setup.exe");
 
@@ -642,11 +692,10 @@ pub fn download_and_launch_windows_update(
             if downloaded.saturating_sub(last_emitted) >= 128 * 1024 {
                 last_emitted = downloaded;
                 let percent = total_bytes.and_then(|total| {
-                    if total > 0 {
-                        Some(((downloaded.saturating_mul(100)) / total).min(100) as u8)
-                    } else {
-                        None
-                    }
+                    downloaded
+                        .saturating_mul(100)
+                        .checked_div(total)
+                        .map(|p| p.min(100) as u8)
                 });
                 let _ = app.emit(
                     "update-download-progress",
@@ -712,10 +761,33 @@ mod tests {
         assert!(is_newer_version("2.0.0", "1.9.9"));
         assert!(is_newer_version("1.0.0", "1.0.0-rc.1"));
 
+        // SemVer 2.0.0 §11.4 numeric vs non-numeric and identifier length rules
+        assert!(is_newer_version("1.0.0-alpha.10", "1.0.0-alpha.2"));
+        assert!(!is_newer_version("1.0.0-alpha.2", "1.0.0-alpha.10"));
+        assert!(is_newer_version("1.0.0-alpha", "1.0.0-1"));
+        assert!(!is_newer_version("1.0.0-1", "1.0.0-alpha"));
+        assert!(is_newer_version("1.0.0-alpha.beta", "1.0.0-alpha.1"));
+        assert!(is_newer_version("1.0.0-alpha.1", "1.0.0-alpha"));
+        assert!(!is_newer_version("1.0.0-alpha", "1.0.0-alpha.1"));
+        assert!(is_newer_version("1.0.0-rc.10", "1.0.0-rc.2"));
+
+        // Build metadata ignored on both prerelease and stable versions
+        assert!(!is_newer_version("1.0.0-alpha.1+build.42", "1.0.0-alpha.1+build.1"));
+        assert!(!is_newer_version("1.0.0-alpha.1+build.1", "1.0.0-alpha.1"));
+        assert!(is_newer_version("1.0.0-alpha.10+build.1", "1.0.0-alpha.2+build.99"));
+        assert!(!is_newer_version("1.0.0+build.2", "1.0.0+build.1"));
+        assert!(is_newer_version("1.0.0+build.1", "1.0.0-alpha.1+build.99"));
+
         assert!(!is_newer_version("v1.0.0", "1.0.0"));
         assert!(!is_newer_version("0.9.9", "1.0.0"));
         assert!(!is_newer_version("1.0.0-rc.1", "1.0.0"));
+
+        // Invalid strings
         assert!(!is_newer_version("invalid", "1.0.0"));
+        assert!(!is_newer_version("", "1.0.0"));
+        assert!(!is_newer_version("1.0.0-", "1.0.0-alpha"));
+        assert!(!is_newer_version("1.0.0-alpha..1", "1.0.0-alpha"));
+        assert!(!is_newer_version("1.0.0.1", "1.0.0"));
     }
 
     #[test]

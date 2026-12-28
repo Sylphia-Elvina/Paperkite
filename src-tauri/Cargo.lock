@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "paperkite"
-version = "1.3.5"
+version = "1.4.0"
 dependencies = [
  "aho-corasick",
  "chrono",
@@ -3810,6 +3810,7 @@ name = "tauri-plugin-paperkite-android-transfer"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "tauri",
  "tauri-plugin",
  "thiserror 2.0.21",
@@ -3820,6 +3821,7 @@ name = "tauri-plugin-paperkite-keystore"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "tauri",
  "tauri-plugin",
  "thiserror 2.0.21",

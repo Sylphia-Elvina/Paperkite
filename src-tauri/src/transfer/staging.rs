@@ -160,10 +160,7 @@ pub fn copy_staged_to_destination(staging_path: &Path, dest_path: &Path) -> Pape
             .map_err(|e| PaperkiteError::Io(e.into_error()))?;
         dst_file.sync_all()?;
         drop(dst_file);
-        if dest_path.exists() {
-            let _ = fs::remove_file(dest_path);
-        }
-        fs::rename(&tmp_path, dest_path)?;
+        crate::storage::rename_replace_with_retry(&tmp_path, dest_path)?;
         Ok(())
     })();
     if copy_res.is_err() {

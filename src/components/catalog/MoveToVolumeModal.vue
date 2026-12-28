@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Check, FolderOpen, Inbox, X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import type { VolumeMeta } from "@/types/models";
 
 defineProps<{
@@ -16,7 +17,11 @@ const emit = defineEmits<{
 
 <template>
   <Teleport to="body">
-    <div class="move-vol-mask" v-backdrop-close="() => emit('close')">
+    <AppModalShell
+      class="move-vol-mask"
+      aria-label="移动到分卷"
+      @close="emit('close')"
+    >
       <div class="move-vol-card">
         <div class="move-vol-head">
           <div class="head-text">
@@ -62,7 +67,7 @@ const emit = defineEmits<{
           </button>
         </div>
       </div>
-    </div>
+    </AppModalShell>
   </Teleport>
 </template>
 

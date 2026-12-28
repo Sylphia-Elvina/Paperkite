@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { Clock, RotateCcw, Trash2, X } from "@lucide/vue";
 import { isTauriRuntime } from "@/api/tauri";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -154,7 +155,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="modal-mask" v-backdrop-close="handleClose">
+  <AppModalShell
+    class="modal-mask"
+    aria-label="回收站"
+    :close-disabled="isBusy"
+    @close="handleClose"
+  >
     <div class="modal-card">
       <div class="modal-head">
         <div class="head-title">
@@ -230,7 +236,7 @@ onMounted(() => {
         </div>
       </div>
     </div>
-  </div>
+  </AppModalShell>
 </template>
 
 <style scoped>

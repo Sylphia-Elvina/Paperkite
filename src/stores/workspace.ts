@@ -853,6 +853,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       throw new Error("当前文档保存失败，已中止删除作品以防丢稿");
     }
     await api.deleteBook(bookId);
+    useUiStore().removeBookSidebarState(bookId);
     workspace.value = await api.getWorkspace();
     trashItems.value = await api.listTrash();
     await closeBookTab(bookId);

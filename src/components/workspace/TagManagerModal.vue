@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { ArrowDown, ArrowUp, GripVertical, Tag, Trash2, X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import { useListDragReorder } from "@/composables/useListDragReorder";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -62,7 +63,11 @@ async function deleteTag(tag: string, count: number) {
 
 <template>
   <Teleport to="body">
-    <div class="dialog-mask" v-backdrop-close="() => emit('close')">
+    <AppModalShell
+      class="dialog-mask"
+      aria-label="标签管理"
+      @close="emit('close')"
+    >
       <div class="dialog-card">
         <div class="dialog-head">
           <div class="head-left">
@@ -150,7 +155,7 @@ async function deleteTag(tag: string, count: number) {
         <GripVertical :size="13" />
         <span>{{ dragSession.label }}</span>
       </div>
-    </div>
+    </AppModalShell>
   </Teleport>
 </template>
 

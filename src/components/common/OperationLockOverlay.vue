@@ -1,8 +1,36 @@
 <script setup lang="ts">
+import { onBeforeUnmount, ref, watch } from "vue";
 import { Loader2 } from "@lucide/vue";
 import { useOperationLockStore } from "@/stores/operationLock";
+import { popDialog, pushDialog } from "@/utils/dialogStack";
 
 const operationLock = useOperationLockStore();
+const maskRef = ref<HTMLElement | null>(null);
+let lockDialogId: number | null = null;
+
+watch(
+  () => operationLock.isLocked,
+  (locked) => {
+    if (locked && lockDialogId === null) {
+      lockDialogId = pushDialog({
+        getContainer: () => maskRef.value,
+        canClose: () => false,
+        onClose: () => {},
+      });
+    } else if (!locked && lockDialogId !== null) {
+      popDialog(lockDialogId);
+      lockDialogId = null;
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  if (lockDialogId !== null) {
+    popDialog(lockDialogId);
+    lockDialogId = null;
+  }
+});
 
 function handleActionClick() {
   operationLock.activeLock?.actionButton?.onClick();
@@ -12,11 +40,13 @@ function handleActionClick() {
 <template>
   <div
     v-if="operationLock.isLocked"
+    ref="maskRef"
     class="op-lock-mask"
     :class="{ 'is-visible': operationLock.cardVisible }"
     role="dialog"
     aria-modal="true"
     aria-live="polite"
+    tabindex="-1"
     :aria-label="operationLock.activeLock?.title || '正在处理'"
     @mousedown.stop.prevent
     @click.stop

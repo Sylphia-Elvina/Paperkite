@@ -373,8 +373,15 @@ Function .onInit
     !else if "${INSTALLMODE}" == "currentUser"
       StrCpy $INSTDIR "$LOCALAPPDATA\${INSTALLDIRNAME}"
     !endif
+  ${EndIf}
 
-    Call RestorePreviousInstallLocation
+  ; Always detect existing installations even when `/D=` is passed so upgrade
+  ; confirmation and directory locking cannot be bypassed.
+  Call GetPreviousInstallLocation
+  ${If} $PreviousInstallDir != ""
+    StrCpy $INSTDIR $PreviousInstallDir
+  ${ElseIf} $CmdLineInstallDir != ""
+    StrCpy $INSTDIR $CmdLineInstallDir
   ${EndIf}
 
 
@@ -712,15 +719,18 @@ FunctionEnd
 !endif
 
 Function RestorePreviousInstallLocation
-  ; Install dir passed with `/D=` takes precedence
-  ${If} $CmdLineInstallDir != ""
-    StrCpy $INSTDIR $CmdLineInstallDir
+  Call GetPreviousInstallLocation
+  ; Always lock to the existing installation directory so `/D=` cannot create
+  ; duplicate installs that overwrite shared uninstall registry entries.
+  ${If} $PreviousInstallDir != ""
+    StrCpy $INSTDIR $PreviousInstallDir
     Return
   ${EndIf}
 
-  Call GetPreviousInstallLocation
-  StrCmp $PreviousInstallDir "" +2 0
-    StrCpy $INSTDIR $PreviousInstallDir
+  ; Install dir passed with `/D=` only applies to fresh installs
+  ${If} $CmdLineInstallDir != ""
+    StrCpy $INSTDIR $CmdLineInstallDir
+  ${EndIf}
 FunctionEnd
 
 Function GetPreviousInstallLocation

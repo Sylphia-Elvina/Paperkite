@@ -85,8 +85,8 @@ jobs:
           key: windows-release
 
       - run: npm ci
-      - run: cargo test --lib --manifest-path src-tauri/Cargo.toml
-      - run: cargo clippy --lib --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --workspace --lib --manifest-path src-tauri/Cargo.toml
+      - run: cargo clippy --workspace --lib --manifest-path src-tauri/Cargo.toml
       - run: npm run tauri:build:win
 
       - name: Collect & validate Windows installer
@@ -152,6 +152,10 @@ jobs:
       - name: Prepare Tauri Android project & adaptive icons
         shell: bash
         run: node .github/scripts/android-release.mjs prepare
+
+      - name: Run Android plugin JVM unit tests
+        shell: bash
+        run: node .github/scripts/android-release.mjs test-plugins
 
       - name: Build unsigned Android APK
         shell: bash

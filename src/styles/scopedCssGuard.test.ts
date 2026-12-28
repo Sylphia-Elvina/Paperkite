@@ -1,7 +1,6 @@
 import { compileStyle, parse } from "vue/compiler-sfc";
 import { describe, expect, it } from "vitest";
 import baseCss from "./base.css?raw";
-import modalCss from "./modal.css?raw";
 import sidebarListCss from "./sidebarList.css?raw";
 import tokensCss from "./tokens.css?raw";
 import appearanceSettingsTs from "../stores/ui/useAppearanceSettings.ts?raw";
@@ -117,7 +116,6 @@ describe("Vue SFC scoped CSS regression guard", () => {
     const styleSheets: Array<[string, string]> = [
       ["src/styles/tokens.css", tokensCss],
       ["src/styles/base.css", baseCss],
-      ["src/styles/modal.css", modalCss],
       ["src/styles/sidebarList.css", sidebarListCss],
     ];
 

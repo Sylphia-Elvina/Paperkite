@@ -490,7 +490,7 @@ fn validate_zip_entry_path(path: &str) -> PaperkiteResult<()> {
             "书包包含非法路径: {path}"
         )));
     }
-    for seg in path.split(|c| c == '/' || c == '\\') {
+    for seg in path.split(['/', '\\']) {
         if seg.is_empty() || seg == "." || seg == ".." {
             return Err(PaperkiteError::InvalidInput(format!(
                 "书包包含非法路径片段: {path}"

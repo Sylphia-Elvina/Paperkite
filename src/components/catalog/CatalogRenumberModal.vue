@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import type { RenumberChangeItem } from "@/utils/numbering";
 
 defineProps<{
@@ -15,7 +16,12 @@ const emit = defineEmits<{
 
 <template>
   <Teleport to="body">
-    <div class="renumber-mask" v-backdrop-close="() => emit('close')">
+    <AppModalShell
+      class="renumber-mask"
+      aria-label="批量重编号预览"
+      :close-disabled="applying"
+      @close="emit('close')"
+    >
       <div class="renumber-dialog" @click.stop>
         <div class="renumber-head">
           <h3>确认按当前顺序一键重编号</h3>
@@ -41,7 +47,7 @@ const emit = defineEmits<{
           </button>
         </div>
       </div>
-    </div>
+    </AppModalShell>
   </Teleport>
 </template>
 

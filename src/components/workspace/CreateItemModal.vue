@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { computeOrderedTags, joinLineList, parseLineList } from "@/utils/tags";
@@ -299,7 +300,11 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <Transition name="pk-modal" appear>
-      <div class="dialog-mask" v-backdrop-close="() => emit('close')">
+      <AppModalShell
+        class="dialog-mask"
+        aria-label="新建条目"
+        @close="emit('close')"
+      >
         <div ref="cardRef" class="dialog-card">
           <div class="dialog-head">
             <h3>{{ modalTitle }}</h3>
@@ -386,7 +391,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-      </div>
+      </AppModalShell>
     </Transition>
   </Teleport>
 </template>

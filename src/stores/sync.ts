@@ -207,8 +207,12 @@ export const useSyncStore = defineStore("sync", () => {
       debounceTimer = null;
     }
 
-    const debounceMs = immediate ? 300 : Math.max(5000, (cfg.debounceSecs || 15) * 1000);
-    const minIntervalMs = Math.max(15000, (cfg.minIntervalSecs || 60) * 1000);
+    const rawDebounce = Number.isFinite(cfg.debounceSecs) ? cfg.debounceSecs : 15;
+    const clampedDebounceSecs = Math.min(120, Math.max(5, rawDebounce));
+    const rawMinInterval = Number.isFinite(cfg.minIntervalSecs) ? cfg.minIntervalSecs : 60;
+    const clampedMinIntervalSecs = Math.min(600, Math.max(15, rawMinInterval));
+    const debounceMs = immediate ? 300 : clampedDebounceSecs * 1000;
+    const minIntervalMs = clampedMinIntervalSecs * 1000;
     const elapsed = Date.now() - lastAttemptMs;
     const waitMs = Math.max(debounceMs, elapsed < minIntervalMs ? minIntervalMs - elapsed : 0);
 

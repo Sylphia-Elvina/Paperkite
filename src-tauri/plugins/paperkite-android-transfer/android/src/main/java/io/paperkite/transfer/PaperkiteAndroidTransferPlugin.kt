@@ -40,9 +40,7 @@ class PaperkiteAndroidTransferPlugin(private val activity: Activity) : Plugin(ac
 
     companion object {
         private const val DEFAULT_MIME_TYPE = "application/octet-stream"
-        private const val DEFAULT_FILENAME = "export.bin"
         private const val STAGING_DIR_NAME = "exports-staging"
-        private const val MAX_FILENAME_LENGTH = 128
         private const val COPY_BUFFER_SIZE = 64 * 1024
         private const val DEFAULT_MAX_IMPORT_BYTES = 180L * 1024L * 1024L
         private const val MAX_IMPORT_BYTES_HARD_CAP = 180L * 1024L * 1024L
@@ -411,15 +409,10 @@ class PaperkiteAndroidTransferPlugin(private val activity: Activity) : Plugin(ac
     }
 
     private fun resolveAndEnsureAllowedStagingDir(rawDir: String): File? {
-        val canonicalTarget = try {
-            File(rawDir).canonicalFile
-        } catch (_: Exception) {
-            return null
-        }
-        val allowed = allowedStagingDirs().any { it == canonicalTarget }
-        if (!allowed) {
-            return null
-        }
+        val canonicalTarget = TransferPathGuard.resolveCanonicalStagingDir(
+            rawDir,
+            allowedStagingDirs()
+        ) ?: return null
         if (!canonicalTarget.exists()) {
             if (!canonicalTarget.mkdirs() && !canonicalTarget.exists()) {
                 return null
@@ -461,63 +454,11 @@ class PaperkiteAndroidTransferPlugin(private val activity: Activity) : Plugin(ac
     }
 
     private fun resolveAllowedStagingFile(rawPath: String): File? {
-        val canonicalSource = try {
-            File(rawPath).canonicalFile
-        } catch (_: Exception) {
-            return null
-        }
-        val parent = canonicalSource.parentFile ?: return null
-        val allowed = allowedStagingDirs().any { it == parent }
-        if (!allowed) {
-            return null
-        }
-        if (!canonicalSource.exists() || !canonicalSource.isFile || !canonicalSource.canRead()) {
-            return null
-        }
-        return canonicalSource
+        return TransferPathGuard.resolveCanonicalStagingFile(rawPath, allowedStagingDirs())
     }
 
     private fun sanitizeSuggestedFilename(raw: String): String {
-        val stripped = buildString(raw.length) {
-            for (ch in raw) {
-                if (ch.code < 0x20 || ch.code == 0x7F) continue
-                if (ch == '/' || ch == '\\') {
-                    append('_')
-                } else {
-                    append(ch)
-                }
-            }
-        }
-        var cleaned = stripped
-        while (cleaned.contains("..")) {
-            cleaned = cleaned.replace("..", "_")
-        }
-        cleaned = cleaned.trim().trim('.')
-        cleaned = truncateFilenamePreservingExtension(cleaned, MAX_FILENAME_LENGTH).trim()
-        return cleaned.ifEmpty { DEFAULT_FILENAME }
-    }
-
-    private fun truncateFilenamePreservingExtension(name: String, maxChars: Int): String {
-        if (name.length <= maxChars) return name
-        val dotIdx = name.lastIndexOf('.')
-        val ext = if (dotIdx > 0 && dotIdx < name.length - 1) name.substring(dotIdx) else ""
-        return if (ext.isNotEmpty() && ext.length <= 16 && ext.length < maxChars - 1) {
-            val stemBudget = maxChars - ext.length
-            val stem = truncateSafelyUtf16(name.substring(0, dotIdx), stemBudget).trimEnd('.', ' ')
-            if (stem.isEmpty()) truncateSafelyUtf16(name, maxChars) else stem + ext
-        } else {
-            truncateSafelyUtf16(name, maxChars)
-        }
-    }
-
-    private fun truncateSafelyUtf16(text: String, maxChars: Int): String {
-        if (text.length <= maxChars) return text
-        if (maxChars <= 0) return ""
-        var end = maxChars
-        if (end > 0 && Character.isHighSurrogate(text[end - 1])) {
-            end -= 1
-        }
-        return text.substring(0, end)
+        return TransferPathGuard.sanitizeSuggestedFilename(raw)
     }
 
     private fun deletePartialDocumentQuietly(uri: Uri) {

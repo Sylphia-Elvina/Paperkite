@@ -23,3 +23,15 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         })
         .build()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::plugin::Plugin;
+
+    #[test]
+    fn plugin_init_registers_expected_name() {
+        let plugin = init::<tauri::Wry>();
+        assert_eq!(plugin.name(), "paperkite-android-ime");
+    }
+}

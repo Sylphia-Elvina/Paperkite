@@ -14,6 +14,7 @@ import {
   RefreshCw,
   X,
 } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import {
   actionLabel,
@@ -68,8 +69,13 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="preview-mask" v-backdrop-close="handleHeaderClose">
-    <div class="preview-card" role="dialog" aria-modal="true" aria-label="云端同步变更预览">
+  <AppModalShell
+    class="preview-mask"
+    aria-label="云端同步变更预览"
+    :close-disabled="actionBusy"
+    @close="handleHeaderClose"
+  >
+    <div class="preview-card">
       <!-- Header -->
       <div class="preview-head">
         <div class="head-left">
@@ -315,7 +321,7 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
-  </div>
+  </AppModalShell>
 </template>
 
 <style scoped>

@@ -1,13 +1,50 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
+import { restoreFocusSafely } from "@/utils/dialogStack";
 
 const ctx = useContextMenuStore();
+const menuRef = ref<HTMLElement | null>(null);
+let previousFocus: HTMLElement | null = null;
+
+function getEnabledMenuButtons(): HTMLButtonElement[] {
+  if (!menuRef.value) return [];
+  return Array.from(
+    menuRef.value.querySelectorAll<HTMLButtonElement>("button.pk-ctx-item:not(:disabled)"),
+  );
+}
+
+function closeMenu(restoreFocus = false) {
+  const target = previousFocus;
+  previousFocus = null;
+  ctx.close();
+  if (restoreFocus) {
+    restoreFocusSafely(target);
+  }
+}
+
+watch(
+  () => ctx.menu,
+  async (menu, prevMenu) => {
+    if (menu && !prevMenu) {
+      previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      await nextTick();
+      const buttons = getEnabledMenuButtons();
+      if (buttons.length > 0) {
+        buttons[0].focus();
+      } else {
+        menuRef.value?.focus();
+      }
+    } else if (!menu && prevMenu) {
+      previousFocus = null;
+    }
+  },
+);
 
 async function handleSelect(entry: ContextMenuEntry) {
   if (entry.type === "divider" || entry.disabled) return;
   const action = entry.action;
-  ctx.close();
+  closeMenu(false);
   await action();
 }
 
@@ -16,14 +53,42 @@ function handleGlobalPointerDown(event: PointerEvent) {
   const target = event.target as HTMLElement | null;
   if (target?.closest(".pk-global-ctx-menu")) return;
   if (ctx.anchorEl && target && ctx.anchorEl.contains(target)) return;
-  ctx.close();
+  closeMenu(false);
 }
 
 function handleGlobalKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape" && ctx.menu) {
+  if (!ctx.menu) return;
+  if (event.key === "Escape") {
     event.preventDefault();
     event.stopImmediatePropagation();
-    ctx.close();
+    closeMenu(true);
+    return;
+  }
+
+  const buttons = getEnabledMenuButtons();
+  if (buttons.length === 0) return;
+
+  const activeIdx = buttons.findIndex((btn) => btn === document.activeElement);
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const nextIdx = activeIdx >= 0 ? (activeIdx + 1) % buttons.length : 0;
+    buttons[nextIdx].focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const prevIdx = activeIdx >= 0 ? (activeIdx - 1 + buttons.length) % buttons.length : buttons.length - 1;
+    buttons[prevIdx].focus();
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    buttons[0].focus();
+  } else if (event.key === "End") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    buttons[buttons.length - 1].focus();
+  } else if (event.key === "Tab") {
+    closeMenu(false);
   }
 }
 
@@ -44,9 +109,11 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       v-if="ctx.menu"
+      ref="menuRef"
       class="pk-global-ctx-menu"
       :style="{ left: `${ctx.menu.x}px`, top: `${ctx.menu.y}px` }"
       role="menu"
+      tabindex="-1"
       @contextmenu.prevent.stop
     >
       <template v-for="(entry, idx) in ctx.menu.items" :key="entry.id ?? idx">
@@ -96,7 +163,9 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast);
 }
 
-.pk-ctx-item:hover:not(:disabled) {
+.pk-ctx-item:hover:not(:disabled),
+.pk-ctx-item:focus-visible:not(:disabled) {
+  outline: none;
   background: var(--bg-hover);
 }
 

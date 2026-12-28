@@ -17,6 +17,17 @@ use crate::storage::{
 };
 use crate::util::safe_resolve_rel_path;
 
+#[derive(Debug, Clone, Default)]
+pub struct BookUpdatePatch {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub summary: Option<String>,
+    pub status: Option<BookStatus>,
+    pub entity_tag_order: Option<Vec<String>>,
+    pub note_tag_order: Option<Vec<String>>,
+    pub extensions: Option<Extensions>,
+}
+
 impl WorkspaceStore {
     fn ensure_initialized_unlocked(&self) -> PaperkiteResult<WorkspaceIndex> {
         fs::create_dir_all(self.books_dir())?;
@@ -276,17 +287,16 @@ impl WorkspaceStore {
         Ok(book)
     }
 
-    pub fn update_book(
-        &self,
-        book_id: &str,
-        title: Option<String>,
-        author: Option<String>,
-        summary: Option<String>,
-        status: Option<BookStatus>,
-        entity_tag_order: Option<Vec<String>>,
-        note_tag_order: Option<Vec<String>>,
-        extensions: Option<Extensions>,
-    ) -> PaperkiteResult<BookMeta> {
+    pub fn update_book(&self, book_id: &str, patch: BookUpdatePatch) -> PaperkiteResult<BookMeta> {
+        let BookUpdatePatch {
+            title,
+            author,
+            summary,
+            status,
+            entity_tag_order,
+            note_tag_order,
+            extensions,
+        } = patch;
         let book = {
             let book_lock = self.book_mutex(book_id)?;
             let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { ImagePlus, X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { compressImageFileToDataUrl } from "@/utils/imageCompress";
 
@@ -85,7 +86,12 @@ async function handleSave() {
 
 <template>
   <Teleport to="body">
-    <div class="dialog-mask" v-backdrop-close="() => emit('close')">
+    <AppModalShell
+      class="dialog-mask"
+      aria-label="作者资料"
+      :close-disabled="saving"
+      @close="emit('close')"
+    >
       <div class="dialog-card">
         <input
           ref="avatarInputRef"
@@ -159,7 +165,7 @@ async function handleSave() {
           </button>
         </div>
       </div>
-    </div>
+    </AppModalShell>
   </Teleport>
 </template>
 

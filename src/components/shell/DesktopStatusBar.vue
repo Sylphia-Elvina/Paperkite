@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { AlertTriangle, Cloud, CloudDownload, CloudOff, RefreshCw } from "@lucide/vue";
+import { formatTimeOnly } from "@/utils/dateFormat";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -15,9 +16,8 @@ const ws = useWorkspaceStore();
 const sync = useSyncStore();
 
 const syncTimePrefix = computed(() => {
-  if (!sync.lastSyncedAt) return "";
-  const t = new Date(sync.lastSyncedAt).toLocaleTimeString("zh-CN", { hour12: false });
-  return `(${t}) `;
+  const t = formatTimeOnly(sync.lastSyncedAt);
+  return t ? `(${t}) ` : "";
 });
 
 const syncStatusText = computed(() => {

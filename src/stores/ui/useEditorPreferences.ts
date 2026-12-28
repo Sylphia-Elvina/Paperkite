@@ -2,6 +2,7 @@ import { ref, watch } from "vue";
 import { DEFAULT_MOBILE_PUNCTUATIONS } from "@/utils/mobilePunctuation";
 import {
   DEFAULT_NUMBERING_CONFIG,
+  sanitizeNumberingConfig,
   type CatalogNumberingConfig,
 } from "@/utils/numbering";
 import {
@@ -87,11 +88,8 @@ function loadBookSort(): BookSortMode {
 }
 
 function loadNumbering(): CatalogNumberingConfig {
-  const parsed = readStorageJson<Partial<CatalogNumberingConfig>>(STORAGE_NUMBERING_KEY);
-  if (parsed && typeof parsed === "object") {
-    return { ...DEFAULT_NUMBERING_CONFIG, ...parsed };
-  }
-  return { ...DEFAULT_NUMBERING_CONFIG };
+  const parsed = readStorageJson<unknown>(STORAGE_NUMBERING_KEY);
+  return sanitizeNumberingConfig(parsed, DEFAULT_NUMBERING_CONFIG);
 }
 
 function loadPunctuations(): string[] {

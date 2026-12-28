@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use ulid::Ulid;
@@ -31,7 +31,7 @@ pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 pub struct WorkspaceStore {
     root: PathBuf,
     workspace_lock: Arc<Mutex<()>>,
-    book_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    book_locks: Arc<Mutex<HashMap<String, Weak<Mutex<()>>>>>,
     snapshot_lock: Arc<Mutex<()>>,
 }
 
@@ -60,10 +60,27 @@ impl WorkspaceStore {
     pub(crate) fn book_mutex(&self, book_id: &str) -> PaperkiteResult<Arc<Mutex<()>>> {
         validate_id(book_id)?;
         let mut map = self.book_locks.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(map
-            .entry(book_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone())
+        if let Some(arc) = map.get(book_id).and_then(Weak::upgrade) {
+            return Ok(arc);
+        }
+        let arc = Arc::new(Mutex::new(()));
+        map.insert(book_id.to_string(), Arc::downgrade(&arc));
+        if map.len() > 64 {
+            map.retain(|_, w| w.strong_count() > 0);
+        }
+        Ok(arc)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn book_locks_len(&self) -> usize {
+        let map = self.book_locks.lock().unwrap_or_else(|e| e.into_inner());
+        map.len()
+    }
+
+    /// Recursively removes stale dot-prefixed `.tmp` files (e.g. `.*.tmp`) left behind
+    /// by interrupted atomic writes inside the workspace root.
+    pub fn sweep_stale_temp_files(&self, max_age: std::time::Duration) -> usize {
+        sweep_stale_temp_files_in_dir(&self.root, 0, std::time::SystemTime::now(), max_age)
     }
 
     pub fn root(&self) -> &Path {
@@ -452,6 +469,75 @@ pub fn count_novel_words(text: &str) -> usize {
     text.chars().filter(|c| !c.is_whitespace()).count()
 }
 
+/// Replaces `dst` with `src` using `fs::rename`, retrying briefly on Windows when
+/// transient sharing/access violations (OS errors 5 / 32) occur from antivirus or indexers.
+pub(crate) fn rename_replace_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const BACKOFF_MS: [u64; 5] = [10, 20, 30, 40, 50];
+        for &delay_ms in &BACKOFF_MS {
+            match fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5) | Some(32)) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        fs::rename(src, dst)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
+}
+
+fn sweep_stale_temp_files_in_dir(
+    dir: &Path,
+    depth: usize,
+    now: std::time::SystemTime,
+    max_age: std::time::Duration,
+) -> usize {
+    if depth > 10 {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if ft.is_dir() {
+            if name == ".git" || name == "snapshots" {
+                continue;
+            }
+            removed += sweep_stale_temp_files_in_dir(&path, depth + 1, now, max_age);
+        } else if ft.is_file() && name.starts_with('.') && name.ends_with(".tmp") {
+            let is_stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age >= max_age);
+            if is_stale && fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 /// Atomically writes bytes to `target` using temp file + sync_all + rename
 /// so sudden power loss or crashes cannot leave a half-written manuscript.
 pub fn atomic_write_bytes(target: &Path, data: &[u8]) -> PaperkiteResult<()> {
@@ -471,7 +557,18 @@ pub fn atomic_write_bytes(target: &Path, data: &[u8]) -> PaperkiteResult<()> {
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp_path, target)?;
+        rename_replace_with_retry(&tmp_path, target)?;
+        #[cfg(unix)]
+        if let Some(parent) = target.parent() {
+            let dir_path = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            if let Ok(dir) = File::open(dir_path) {
+                let _ = dir.sync_all();
+            }
+        }
         Ok(())
     })();
 
@@ -566,7 +663,7 @@ pub fn parse_image_data_url(data_url: &str) -> PaperkiteResult<(&'static str, Ve
 
 pub fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -1163,6 +1260,107 @@ mod tests {
 
         let err = store.read_asset_data_url("assets/avatar.png").unwrap_err();
         assert!(err.to_string().contains("安全上限"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn book_locks_provide_mutual_exclusion_and_reclaim_dropped_entries() {
+        let dir = std::env::temp_dir().join(format!("pk_weak_locks_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+
+        let lock_a1 = store.book_mutex("bk_a").unwrap();
+        let lock_a2 = store.book_mutex("bk_a").unwrap();
+        assert!(Arc::ptr_eq(&lock_a1, &lock_a2));
+
+        let guard = lock_a1.lock().unwrap();
+        assert!(matches!(
+            lock_a2.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        drop(guard);
+        drop(lock_a2);
+        drop(lock_a1);
+
+        // At this point `bk_a` is 1 dead Weak entry; inserting 64 more triggers `map.len() > 64`
+        // pruning on the 64th insert, reclaiming all previously dropped entries and leaving only 1.
+        for i in 0..64 {
+            let l = store.book_mutex(&format!("bk_tmp_{i}")).unwrap();
+            drop(l);
+        }
+        assert_eq!(
+            store.book_locks_len(),
+            1,
+            "expected dead weak lock entries to be reclaimed when map.len() > 64"
+        );
+
+        // Re-acquiring an active lock keeps the exact same Arc across churn/pruning.
+        let held = store.book_mutex("bk_active").unwrap();
+        for i in 0..80 {
+            let _ = store.book_mutex(&format!("bk_churn_{i}")).unwrap();
+        }
+        assert!(store.book_locks_len() <= 64);
+        let held_again = store.book_mutex("bk_active").unwrap();
+        assert!(Arc::ptr_eq(&held, &held_again));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_stale_temp_files_removes_only_expired_dot_tmp_files() {
+        let dir = std::env::temp_dir().join(format!("pk_sweep_tmp_{}", Ulid::new()));
+        let store = WorkspaceStore::new(dir.clone());
+        fs::create_dir_all(store.root().join(".paperkite").join("snapshots")).unwrap();
+        fs::create_dir_all(store.root().join(".git")).unwrap();
+        fs::create_dir_all(store.root().join("books").join("bk_1").join("chapters")).unwrap();
+
+        let stale_root = store.root().join(".workspace.json.01ABC.tmp");
+        let stale_nested = store
+            .root()
+            .join("books")
+            .join("bk_1")
+            .join("chapters")
+            .join(".ch_1.txt.01DEF.tmp");
+        let fresh_tmp = store.root().join(".fresh.tmp");
+        let normal_tmp = store.root().join("normal.tmp");
+        let dot_non_tmp = store.root().join(".paperkite").join(".config");
+        let snap_tmp = store
+            .root()
+            .join(".paperkite")
+            .join("snapshots")
+            .join(".snap.tmp");
+        let git_tmp = store.root().join(".git").join(".git.tmp");
+
+        for p in [
+            &stale_root,
+            &stale_nested,
+            &normal_tmp,
+            &dot_non_tmp,
+            &snap_tmp,
+            &git_tmp,
+        ] {
+            fs::write(p, b"tmp").unwrap();
+        }
+
+        // Sweep with future `now` so existing dot-tmp files outside skipped dirs are expired.
+        let future_now = std::time::SystemTime::now() + std::time::Duration::from_secs(7200);
+        let removed =
+            sweep_stale_temp_files_in_dir(store.root(), 0, future_now, std::time::Duration::from_secs(3600));
+        assert_eq!(removed, 2);
+        assert!(!stale_root.exists());
+        assert!(!stale_nested.exists());
+        assert!(normal_tmp.exists());
+        assert!(dot_non_tmp.exists());
+        assert!(snap_tmp.exists());
+        assert!(git_tmp.exists());
+
+        // Fresh dot-tmp file must be preserved when using real wall-clock `now` and 1h TTL.
+        fs::write(&fresh_tmp, b"fresh").unwrap();
+        assert_eq!(
+            store.sweep_stale_temp_files(std::time::Duration::from_secs(3600)),
+            0
+        );
+        assert!(fresh_tmp.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

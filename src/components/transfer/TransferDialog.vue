@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Download, FileText, Upload, X } from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import type { AppSelectOption } from "@/components/common/AppSelect.vue";
 import TransferExportPanel from "@/components/transfer/TransferExportPanel.vue";
 import TransferImportPanel from "@/components/transfer/TransferImportPanel.vue";
@@ -535,7 +536,12 @@ async function handleImportSubmit() {
 </script>
 
 <template>
-  <div class="td-mask" v-backdrop-close="handleClose">
+  <AppModalShell
+    class="td-mask"
+    aria-label="导入与导出"
+    :close-disabled="isBusy"
+    @close="handleClose"
+  >
     <div class="td-card">
       <div class="td-head">
         <div class="td-title-wrap">
@@ -627,7 +633,7 @@ async function handleImportSubmit() {
         </button>
       </div>
     </div>
-  </div>
+  </AppModalShell>
 </template>
 
 <style scoped>

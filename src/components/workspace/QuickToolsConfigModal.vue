@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, type Component } from "vue";
 import { ArrowDown, ArrowUp, GripVertical, RotateCcw, SlidersHorizontal, X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import { useListDragReorder } from "@/composables/useListDragReorder";
 import { useUiStore, type QuickToolId } from "@/stores/ui";
 
@@ -53,7 +54,11 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
 
 <template>
   <Teleport to="body">
-    <div class="dialog-mask" v-backdrop-close="() => emit('close')">
+    <AppModalShell
+      class="dialog-mask"
+      aria-label="快捷工具配置"
+      @close="emit('close')"
+    >
       <div class="dialog-card">
         <div class="dialog-head">
           <div class="head-left">
@@ -141,7 +146,7 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
         <GripVertical :size="13" />
         <span>{{ dragSession.label }}</span>
       </div>
-    </div>
+    </AppModalShell>
   </Teleport>
 </template>
 

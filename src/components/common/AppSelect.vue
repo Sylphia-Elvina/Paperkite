@@ -26,6 +26,8 @@ const emit = defineEmits<{
 }>();
 
 const open = ref(false);
+const highlightedIndex = ref(-1);
+const listboxId = `app-select-listbox-${Math.random().toString(36).slice(2, 9)}`;
 const triggerRef = ref<HTMLButtonElement | null>(null);
 const menuRef = ref<HTMLElement | null>(null);
 const menuStyle = ref<Record<string, string>>({});
@@ -33,6 +35,19 @@ const menuStyle = ref<Record<string, string>>({});
 const selectedOption = computed(() =>
   props.options.find((opt) => opt.value === props.modelValue) ?? null,
 );
+
+const activeDescendantId = computed(() =>
+  open.value && highlightedIndex.value >= 0 && highlightedIndex.value < props.options.length
+    ? `${listboxId}-opt-${highlightedIndex.value}`
+    : undefined,
+);
+
+function scrollHighlightedIntoView() {
+  const idx = highlightedIndex.value;
+  if (idx < 0 || !menuRef.value) return;
+  const optEl = menuRef.value.querySelectorAll<HTMLElement>(".app-select-opt")[idx];
+  optEl?.scrollIntoView({ block: "nearest" });
+}
 
 function updatePosition() {
   const el = triggerRef.value;
@@ -62,10 +77,11 @@ function updatePosition() {
 async function openMenu() {
   if (props.disabled) return;
   open.value = true;
+  const selectedIdx = props.options.findIndex((opt) => opt.value === props.modelValue);
+  highlightedIndex.value = selectedIdx >= 0 ? selectedIdx : props.options.length > 0 ? 0 : -1;
   updatePosition();
   await nextTick();
-  const activeEl = menuRef.value?.querySelector<HTMLElement>(".app-select-opt.active");
-  activeEl?.scrollIntoView({ block: "nearest" });
+  scrollHighlightedIntoView();
   window.addEventListener("pointerdown", onOutsidePointerDown, true);
   window.addEventListener("keydown", onKeydown, true);
   window.addEventListener("resize", closeMenu);
@@ -75,6 +91,7 @@ async function openMenu() {
 function closeMenu() {
   if (!open.value) return;
   open.value = false;
+  highlightedIndex.value = -1;
   window.removeEventListener("pointerdown", onOutsidePointerDown, true);
   window.removeEventListener("keydown", onKeydown, true);
   window.removeEventListener("resize", closeMenu);
@@ -89,9 +106,20 @@ function toggleMenu() {
   }
 }
 
-function selectValue(val: string) {
+function selectValue(val: string, restoreFocus = false) {
   emit("update:modelValue", val);
   closeMenu();
+  if (restoreFocus) {
+    triggerRef.value?.focus();
+  }
+}
+
+function onTriggerKeydown(event: KeyboardEvent) {
+  if (props.disabled) return;
+  if (!open.value && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    event.preventDefault();
+    void openMenu();
+  }
 }
 
 function onOutsidePointerDown(event: PointerEvent) {
@@ -105,9 +133,41 @@ function onOutsidePointerDown(event: PointerEvent) {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
+    event.preventDefault();
     event.stopPropagation();
     closeMenu();
     triggerRef.value?.focus();
+    return;
+  }
+  const len = props.options.length;
+  if (len === 0) return;
+
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    event.stopPropagation();
+    highlightedIndex.value = (highlightedIndex.value + 1 + len) % len;
+    scrollHighlightedIntoView();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    event.stopPropagation();
+    highlightedIndex.value = (highlightedIndex.value - 1 + len) % len;
+    scrollHighlightedIntoView();
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    event.stopPropagation();
+    highlightedIndex.value = 0;
+    scrollHighlightedIntoView();
+  } else if (event.key === "End") {
+    event.preventDefault();
+    event.stopPropagation();
+    highlightedIndex.value = len - 1;
+    scrollHighlightedIntoView();
+  } else if (event.key === "Enter" || event.key === " ") {
+    if (highlightedIndex.value >= 0 && highlightedIndex.value < len) {
+      event.preventDefault();
+      event.stopPropagation();
+      selectValue(props.options[highlightedIndex.value].value, true);
+    }
   }
 }
 
@@ -124,8 +184,11 @@ onBeforeUnmount(() => {
     :class="{ open, disabled }"
     :disabled="disabled"
     :aria-expanded="open"
+    :aria-controls="open ? listboxId : undefined"
+    :aria-activedescendant="activeDescendantId"
     aria-haspopup="listbox"
     @click="toggleMenu"
+    @keydown="onTriggerKeydown"
   >
     <span class="trigger-text" :class="{ placeholder: !selectedOption }">
       {{ selectedOption?.label ?? placeholder }}
@@ -136,6 +199,7 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       v-if="open"
+      :id="listboxId"
       ref="menuRef"
       class="app-select-dropdown"
       role="listbox"
@@ -143,14 +207,16 @@ onBeforeUnmount(() => {
       @click.stop
     >
       <button
-        v-for="opt in options"
+        v-for="(opt, idx) in options"
+        :id="`${listboxId}-opt-${idx}`"
         :key="opt.value"
         type="button"
         role="option"
         class="app-select-opt"
-        :class="{ active: opt.value === modelValue }"
+        :class="{ active: opt.value === modelValue, highlighted: idx === highlightedIndex }"
         :aria-selected="opt.value === modelValue"
-        @click="selectValue(opt.value)"
+        @mouseenter="highlightedIndex = idx"
+        @click="selectValue(opt.value, true)"
       >
         <span class="opt-label">{{ opt.label }}</span>
         <span v-if="opt.hint" class="opt-hint">{{ opt.hint }}</span>
@@ -247,7 +313,8 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.app-select-opt:hover {
+.app-select-opt:hover,
+.app-select-opt.highlighted {
   background: var(--bg-hover);
 }
 

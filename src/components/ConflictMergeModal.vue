@@ -5,6 +5,7 @@ import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import type { ConflictItem } from "@/types/models";
 import { formatShortDateTime } from "@/utils/dateFormat";
@@ -260,7 +261,12 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="modal-mask" v-backdrop-close="() => { if (!resolving) emit('close'); }">
+  <AppModalShell
+    class="modal-mask"
+    aria-label="合并冲突"
+    :close-disabled="resolving"
+    @close="emit('close')"
+  >
     <div class="modal-card">
       <div class="modal-head">
         <div class="head-title">
@@ -477,7 +483,7 @@ onUnmounted(() => {
         </section>
       </div>
     </div>
-  </div>
+  </AppModalShell>
 </template>
 
 <style scoped>

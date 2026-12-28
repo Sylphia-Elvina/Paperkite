@@ -5,12 +5,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildSigningSubprocessEnv,
   compareVersionDirs,
+  discoverPluginTestTasks,
   findSingleApk,
   parseAapt2Badging,
   resolveAndroidToolchain,
   resolveSigningMode,
   runAndroidBuild,
   runAndroidBuildUnsigned,
+  runAndroidPluginTests,
   runAndroidPrepare,
   runAndroidSign,
   setupAndroidEnv,
@@ -387,6 +389,81 @@ describe("android-release CI script", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pk-icons-missing-"));
     try {
       expect(() => syncAndroidLauncherIcons({ rootDir: dir })).toThrow(/ic_launcher\.xml/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers all 4 Paperkite plugin unit test tasks from Gradle settings", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pk-gradle-plugins-"));
+    try {
+      const androidDir = path.join(dir, "src-tauri/gen/android");
+      fs.mkdirSync(androidDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(androidDir, "settings.gradle"),
+        [
+          "include ':app'",
+          "// include ':tauri-plugin-paperkite-ignored'",
+          "/* include ':tauri-plugin-paperkite-commented' */",
+          "apply from: 'tauri.settings.gradle'",
+        ].join("\n"),
+      );
+      fs.writeFileSync(
+        path.join(androidDir, "tauri.settings.gradle"),
+        [
+          "include ':tauri-android'",
+          "include ':tauri-plugin-paperkite-keystore'",
+          'include(":tauri-plugin-paperkite-android-transfer", ":tauri-plugin-paperkite-android-ime")',
+          "include ':tauri-plugin-paperkite-android-nav'",
+        ].join("\n"),
+      );
+
+      expect(discoverPluginTestTasks({ androidDir })).toEqual([
+        ":tauri-plugin-paperkite-keystore:testDebugUnitTest",
+        ":tauri-plugin-paperkite-android-transfer:testDebugUnitTest",
+        ":tauri-plugin-paperkite-android-ime:testDebugUnitTest",
+        ":tauri-plugin-paperkite-android-nav:testDebugUnitTest",
+      ]);
+
+      const gradlewName = process.platform === "win32" ? "gradlew.bat" : "gradlew";
+      fs.writeFileSync(path.join(androidDir, gradlewName), "");
+      let capturedArgs: string[] = [];
+      let capturedEnv: Record<string, string | undefined> = {};
+      runAndroidPluginTests({
+        rootDir: dir,
+        env: { PATH: "/usr/bin", ANDROID_KEYSTORE_BASE64: "secret" },
+        exec: (_cmd, args, opts) => {
+          capturedArgs = args;
+          capturedEnv = opts?.env || {};
+        },
+      });
+      expect(capturedArgs).toEqual([
+        ":tauri-plugin-paperkite-keystore:testDebugUnitTest",
+        ":tauri-plugin-paperkite-android-transfer:testDebugUnitTest",
+        ":tauri-plugin-paperkite-android-ime:testDebugUnitTest",
+        ":tauri-plugin-paperkite-android-nav:testDebugUnitTest",
+        "--no-daemon",
+        "--stacktrace",
+      ]);
+      expect(capturedEnv.ANDROID_KEYSTORE_BASE64).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails clearly when Gradle settings or required Android plugins are missing", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pk-gradle-missing-"));
+    try {
+      const androidDir = path.join(dir, "src-tauri/gen/android");
+      fs.mkdirSync(androidDir, { recursive: true });
+      expect(() => discoverPluginTestTasks({ androidDir })).toThrow(/No Gradle settings file/);
+      expect(() => runAndroidPluginTests({ rootDir: dir })).toThrow(/Missing Gradle wrapper/);
+
+      fs.writeFileSync(
+        path.join(androidDir, "settings.gradle"),
+        "include ':tauri-plugin-paperkite-keystore'\ninclude ':tauri-plugin-paperkite-android-runtime'\n",
+      );
+      expect(() => discoverPluginTestTasks({ androidDir })).toThrow(/Missing required Android plugin "transfer"/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -797,10 +874,12 @@ describe("release.yml workflow invariants", () => {
     expect(workflowText).toContain("node .github/scripts/verify-version.mjs");
     expect(workflowText).toContain('for script in .github/scripts/*.mjs; do');
     expect(workflowText).toContain("CI= npm run test");
-    expect(workflowText).toContain("cargo clippy --lib --manifest-path src-tauri/Cargo.toml");
+    expect(workflowText).toContain("cargo test --workspace --lib --manifest-path src-tauri/Cargo.toml");
+    expect(workflowText).toContain("cargo clippy --workspace --lib --manifest-path src-tauri/Cargo.toml");
     expect(workflowText).toContain("node .github/scripts/collect-windows.mjs");
     expect(workflowText).toContain("node .github/scripts/android-release.mjs setup-env");
     expect(workflowText).toContain("node .github/scripts/android-release.mjs prepare");
+    expect(workflowText).toContain("node .github/scripts/android-release.mjs test-plugins");
     expect(workflowText).toContain("node .github/scripts/android-release.mjs build-unsigned");
     expect(workflowText).toContain("node .github/scripts/android-release.mjs sign");
     expect(workflowText).toContain("node .github/scripts/publish-release.mjs");
@@ -829,11 +908,13 @@ describe("release.yml workflow invariants", () => {
   it("validates tauri.properties and APK metadata only after tauri android build", () => {
     const setupIdx = workflowText.indexOf("android-release.mjs setup-env");
     const prepareIdx = workflowText.indexOf("android-release.mjs prepare");
+    const testPluginsIdx = workflowText.indexOf("android-release.mjs test-plugins");
     const buildIdx = workflowText.indexOf("android-release.mjs build-unsigned");
     const signIdx = workflowText.indexOf("android-release.mjs sign");
     expect(setupIdx).toBeGreaterThan(-1);
     expect(prepareIdx).toBeGreaterThan(setupIdx);
-    expect(buildIdx).toBeGreaterThan(prepareIdx);
+    expect(testPluginsIdx).toBeGreaterThan(prepareIdx);
+    expect(buildIdx).toBeGreaterThan(testPluginsIdx);
     expect(signIdx).toBeGreaterThan(buildIdx);
 
     const buildFnStart = androidScriptText.indexOf("export function runAndroidBuildUnsigned");

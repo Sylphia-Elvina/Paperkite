@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 export const MIN_ANDROID_APK_BYTES = 1024 * 1024; // 1 MiB sanity threshold
 export const EXPECTED_ANDROID_PACKAGE = "io.paperkite.app";
 export const REQUIRED_BUILD_TOOLS = ["zipalign", "apksigner", "aapt2"];
+export const REQUIRED_ANDROID_PLUGINS = ["keystore", "transfer", "ime", "nav"];
 export const SIGNING_ENV_KEYS = [
   "ANDROID_KEYSTORE_BASE64",
   "ANDROID_KEYSTORE_PASSWORD",
@@ -379,6 +380,91 @@ export function runAndroidPrepare({ rootDir = process.cwd(), exec = defaultExecI
   return syncAndroidLauncherIcons({ rootDir });
 }
 
+function stripGradleComments(source) {
+  return String(source || "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|\s)\/\/.*$/gm, "$1");
+}
+
+/**
+ * Parse Gradle settings files under src-tauri/gen/android to discover Paperkite plugin
+ * subprojects and map all required plugins to their `:project:testDebugUnitTest` tasks.
+ */
+export function discoverPluginTestTasks({
+  androidDir,
+  requiredPlugins = REQUIRED_ANDROID_PLUGINS,
+}) {
+  const candidateFiles = ["settings.gradle", "settings.gradle.kts", "tauri.settings.gradle"]
+    .map((name) => path.join(androidDir, name))
+    .filter((filePath) => fs.existsSync(filePath));
+
+  if (candidateFiles.length === 0) {
+    throw new Error(`No Gradle settings file found under ${androidDir}`);
+  }
+
+  const included = new Set();
+  const includeStmtRegex = /\binclude\s*(?:\(([^)]*)\)|([^\r\n;]+))/g;
+  for (const filePath of candidateFiles) {
+    const cleaned = stripGradleComments(fs.readFileSync(filePath, "utf8"));
+    for (const match of cleaned.matchAll(includeStmtRegex)) {
+      const argList = match[1] ?? match[2] ?? "";
+      for (const quoted of argList.matchAll(/['"]([^'"]+)['"]/g)) {
+        const name = quoted[1].trim().replace(/^:+/, "");
+        if (name && /paperkite/i.test(name)) {
+          included.add(name);
+        }
+      }
+    }
+  }
+
+  const discovered = [...included].sort();
+  const tasks = [];
+  for (const pluginKey of requiredPlugins) {
+    const matches = discovered.filter((name) =>
+      name.toLowerCase().split(/[-_]/).includes(pluginKey.toLowerCase()),
+    );
+    if (matches.length === 0) {
+      throw new Error(
+        `Missing required Android plugin "${pluginKey}" in Gradle settings under ${androidDir}` +
+          (discovered.length > 0 ? `; discovered: ${discovered.join(", ")}` : "; discovered: none"),
+      );
+    }
+    if (matches.length > 1) {
+      throw new Error(
+        `Ambiguous Android plugin "${pluginKey}" in Gradle settings under ${androidDir}: ${matches.join(", ")}`,
+      );
+    }
+    tasks.push(`:${matches[0]}:testDebugUnitTest`);
+  }
+
+  return tasks;
+}
+
+/**
+ * Run JVM unit tests (`testDebugUnitTest`) for all 4 Paperkite Android plugins
+ * with signing secrets stripped from the Gradle environment.
+ */
+export function runAndroidPluginTests({
+  rootDir = process.cwd(),
+  env = process.env,
+  exec = defaultExecInherit,
+} = {}) {
+  const androidDir = path.join(rootDir, "src-tauri/gen/android");
+  const gradlewName = process.platform === "win32" ? "gradlew.bat" : "gradlew";
+  const gradlewPath = path.join(androidDir, gradlewName);
+  if (!fs.existsSync(gradlewPath)) {
+    throw new Error(`Missing Gradle wrapper: ${gradlewPath}`);
+  }
+
+  const tasks = discoverPluginTestTasks({ androidDir });
+  exec(gradlewPath, [...tasks, "--no-daemon", "--stacktrace"], {
+    cwd: androidDir,
+    env: stripSigningEnv(env),
+  });
+
+  return { androidDir, gradlewPath, tasks };
+}
+
 /**
  * Stage 1 (isolated, zero signing secrets): build unsigned Android APK and verify tauri.properties.
  */
@@ -613,6 +699,9 @@ if (isDirectRun) {
   } else if (command === "prepare") {
     const res = runAndroidPrepare();
     console.log("Prepared Android project & adaptive icons:", JSON.stringify(res));
+  } else if (command === "test-plugins") {
+    const res = runAndroidPluginTests();
+    console.log("Passed Android plugin JVM unit tests:", JSON.stringify(res.tasks));
   } else if (command === "build-unsigned") {
     const res = runAndroidBuildUnsigned({
       version: opts.version,
@@ -644,7 +733,7 @@ if (isDirectRun) {
     );
   } else {
     throw new Error(
-      `Unknown android-release command: "${command || ""}". Expected setup-env | prepare | build-unsigned | sign | build`,
+      `Unknown android-release command: "${command || ""}". Expected setup-env | prepare | test-plugins | build-unsigned | sign | build`,
     );
   }
 }

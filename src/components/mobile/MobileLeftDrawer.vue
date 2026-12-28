@@ -404,6 +404,9 @@ defineExpose({
   <Transition name="pk-drawer-left">
     <div
       v-if="ui.mobileLeftDrawerOpen"
+      role="dialog"
+      aria-modal="true"
+      aria-label="导航抽屉"
       class="mobile-drawer-mask"
       v-backdrop-close="() => void handleCloseDrawer()"
     >

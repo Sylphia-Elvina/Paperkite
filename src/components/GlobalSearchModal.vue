@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { BookOpen, Search, X } from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { SearchScope, WorkspaceSearchMatch } from "@/types/models";
 
@@ -86,7 +87,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="modal-mask" v-backdrop-close="() => emit('close')">
+  <AppModalShell
+    class="modal-mask"
+    aria-label="全局检索与替换"
+    @close="emit('close')"
+  >
     <div class="modal-card">
       <header class="modal-head">
         <div class="search-input-wrap">
@@ -164,7 +169,7 @@ onMounted(() => {
         </div>
       </div>
     </div>
-  </div>
+  </AppModalShell>
 </template>
 
 <style scoped>

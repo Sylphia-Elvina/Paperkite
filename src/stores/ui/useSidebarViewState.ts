@@ -145,6 +145,13 @@ export function useSidebarViewState() {
     ensureBookSidebarState(bookId).noteFilterText = text;
   }
 
+  function removeBookSidebarState(bookId: string) {
+    if (!bookId || !(bookId in bookSidebarStates.value)) return;
+    const next = { ...bookSidebarStates.value };
+    delete next[bookId];
+    bookSidebarStates.value = next;
+  }
+
   return {
     surface,
     lobbyTab,
@@ -166,5 +173,6 @@ export function useSidebarViewState() {
     setEntityFilterText,
     setNoteTagGroup,
     setNoteFilterText,
+    removeBookSidebarState,
   };
 }

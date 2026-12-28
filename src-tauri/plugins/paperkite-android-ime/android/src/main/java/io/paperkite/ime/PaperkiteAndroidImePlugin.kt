@@ -14,7 +14,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Plugin
-import kotlin.math.roundToInt
 
 @TauriPlugin
 class PaperkiteAndroidImePlugin(private val activity: Activity) : Plugin(activity) {
@@ -31,10 +30,10 @@ class PaperkiteAndroidImePlugin(private val activity: Activity) : Plugin(activit
     private inner class SurfaceBridge(private val webView: WebView) {
         @JavascriptInterface
         fun setTheme(theme: String?) {
-            val (color, isDark) = resolveTheme(theme)
+            val appearance = ImeThemeHelper.resolveTheme(theme)
             activity.runOnUiThread {
                 if (!isActivityAlive()) return@runOnUiThread
-                applySurfaceColor(webView, color, isDark)
+                applySurfaceColor(webView, appearance)
             }
         }
     }
@@ -165,9 +164,9 @@ class PaperkiteAndroidImePlugin(private val activity: Activity) : Plugin(activit
     }
 
     private fun dispatchHorizontalSafeArea(webView: WebView, safeLeftPx: Int, safeRightPx: Int) {
-        val density = activity.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
-        val safeLeftDp = (safeLeftPx / density).roundToInt()
-        val safeRightDp = (safeRightPx / density).roundToInt()
+        val density = activity.resources.displayMetrics.density
+        val safeLeftDp = ImeThemeHelper.pxToDpNonNegative(safeLeftPx, density)
+        val safeRightDp = ImeThemeHelper.pxToDpNonNegative(safeRightPx, density)
         if (lastSafeLeftDp == safeLeftDp && lastSafeRightDp == safeRightDp) {
             return
         }
@@ -179,33 +178,25 @@ class PaperkiteAndroidImePlugin(private val activity: Activity) : Plugin(activit
         )
     }
 
-    private fun resolveTheme(theme: String?): Pair<Int, Boolean> {
-        return when (theme?.trim()?.trim('"')) {
-            "dark" -> 0xFF18191B.toInt() to true
-            "paper" -> 0xFFFBF6EC.toInt() to false
-            else -> Color.WHITE to false
-        }
-    }
-
-    private fun applySurfaceColor(webView: WebView, color: Int, isDark: Boolean) {
+    private fun applySurfaceColor(webView: WebView, appearance: ImeThemeHelper.ThemeAppearance) {
         if (!isActivityAlive()) return
-        if (lastAppliedSurfaceColor == color && lastAppliedIsDark == isDark) {
+        if (lastAppliedSurfaceColor == appearance.color && lastAppliedIsDark == appearance.isDark) {
             return
         }
-        if (lastAppliedSurfaceColor != color) {
-            lastAppliedSurfaceColor = color
-            activity.window.setBackgroundDrawable(ColorDrawable(color))
-            activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(color)
-            webView.setBackgroundColor(color)
+        if (lastAppliedSurfaceColor != appearance.color) {
+            lastAppliedSurfaceColor = appearance.color
+            activity.window.setBackgroundDrawable(ColorDrawable(appearance.color))
+            activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(appearance.color)
+            webView.setBackgroundColor(appearance.color)
         }
-        if (lastAppliedIsDark != isDark) {
-            lastAppliedIsDark = isDark
+        if (lastAppliedIsDark != appearance.isDark) {
+            lastAppliedIsDark = appearance.isDark
             val controller = WindowCompat.getInsetsController(
                 activity.window,
                 activity.window.decorView
             )
-            controller.isAppearanceLightStatusBars = !isDark
-            controller.isAppearanceLightNavigationBars = !isDark
+            controller.isAppearanceLightStatusBars = appearance.lightStatusBars
+            controller.isAppearanceLightNavigationBars = appearance.lightNavigationBars
         }
     }
 
@@ -215,8 +206,8 @@ class PaperkiteAndroidImePlugin(private val activity: Activity) : Plugin(activit
             "(function(){try{return document.documentElement.dataset.theme||'light';}catch(e){return 'light';}})();"
         ) { raw ->
             if (!isActivityAlive()) return@evaluateJavascript
-            val (color, isDark) = resolveTheme(raw)
-            applySurfaceColor(webView, color, isDark)
+            val appearance = ImeThemeHelper.resolveTheme(raw)
+            applySurfaceColor(webView, appearance)
         }
     }
 }

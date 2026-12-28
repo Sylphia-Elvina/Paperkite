@@ -259,37 +259,45 @@ export function formatNumberingPreview(
   return `${p1}、${p2} …`;
 }
 
+export function isNumberingStyle(val: unknown): val is NumberingStyle {
+  return val === "cn" || val === "cn_num" || val === "num" || val === "en" || val === "none";
+}
+
+export function sanitizeNumberingConfig(
+  raw: unknown,
+  fallback: CatalogNumberingConfig = DEFAULT_NUMBERING_CONFIG,
+): CatalogNumberingConfig {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...fallback };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    volumeStyle: isNumberingStyle(obj.volumeStyle) ? obj.volumeStyle : fallback.volumeStyle,
+    chapterStyle: isNumberingStyle(obj.chapterStyle) ? obj.chapterStyle : fallback.chapterStyle,
+    chapterCountMode:
+      obj.chapterCountMode === "book" || obj.chapterCountMode === "volume"
+        ? obj.chapterCountMode
+        : fallback.chapterCountMode,
+  };
+}
+
 export function parseBookNumberingOverride(
   extensions: Record<string, unknown> | undefined,
   fallbackGlobal: CatalogNumberingConfig,
 ): BookNumberingOverride {
   const raw = extensions?.numbering;
-  if (raw && typeof raw === "object") {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const obj = raw as Record<string, unknown>;
     const enabled = Boolean(obj.enabled);
-    const cfg = (obj.config && typeof obj.config === "object"
-      ? obj.config
-      : {}) as Record<string, unknown>;
     return {
       enabled,
-      config: {
-        volumeStyle: isStyle(cfg.volumeStyle) ? cfg.volumeStyle : fallbackGlobal.volumeStyle,
-        chapterStyle: isStyle(cfg.chapterStyle) ? cfg.chapterStyle : fallbackGlobal.chapterStyle,
-        chapterCountMode:
-          cfg.chapterCountMode === "book" || cfg.chapterCountMode === "volume"
-            ? cfg.chapterCountMode
-            : fallbackGlobal.chapterCountMode,
-      },
+      config: sanitizeNumberingConfig(obj.config, fallbackGlobal),
     };
   }
   return {
     enabled: false,
     config: { ...fallbackGlobal },
   };
-}
-
-function isStyle(val: unknown): val is NumberingStyle {
-  return val === "cn" || val === "cn_num" || val === "num" || val === "en" || val === "none";
 }
 
 const HEAD_SPECIAL_RE = /^(?:楔子|序章|序幕|序言|前言|引子|开篇)(?:[\s:：·\-—]|$)/;

@@ -183,6 +183,38 @@ fn collect_conflict_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Pap
     Ok(())
 }
 
+/// Counts valid sync conflict copies without reading file contents, loading book trees,
+/// or calculating word counts. Matches `list_conflicts(store, filter_book_id).len()`.
+pub fn count_conflicts(
+    store: &WorkspaceStore,
+    filter_book_id: Option<&str>,
+) -> PaperkiteResult<usize> {
+    let mut rel_paths = Vec::new();
+    collect_conflict_files(store.root(), store.root(), &mut rel_paths)?;
+    let mut count = 0usize;
+    for rel in rel_paths {
+        let Some(target_path) = parse_target_from_conflict_rel_path(&rel) else {
+            continue;
+        };
+        if !is_syncable_rel_path(&target_path) || is_binary_asset_rel_path(&target_path) {
+            continue;
+        }
+        let parts: Vec<&str> = target_path.split('/').collect();
+        let book_id = if parts.len() == 4 && parts[0] == "books" {
+            Some(parts[1])
+        } else {
+            None
+        };
+        if let Some(wanted) = filter_book_id {
+            if book_id != Some(wanted) {
+                continue;
+            }
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
 pub fn list_conflicts(
     store: &WorkspaceStore,
     filter_book_id: Option<&str>,
@@ -293,7 +325,7 @@ pub fn list_conflicts(
         });
     }
 
-    items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    items.sort_by_key(|a| std::cmp::Reverse(a.created_at));
     Ok(items)
 }
 
@@ -552,5 +584,61 @@ mod tests {
             Some("books/bk_1/README")
         );
         assert_eq!(parse_conflict_created_at(legacy_no_ext), Some(ts_sec));
+    }
+
+    #[test]
+    fn count_conflicts_matches_list_conflicts_including_filters_and_exclusions() {
+        let root = std::env::temp_dir().join(format!("pk_conflict_cnt_{}", ulid::Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book1 = store.create_book("测试作品甲".into(), "".into(), "".into()).unwrap();
+        let book2 = store.create_book("测试作品乙".into(), "".into(), "".into()).unwrap();
+        let ch1 = store
+            .create_chapter(&book1.id, None, "第一章".into(), Some("正文".into()))
+            .unwrap();
+        let ch2 = store
+            .create_chapter(&book2.id, None, "第一章".into(), Some("正文".into()))
+            .unwrap();
+
+        let ts = Utc.with_ymd_and_hms(2026, 12, 28, 8, 0, 0).unwrap();
+        let c1 = make_conflict_rel_path(&format!("books/{}/chapters/{}.txt", book1.id, ch1.id), "dev", ts);
+        let c2 = make_conflict_rel_path(&format!("books/{}/chapters/{}.txt", book2.id, ch2.id), "dev", ts);
+        let c_ws = make_conflict_rel_path("workspace.json", "dev", ts);
+        // Excluded: binary asset conflict & non-syncable file conflict.
+        let c_bin = make_conflict_rel_path(&format!("books/{}/cover.png", book1.id), "dev", ts);
+        let c_non_sync = make_conflict_rel_path("notes/random.bin", "dev", ts);
+
+        for (rel, body) in [
+            (&c1, "冲突1"),
+            (&c2, "冲突2"),
+            (&c_ws, "{}"),
+            (&c_bin, "png"),
+            (&c_non_sync, "bin"),
+        ] {
+            let abs = safe_resolve_rel_path(store.root(), rel).unwrap();
+            if let Some(parent) = abs.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(abs, body).unwrap();
+        }
+
+        assert_eq!(
+            count_conflicts(&store, None).unwrap(),
+            list_conflicts(&store, None).unwrap().len()
+        );
+        assert_eq!(count_conflicts(&store, None).unwrap(), 3);
+        assert_eq!(
+            count_conflicts(&store, Some(&book1.id)).unwrap(),
+            list_conflicts(&store, Some(&book1.id)).unwrap().len()
+        );
+        assert_eq!(count_conflicts(&store, Some(&book1.id)).unwrap(), 1);
+        assert_eq!(
+            count_conflicts(&store, Some(&book2.id)).unwrap(),
+            list_conflicts(&store, Some(&book2.id)).unwrap().len()
+        );
+        assert_eq!(count_conflicts(&store, Some(&book2.id)).unwrap(), 1);
+        assert_eq!(count_conflicts(&store, Some("bk_missing")).unwrap(), 0);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

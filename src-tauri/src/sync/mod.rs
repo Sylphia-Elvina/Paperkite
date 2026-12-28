@@ -53,6 +53,8 @@ pub struct PruneRemoteBlobsReport {
     pub skipped_recent: usize,
     pub skipped_unknown_time: usize,
     pub failed: usize,
+    #[serde(default)]
+    pub pruned_tombstones: usize,
     pub grace_hours: u64,
 }
 
@@ -265,7 +267,7 @@ impl SyncManager {
     pub fn get_status(&self, store: &WorkspaceStore) -> PaperkiteResult<SyncStatusSnapshot> {
         let cfg = store.load_sync_config()?;
         let state = store.load_sync_state()?;
-        let conflicts = conflict::list_conflicts(store, None)?;
+        let conflict_count = conflict::count_conflicts(store, None)?;
         let pending_pull_count = {
             let guard = self
                 .pending_plan
@@ -279,7 +281,7 @@ impl SyncManager {
             "unconfigured"
         } else if has_pending_pull {
             "pending_pull"
-        } else if !conflicts.is_empty() {
+        } else if conflict_count > 0 {
             "conflict"
         } else if state
             .next_retry_after
@@ -299,7 +301,7 @@ impl SyncManager {
             state: status_str.to_string(),
             last_synced_at: state.last_synced_at,
             last_rev: state.base_manifest.rev,
-            conflict_count: conflicts.len(),
+            conflict_count,
             consecutive_failures: state.consecutive_failures,
             next_retry_after: state.next_retry_after,
             has_pending_pull,
@@ -819,13 +821,57 @@ pub(crate) fn clear_remote_sync_data_impl(
     })
 }
 
+fn build_pruned_manifest(
+    manifest: &SyncManifest,
+    grace_duration: Duration,
+    now: DateTime<Utc>,
+) -> Option<(SyncManifest, usize)> {
+    let mut expired_keys: Vec<(&String, DateTime<Utc>)> = manifest
+        .files
+        .iter()
+        .filter(|(_, entry)| {
+            entry.deleted && now.signed_duration_since(entry.updated_at) >= grace_duration
+        })
+        .map(|(k, entry)| (k, entry.updated_at))
+        .collect();
+
+    if expired_keys.is_empty() {
+        return None;
+    }
+
+    // Empty-manifest guard: if removing all expired tombstones would leave `files` empty,
+    // keep the single newest tombstone (by `updated_at`, tie-break by key).
+    if expired_keys.len() == manifest.files.len() {
+        expired_keys.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(a.0)));
+        expired_keys.remove(0);
+    }
+
+    if expired_keys.is_empty() {
+        return None;
+    }
+
+    let mut next_manifest = manifest.clone();
+    let mut pruned_count = 0usize;
+    for (key, _) in expired_keys {
+        if next_manifest.files.remove(key).is_some() {
+            pruned_count += 1;
+        }
+    }
+    if pruned_count == 0 {
+        return None;
+    }
+    next_manifest.rev = next_manifest.rev.saturating_add(1);
+    next_manifest.updated_at = now;
+    Some((next_manifest, pruned_count))
+}
+
 pub(crate) fn prune_remote_blobs_impl(
     provider: &dyn SyncProvider,
     grace_duration: Duration,
     grace_hours: u64,
     now: DateTime<Utc>,
 ) -> PaperkiteResult<PruneRemoteBlobsReport> {
-    let Some((manifest, _)) = provider.fetch_manifest()? else {
+    let Some((manifest, remote_etag)) = provider.fetch_manifest()? else {
         return Err(PaperkiteError::Sync(
             "远端同步清单 (sync-manifest.json) 缺失，已中止清理历史对象以防误删".into(),
         ));
@@ -883,6 +929,40 @@ pub(crate) fn prune_remote_blobs_impl(
         }
     }
 
+    let mut pruned_tombstones = 0usize;
+    let mut current_manifest = manifest;
+    let mut current_etag = remote_etag;
+    for attempt in 0..2 {
+        let Some((next_manifest, candidate_pruned)) =
+            build_pruned_manifest(&current_manifest, grace_duration, now)
+        else {
+            break;
+        };
+        match provider.put_manifest(&next_manifest, current_etag.as_deref(), false) {
+            Ok(_) => {
+                pruned_tombstones = candidate_pruned;
+                break;
+            }
+            Err(PaperkiteError::SyncPreconditionFailed(_)) if attempt == 0 => {
+                match provider.fetch_manifest() {
+                    Ok(Some((refetched, refetched_etag))) if !refetched.files.is_empty() => {
+                        current_manifest = refetched;
+                        current_etag = refetched_etag;
+                    }
+                    _ => break,
+                }
+            }
+            Err(PaperkiteError::SyncPreconditionFailed(_)) => break,
+            Err(err) => {
+                crate::logging::log_backend_warn(
+                    "sync:prune",
+                    &format!("清理远端过期墓碑时写回清单失败（已完成的孤儿对象清理不受影响）: {err}"),
+                );
+                break;
+            }
+        }
+    }
+
     Ok(PruneRemoteBlobsReport {
         scanned,
         referenced: referenced_keys.len(),
@@ -891,6 +971,7 @@ pub(crate) fn prune_remote_blobs_impl(
         skipped_recent,
         skipped_unknown_time,
         failed,
+        pruned_tombstones,
         grace_hours,
     })
 }
@@ -1545,13 +1626,10 @@ mod tests {
         store_a
             .update_book(
                 &book1.id,
-                Some("新书名".into()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                crate::storage::workspace::BookUpdatePatch {
+                    title: Some("新书名".into()),
+                    ..Default::default()
+                },
             )
             .unwrap();
 
@@ -1691,7 +1769,13 @@ mod tests {
 
         // Device A edits book title locally.
         store_a
-            .update_book(&book.id, Some("A改书名".into()), None, None, None, None, None, None)
+            .update_book(
+                &book.id,
+                crate::storage::workspace::BookUpdatePatch {
+                    title: Some("A改书名".into()),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         // Remote book.json is corrupted and manifest points to it.
         let book_rel = format!("books/{}/book.json", book.id);
@@ -2452,13 +2536,10 @@ mod tests {
                         self.store_to_mutate
                             .update_book(
                                 &self.book_id,
-                                Some("并发改写标题".into()),
-                                None,
-                                None,
-                                None,
-                                None,
-                                None,
-                                None,
+                                crate::storage::workspace::BookUpdatePatch {
+                                    title: Some("并发改写标题".into()),
+                                    ..Default::default()
+                                },
                             )
                             .unwrap();
                     }
@@ -3416,6 +3497,7 @@ mod tests {
         assert_eq!(report.skipped_recent, 1);
         assert_eq!(report.skipped_unknown_time, 1);
         assert_eq!(report.failed, 1);
+        assert_eq!(report.pruned_tombstones, 0);
         assert_eq!(report.grace_hours, 24);
 
         let remaining = cloud.files.lock().unwrap();
@@ -3992,5 +4074,289 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root_a);
         let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn prune_remote_blobs_prunes_expired_tombstones_and_keeps_recent_and_active() {
+        let cloud = MockCloud::default();
+        let now = Utc::now();
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "books/bk_1/chapters/ch_active.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"active"),
+                updated_at: now - Duration::hours(100),
+                size: 6,
+                deleted: false,
+                remote_key: None,
+            },
+        );
+        files.insert(
+            "books/bk_1/chapters/ch_old_del.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"old"),
+                updated_at: now - Duration::hours(48),
+                size: 0,
+                deleted: true,
+                remote_key: None,
+            },
+        );
+        files.insert(
+            "books/bk_1/chapters/ch_recent_del.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"recent"),
+                updated_at: now - Duration::hours(2),
+                size: 0,
+                deleted: true,
+                remote_key: None,
+            },
+        );
+        let manifest = SyncManifest {
+            schema_version: crate::models::SCHEMA_VERSION,
+            rev: 5,
+            updated_at: now - Duration::hours(2),
+            files,
+            extensions: Default::default(),
+        };
+        cloud.put_manifest(&manifest, None, true).unwrap();
+
+        let report = prune_remote_blobs_impl(&cloud, Duration::hours(24), 24, now).unwrap();
+        assert_eq!(report.pruned_tombstones, 1);
+
+        let (updated, _) = cloud.fetch_manifest().unwrap().unwrap();
+        assert_eq!(updated.rev, 6);
+        assert!(updated.files.contains_key("books/bk_1/chapters/ch_active.txt"));
+        assert!(updated.files.contains_key("books/bk_1/chapters/ch_recent_del.txt"));
+        assert!(!updated.files.contains_key("books/bk_1/chapters/ch_old_del.txt"));
+    }
+
+    #[test]
+    fn prune_remote_blobs_all_tombstone_manifest_keeps_newest_entry() {
+        let cloud = MockCloud::default();
+        let now = Utc::now();
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "books/bk_1/chapters/ch_a.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"a"),
+                updated_at: now - Duration::hours(72),
+                size: 0,
+                deleted: true,
+                remote_key: None,
+            },
+        );
+        files.insert(
+            "books/bk_1/chapters/ch_b.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"b"),
+                updated_at: now - Duration::hours(48),
+                size: 0,
+                deleted: true,
+                remote_key: None,
+            },
+        );
+        files.insert(
+            "books/bk_1/chapters/ch_c.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"c"),
+                updated_at: now - Duration::hours(48),
+                size: 0,
+                deleted: true,
+                remote_key: None,
+            },
+        );
+        let manifest = SyncManifest {
+            schema_version: crate::models::SCHEMA_VERSION,
+            rev: 10,
+            updated_at: now - Duration::hours(48),
+            files,
+            extensions: Default::default(),
+        };
+        cloud.put_manifest(&manifest, None, true).unwrap();
+
+        let report = prune_remote_blobs_impl(&cloud, Duration::hours(24), 24, now).unwrap();
+        assert_eq!(report.pruned_tombstones, 2);
+
+        let (updated, _) = cloud.fetch_manifest().unwrap().unwrap();
+        assert_eq!(updated.rev, 11);
+        assert_eq!(updated.files.len(), 1);
+        // Tie-break between ch_b and ch_c (same updated_at) keeps the lexicographically greatest key.
+        assert!(updated.files.contains_key("books/bk_1/chapters/ch_c.txt"));
+    }
+
+    #[test]
+    fn prune_remote_blobs_retries_once_on_precondition_failed_and_succeeds() {
+        struct ConflictOnceProvider {
+            inner: MockCloud,
+            failed_once: Arc<Mutex<bool>>,
+        }
+        impl SyncProvider for ConflictOnceProvider {
+            fn provider_id(&self) -> &'static str {
+                "conflict-once"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                self.inner.test_connection()
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                self.inner.fetch_manifest()
+            }
+            fn put_manifest(
+                &self,
+                manifest: &SyncManifest,
+                expected_etag: Option<&str>,
+                create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                let mut f = self.failed_once.lock().unwrap();
+                if !*f {
+                    *f = true;
+                    return Err(PaperkiteError::SyncPreconditionFailed("simulated 412".into()));
+                }
+                self.inner.put_manifest(manifest, expected_etag, create_only)
+            }
+            fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                self.inner.download_file(remote_path)
+            }
+            fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+                self.inner.upload_file(remote_path, bytes)
+            }
+            fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
+                self.inner.delete_file(remote_path)
+            }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                self.inner.list_blobs()
+            }
+        }
+
+        let cloud = MockCloud::default();
+        let now = Utc::now();
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "books/bk_1/chapters/ch_keep.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"keep"),
+                updated_at: now,
+                size: 4,
+                deleted: false,
+                remote_key: None,
+            },
+        );
+        files.insert(
+            "books/bk_1/chapters/ch_old_del.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"old"),
+                updated_at: now - Duration::hours(48),
+                size: 0,
+                deleted: true,
+                remote_key: None,
+            },
+        );
+        let manifest = SyncManifest {
+            schema_version: crate::models::SCHEMA_VERSION,
+            rev: 3,
+            updated_at: now,
+            files,
+            extensions: Default::default(),
+        };
+        cloud.put_manifest(&manifest, None, true).unwrap();
+
+        let provider = ConflictOnceProvider {
+            inner: cloud.clone(),
+            failed_once: Arc::new(Mutex::new(false)),
+        };
+        let report = prune_remote_blobs_impl(&provider, Duration::hours(24), 24, now).unwrap();
+        assert_eq!(report.pruned_tombstones, 1);
+
+        let (updated, _) = cloud.fetch_manifest().unwrap().unwrap();
+        assert_eq!(updated.rev, 4);
+        assert!(!updated.files.contains_key("books/bk_1/chapters/ch_old_del.txt"));
+    }
+
+    #[test]
+    fn prune_remote_blobs_persistent_412_preserves_blob_cleanup_with_zero_pruned_tombstones() {
+        struct AlwaysConflictProvider {
+            inner: MockCloud,
+        }
+        impl SyncProvider for AlwaysConflictProvider {
+            fn provider_id(&self) -> &'static str {
+                "always-conflict"
+            }
+            fn test_connection(&self) -> PaperkiteResult<String> {
+                self.inner.test_connection()
+            }
+            fn fetch_manifest(&self) -> PaperkiteResult<Option<(SyncManifest, Option<String>)>> {
+                self.inner.fetch_manifest()
+            }
+            fn put_manifest(
+                &self,
+                _manifest: &SyncManifest,
+                _expected_etag: Option<&str>,
+                _create_only: bool,
+            ) -> PaperkiteResult<Option<String>> {
+                Err(PaperkiteError::SyncPreconditionFailed("persistent 412".into()))
+            }
+            fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
+                self.inner.download_file(remote_path)
+            }
+            fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> PaperkiteResult<()> {
+                self.inner.upload_file(remote_path, bytes)
+            }
+            fn delete_file(&self, remote_path: &str) -> PaperkiteResult<()> {
+                self.inner.delete_file(remote_path)
+            }
+            fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
+                self.inner.list_blobs()
+            }
+        }
+
+        let cloud = MockCloud::default();
+        let now = Utc::now();
+        let old_blob_key = format!("blobs/{}", sha256_hex(b"orphan"));
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "books/bk_1/chapters/ch_keep.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"keep"),
+                updated_at: now,
+                size: 4,
+                deleted: false,
+                remote_key: None,
+            },
+        );
+        files.insert(
+            "books/bk_1/chapters/ch_old_del.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"old"),
+                updated_at: now - Duration::hours(48),
+                size: 0,
+                deleted: true,
+                remote_key: None,
+            },
+        );
+        let manifest = SyncManifest {
+            schema_version: crate::models::SCHEMA_VERSION,
+            rev: 7,
+            updated_at: now,
+            files,
+            extensions: Default::default(),
+        };
+        cloud.put_manifest(&manifest, None, true).unwrap();
+        cloud.files.lock().unwrap().insert(old_blob_key.clone(), b"orphan".to_vec());
+        cloud
+            .blob_times
+            .lock()
+            .unwrap()
+            .insert(old_blob_key.clone(), Some(now - Duration::hours(72)));
+
+        let provider = AlwaysConflictProvider {
+            inner: cloud.clone(),
+        };
+        let report = prune_remote_blobs_impl(&provider, Duration::hours(24), 24, now).unwrap();
+        assert_eq!(report.deleted, 1);
+        assert_eq!(report.pruned_tombstones, 0);
+        assert!(!cloud.files.lock().unwrap().contains_key(&old_blob_key));
+
+        let (still_there, _) = cloud.fetch_manifest().unwrap().unwrap();
+        assert_eq!(still_there.rev, 7);
+        assert!(still_there.files.contains_key("books/bk_1/chapters/ch_old_del.txt"));
     }
 }

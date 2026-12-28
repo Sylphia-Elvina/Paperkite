@@ -176,13 +176,18 @@ impl WorkspaceStore {
             }
 
             let mut staged_entries = Vec::new();
+            let mut removed_words = 0usize;
             if delete_chapters {
                 let book_title = book.title.clone();
                 let mut kept = Vec::with_capacity(book.chapters.len());
                 for ch in book.chapters.drain(..) {
                     if ch.volume_id.as_deref() == Some(volume_id) {
+                        let ch_words = ch.word_count;
                         match self.stage_chapter_trash_entry(book_id, &book_title, ch) {
-                            Ok(staged) => staged_entries.push(staged),
+                            Ok(staged) => {
+                                removed_words += ch_words;
+                                staged_entries.push(staged);
+                            }
                             Err(err) => {
                                 for s in &staged_entries {
                                     let _ = fs::remove_dir_all(&s.trash_dir);
@@ -234,6 +239,16 @@ impl WorkspaceStore {
                 }
             }
             let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+            if delete_chapters && removed_words > 0 {
+                if let Err(err) =
+                    self.record_daily_delta_unlocked(book_id, -(removed_words as i64), total_words, 0)
+                {
+                    crate::logging::log_backend_warn(
+                        "storage:catalog",
+                        &format!("删除分卷更新当日字数统计失败 ({book_id}): {err}"),
+                    );
+                }
+            }
             (book, total_words)
         };
 

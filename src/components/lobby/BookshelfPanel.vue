@@ -15,12 +15,14 @@ import {
   X,
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { BookSummary } from "@/types/models";
+import { safeDateTimestamp } from "@/utils/dateFormat";
 import { compressImageFileToDataUrl } from "@/utils/imageCompress";
 
 const ui = useUiStore();
@@ -46,7 +48,7 @@ const editSummary = ref("");
 const displayedBooks = computed<BookSummary[]>(() => {
   const list = [...(ws.workspace?.books ?? [])];
   if (ui.bookSortMode === "updated") {
-    list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    list.sort((a, b) => safeDateTimestamp(b.updatedAt) - safeDateTimestamp(a.updatedAt));
   } else {
     list.sort((a, b) => a.order - b.order);
   }
@@ -347,7 +349,13 @@ function openImportModal() {
 
     <!-- Create Book Modal -->
     <Transition name="pk-modal">
-      <div v-if="showCreateModal" class="dialog-mask" v-backdrop-close="() => (showCreateModal = false)">
+      <AppModalShell
+        v-if="showCreateModal"
+        class="dialog-mask"
+        aria-label="新建作品"
+        :close-disabled="creating"
+        @close="showCreateModal = false"
+      >
         <div class="dialog-card">
           <div class="dialog-head">
             <h3>新建书籍</h3>
@@ -380,12 +388,18 @@ function openImportModal() {
             </button>
           </div>
         </div>
-      </div>
+      </AppModalShell>
     </Transition>
 
     <!-- Edit Book Modal -->
     <Transition name="pk-modal">
-      <div v-if="editingBook" class="dialog-mask" v-backdrop-close="() => (editingBook = null)">
+      <AppModalShell
+        v-if="editingBook"
+        class="dialog-mask"
+        aria-label="编辑作品信息"
+        :close-disabled="savingEdit"
+        @close="editingBook = null"
+      >
         <div class="dialog-card">
           <div class="dialog-head">
             <h3>编辑书籍信息</h3>
@@ -408,7 +422,7 @@ function openImportModal() {
             </button>
           </div>
         </div>
-      </div>
+      </AppModalShell>
     </Transition>
   </div>
 </template>

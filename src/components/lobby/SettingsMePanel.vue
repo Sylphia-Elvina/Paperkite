@@ -22,6 +22,7 @@ import SettingsAppearancePage from "@/components/lobby/settings/SettingsAppearan
 import SettingsEditorPage from "@/components/lobby/settings/SettingsEditorPage.vue";
 import SettingsNumberingPage from "@/components/lobby/settings/SettingsNumberingPage.vue";
 import SettingsStoragePage from "@/components/lobby/settings/SettingsStoragePage.vue";
+import { formatShortDateTime } from "@/utils/dateFormat";
 import { useSyncStore } from "@/stores/sync";
 import { formatBlankLineModeLabel, useUiStore, type FontPreset } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -72,14 +73,8 @@ const syncStatusSummary = computed(() => {
   if (sync.uiState === "conflict") return `发现 ${sync.conflictCount} 处冲突`;
   if (sync.lastError) return "同步异常";
   if (sync.lastSyncedAt) {
-    const t = new Date(sync.lastSyncedAt).toLocaleString("zh-CN", {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-    return `已同步 · ${t}`;
+    const t = formatShortDateTime(sync.lastSyncedAt);
+    return t ? `已同步 · ${t}` : "已同步";
   }
   return "等待首次同步";
 });

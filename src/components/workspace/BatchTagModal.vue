@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Plus, Tag, X } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 
 export type BatchTagMode = "add" | "remove" | "replace";
@@ -67,7 +68,11 @@ function handleConfirm() {
 
 <template>
   <Teleport to="body">
-    <div class="bt-mask" v-backdrop-close="() => emit('close')">
+    <AppModalShell
+      class="bt-mask"
+      aria-label="批量设置标签"
+      @close="emit('close')"
+    >
       <div class="bt-card" @click.stop>
         <div class="bt-head">
           <div class="bt-title">
@@ -127,7 +132,7 @@ function handleConfirm() {
           </button>
         </div>
       </div>
-    </div>
+    </AppModalShell>
   </Teleport>
 </template>
 

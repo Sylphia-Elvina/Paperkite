@@ -24,6 +24,7 @@ import {
   Users,
   X,
 } from "@lucide/vue";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import CatalogSidebar from "@/components/CatalogSidebar.vue";
 import EntityListSidebar from "@/components/workspace/EntityListSidebar.vue";
 import NoteListSidebar from "@/components/workspace/NoteListSidebar.vue";
@@ -424,7 +425,13 @@ defineExpose({
 
     <!-- Edit Book Info Modal -->
     <Transition name="pk-modal">
-      <div v-if="showEditDialog" class="dialog-mask" v-backdrop-close="() => (showEditDialog = false)">
+      <AppModalShell
+        v-if="showEditDialog"
+        class="dialog-mask"
+        aria-label="编辑作品信息"
+        :close-disabled="savingEdit"
+        @close="showEditDialog = false"
+      >
         <div class="dialog-card">
           <div class="dialog-head">
             <h3>编辑书籍信息</h3>
@@ -462,7 +469,7 @@ defineExpose({
             </button>
           </div>
         </div>
-      </div>
+      </AppModalShell>
     </Transition>
   </div>
 </template>

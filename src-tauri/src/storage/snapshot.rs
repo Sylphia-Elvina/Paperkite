@@ -33,18 +33,13 @@ const AUTO_SNAPSHOT_WORD_DELTA: usize = 300;
 const SNAPSHOT_INDEX_FILE: &str = "index.json";
 pub const MAX_SNAPSHOT_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SnapshotTargetKind {
+    #[default]
     Chapter,
     Outline,
     Note,
-}
-
-impl Default for SnapshotTargetKind {
-    fn default() -> Self {
-        Self::Chapter
-    }
 }
 
 fn default_target_kind() -> SnapshotTargetKind {

@@ -11,8 +11,7 @@ import app.tauri.plugin.Plugin
 @TauriPlugin
 class PaperkiteAndroidNavPlugin(private val activity: Activity) : Plugin(activity) {
     private var backCallback: OnBackPressedCallback? = null
-    private var desiredInterceptEnabled: Boolean = false
-    private var handlingBack: Boolean = false
+    private val navState = NavBackState()
 
     private inner class NavBridge(private val componentActivity: ComponentActivity) {
         @JavascriptInterface
@@ -21,9 +20,8 @@ class PaperkiteAndroidNavPlugin(private val activity: Activity) : Plugin(activit
                 if (componentActivity.isFinishing || componentActivity.isDestroyed) {
                     return@runOnUiThread
                 }
-                desiredInterceptEnabled = enabled
-                if (!handlingBack) {
-                    backCallback?.isEnabled = enabled
+                navState.setInterceptEnabled(enabled)?.let { effective ->
+                    backCallback?.isEnabled = effective
                 }
             }
         }
@@ -37,22 +35,20 @@ class PaperkiteAndroidNavPlugin(private val activity: Activity) : Plugin(activit
                 return@runOnUiThread
             }
             backCallback?.remove()
-            desiredInterceptEnabled = false
-            handlingBack = false
+            navState.reset()
             webView.addJavascriptInterface(NavBridge(componentActivity), "__paperkiteAndroidNav")
             val callback = object : OnBackPressedCallback(false) {
                 override fun handleOnBackPressed() {
                     if (componentActivity.isFinishing || componentActivity.isDestroyed) {
                         return
                     }
-                    if (handlingBack) {
+                    if (!navState.tryBeginDispatch()) {
                         return
                     }
-                    handlingBack = true
                     webView.evaluateJavascript(
                         "(function(){try{return !!(window.__paperkiteHandleBack && window.__paperkiteHandleBack());}catch(e){return false;}})()"
                     ) { result ->
-                        handlingBack = false
+                        val restoreEnabled = navState.finishDispatch()
                         if (componentActivity.isFinishing || componentActivity.isDestroyed) {
                             return@evaluateJavascript
                         }
@@ -60,10 +56,10 @@ class PaperkiteAndroidNavPlugin(private val activity: Activity) : Plugin(activit
                             isEnabled = false
                             componentActivity.onBackPressedDispatcher.onBackPressed()
                             if (!componentActivity.isFinishing && !componentActivity.isDestroyed) {
-                                isEnabled = desiredInterceptEnabled
+                                isEnabled = restoreEnabled
                             }
                         } else {
-                            isEnabled = desiredInterceptEnabled
+                            isEnabled = restoreEnabled
                         }
                     }
                 }
@@ -83,15 +79,13 @@ class PaperkiteAndroidNavPlugin(private val activity: Activity) : Plugin(activit
                     }
                     when (result) {
                         "true" -> {
-                            desiredInterceptEnabled = true
-                            if (!handlingBack) {
-                                backCallback?.isEnabled = true
+                            navState.setInterceptEnabled(true)?.let { effective ->
+                                backCallback?.isEnabled = effective
                             }
                         }
                         "false" -> {
-                            desiredInterceptEnabled = false
-                            if (!handlingBack) {
-                                backCallback?.isEnabled = false
+                            navState.setInterceptEnabled(false)?.let { effective ->
+                                backCallback?.isEnabled = effective
                             }
                         }
                     }

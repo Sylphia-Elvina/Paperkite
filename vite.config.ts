@@ -18,6 +18,36 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-codemirror",
+              test: /[\\/]node_modules[\\/](@codemirror|@lezer|style-mod|w3c-keyname|crelt)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "vendor-markdown",
+              test: /[\\/]node_modules[\\/](marked|dompurify)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: "vendor-icons",
+              test: /[\\/]node_modules[\\/]@lucide[\\/]/,
+              priority: 20,
+            },
+            {
+              name: "vendor-vue",
+              test: /[\\/]node_modules[\\/](vue|@vue|pinia|@tauri-apps)[\\/]/,
+              priority: 15,
+            },
+          ],
+        },
+      },
+    },
+  },
   clearScreen: false,
   server: {
     port: 1420,

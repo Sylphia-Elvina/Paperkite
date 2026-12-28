@@ -5,6 +5,7 @@ import { api } from "@/api/tauri";
 import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
+import AppModalShell from "@/components/common/AppModalShell.vue";
 import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import type { SnapshotMeta, SnapshotModalRequest, SnapshotRecord } from "@/types/models";
 import { formatShortDateTime } from "@/utils/dateFormat";
@@ -336,7 +337,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="modal-mask" v-backdrop-close="handleClose">
+  <AppModalShell
+    class="modal-mask"
+    aria-label="历史快照"
+    :close-disabled="isBusy"
+    @close="handleClose"
+  >
     <div class="modal-card wide" :class="{ mobile: ui.isMobileViewport }">
       <!-- List View Header (Desktop always / Mobile list layer) -->
       <div class="modal-head">
@@ -615,7 +621,7 @@ onMounted(() => {
         </Transition>
       </div>
     </div>
-  </div>
+  </AppModalShell>
 </template>
 
 <style scoped>

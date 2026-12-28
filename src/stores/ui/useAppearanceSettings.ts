@@ -47,6 +47,34 @@ const CURRENT_TYPOGRAPHY_VERSION = 3;
 const STORAGE_PURE_MODE_KEY = "paperkite.ui.pureMode";
 const STORAGE_PRIVACY_KEY = "paperkite.ui.privacyMode";
 
+export const TYPOGRAPHY_BOUNDS = {
+  fontSize: { min: 13, max: 24 },
+  lineHeight: { min: 1.4, max: 2.4 },
+  paragraphSpacing: { min: 0, max: 2.0 },
+  maxWidth: { min: 560, max: 960 },
+} as const;
+
+let kaiFontLoadPromise: Promise<unknown> | null = null;
+
+function ensureKaiFontLoaded(): void {
+  if (typeof document === "undefined" || kaiFontLoadPromise) return;
+  kaiFontLoadPromise = import("lxgw-wenkai-screen-webfont/lxgwwenkaiscreen.css").catch(() => {
+    kaiFontLoadPromise = null;
+  });
+}
+
+export function clampTypographyNumber(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
 export const DEFAULT_DOC_FORMAT_RULE: DocumentFormatRule = {
   firstLineIndent: true,
   paragraphBlankLine: "single",
@@ -144,14 +172,30 @@ function loadTypography(): TypographySettings {
           parsed.fontPreset === "kai"
             ? parsed.fontPreset
             : defaults.fontPreset,
-        fontSize: typeof parsed.fontSize === "number" ? parsed.fontSize : defaults.fontSize,
-        lineHeight:
-          typeof parsed.lineHeight === "number" ? parsed.lineHeight : defaults.lineHeight,
-        paragraphSpacing:
-          typeof parsed.paragraphSpacing === "number"
-            ? parsed.paragraphSpacing
-            : defaults.paragraphSpacing,
-        maxWidth: typeof parsed.maxWidth === "number" ? parsed.maxWidth : defaults.maxWidth,
+        fontSize: clampTypographyNumber(
+          parsed.fontSize,
+          TYPOGRAPHY_BOUNDS.fontSize.min,
+          TYPOGRAPHY_BOUNDS.fontSize.max,
+          defaults.fontSize,
+        ),
+        lineHeight: clampTypographyNumber(
+          parsed.lineHeight,
+          TYPOGRAPHY_BOUNDS.lineHeight.min,
+          TYPOGRAPHY_BOUNDS.lineHeight.max,
+          defaults.lineHeight,
+        ),
+        paragraphSpacing: clampTypographyNumber(
+          parsed.paragraphSpacing,
+          TYPOGRAPHY_BOUNDS.paragraphSpacing.min,
+          TYPOGRAPHY_BOUNDS.paragraphSpacing.max,
+          defaults.paragraphSpacing,
+        ),
+        maxWidth: clampTypographyNumber(
+          parsed.maxWidth,
+          TYPOGRAPHY_BOUNDS.maxWidth.min,
+          TYPOGRAPHY_BOUNDS.maxWidth.max,
+          defaults.maxWidth,
+        ),
         docFormatting,
       };
 
@@ -238,6 +282,9 @@ function applyThemeToDom(mode: ThemeMode) {
 }
 
 function applyTypographyToDom(settings: TypographySettings) {
+  if (settings.fontPreset === "kai") {
+    ensureKaiFontLoaded();
+  }
   if (typeof document === "undefined") return;
   const root = document.documentElement.style;
   const fontMap: Record<FontPreset, string> = {

@@ -171,6 +171,9 @@ const {
 
 <template>
   <div
+    role="dialog"
+    aria-modal="true"
+    aria-label="工具抽屉"
     class="sheet-mask"
     :class="{ 'preview-clear': isPrivacySubpage }"
     v-backdrop-close="() => emit('close')"
