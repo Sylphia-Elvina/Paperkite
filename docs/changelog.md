@@ -19,7 +19,7 @@
 - **缺陷修复（包 3 & 包 4 审查收口，详见 `docs/fix2.md`）**：
   - 将硬件 `Escape` 与 Android 物理返回键统一收口至 `dialogStack`（`tryCloseTopDialog` + `subscribeDialogStack` + `AppModalShell.escapeAsBack`），消除 `App.vue` 捕获阶段双重触发、专注模式误退及 Android 返回键绕过二级标准弹窗问题；新增 `--z-toast`（`340`）防止报错/提示横幅被弹窗遮罩压住。
   - 新增 `AppDialogPortal` 配合单根 `AppDialogFrame` 恢复全部标准弹窗离场过渡动画，修复空插槽底栏、安全区/`dvh`、拖拽幽灵传送与 `CreateItemModal` FLIP 时机；消除 `SnapshotModal` 移动端双层 48px 顶栏、清理 4 处工具页残留裸 `:hover`、为 `BookEditModal` 增加异步回填脏标记保护与返回锁双保险、补齐全站 `@keydown.enter` IME 合成态守卫与 `BookSearchSidebar`/`TransferDialog`/`ConflictMergeModal` 并发及未保存保护。
-  - 加固移动端手势陈旧 fling 过滤（90ms）、左抽屉可编辑/横滚起点屏蔽、离场不瞬跳及移动端焦点回弹跳过可编辑节点（防误弹软键盘），统一 `pk-sheet-*` 共享类名前缀与横向安全区；将静态守卫升级为全量 glob + Vue SFC AST 校验，并新增 `AppDialogFrame` / `AppWorkflowShell` / `SettingsTrashPage` 挂载级运行时单测（55 文件 / 337 用例）。
+  - 加固移动端手势陈旧 fling 过滤（90ms）、左抽屉可编辑/横滚起点屏蔽、离场不瞬跳及移动端焦点回弹跳过可编辑节点（防误弹软键盘），统一 `pk-sheet-*` 共享类名前缀与横向安全区；将静态守卫升级为全量 glob + Vue SFC AST 校验，引入 `happy-dom` + `@vue/test-utils`（按文件启用，纯逻辑测试保持 `node` 环境）并新增 `AppDialogFrame` / `AppDialogPortal` / `AppWorkflowShell` / `SettingsTrashPage` 真实挂载交互单测。
 
 ### 新增与优化（包 1 & 包 2）
 - **双端本机自定义字体（零 CSP 放宽、先校验再落盘）**（`src-tauri/src/storage/font.rs`, `src-tauri/src/commands/font.rs`, `src-tauri/src/{storage/mod,commands/mod,lib}.rs`, `src/stores/ui/{useCustomFont,useAppearanceSettings}.ts`, `src/components/lobby/settings/SettingsEditorPage.vue`, `src/components/lobby/SettingsMePanel.vue`, `src/components/workspace/AssistAppearanceSection.vue`, `src/App.vue`）：

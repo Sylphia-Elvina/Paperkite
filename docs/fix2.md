@@ -62,9 +62,9 @@
 - **`src/styles/scopedCssGuard.test.ts`**：改用 `import.meta.glob("../**/*.css")` 全量扫描所有样式表，并自动解析 `<style scoped src="...">` 外部文件内容纳入 `:global()`、`compileStyle` 与未定义 CSS 变量校验。
 - **`src/styles/modalA11yGuard.test.ts`**：全面升级为基于 `vue/compiler-sfc` 模板 AST 遍历，根除正则遇 `=>` 截断与注释误报，新增 `AppDialogFrame` / `AppWorkflowShell` 单根检查与 `:escape-as-back` 转发断言。
 - **`src/components/lobby/statsAndSettingsGuard.test.ts`**：将 `stripFineHoverBlocks` 升级为大括号嵌套深度扫描，扩充触屏 `:hover` 守卫覆盖至全部工具页、标准弹窗、搜索组件、移动端三手势弹层与共享样式表，并校验 `--z-toast` 与 `tryCloseTopDialog`。
-- **新增与扩充运行时测试**（`vitest.config.ts` 启用客户端 SFC transform，零新增依赖）：
-  - `src/components/common/overlayShells.test.ts`（新增）：真实挂载验证 `AppDialogFrame` 空/注释插槽不渲染底栏、双层嵌套 `Escape`/`tryCloseTopDialog` 栈顶隔离与 `closeDisabled` 禁关，以及 `AppWorkflowShell` `customBack` 路由至 `@back`。
-  - `src/components/lobby/settings/SettingsTrashPage.test.ts`（新增）：真实挂载验证清空/还原/彻底删除在异步忙碌期触发 `busy-change(true -> false)`、取消确认不锁返回、失败路径释放锁并报错以及卸载复位。
+- **新增与扩充运行时测试**（引入 `happy-dom` + `@vue/test-utils` 开发依赖并在 `vitest.config.ts` 启用 `@vitejs/plugin-vue`，组件交互测试按文件头 `// @vitest-environment happy-dom` 按需启用）：
+  - `src/components/common/overlayShells.test.ts`（新增）：真实 DOM 挂载验证 `AppDialogFrame` 空/注释插槽不渲染底栏、`AppDialogPortal` Teleport 渲染、Tab 焦点环、双层嵌套 `Escape`/`tryCloseTopDialog` 栈顶隔离与 `closeDisabled` 禁关，以及 `AppWorkflowShell` `customBack` 路由至 `@back`。
+  - `src/components/lobby/settings/SettingsTrashPage.test.ts`（新增）：真实 DOM 挂载验证清空/还原/彻底删除在异步忙碌期触发 `busy-change(true -> false)`、取消确认不锁返回、失败路径释放锁并报错以及卸载复位。
   - `src/utils/dialogStack.test.ts`：新增 `tryCloseTopDialog`、`subscribeDialogStack` 与 `restoreFocusSafely(..., { skipEditable: true })` 用例。
   - `src/stores/ui/useEditorPreferences.test.ts`：补齐空数组、全无效 ID、非数组 JSON 与损坏 JSON 负向用例。
   - `src/composables/useDrawerSwipeGesture.test.ts` & `useSheetDragGesture.test.ts`：补齐停顿 >90ms 陈旧 fling 防误触与 `shouldIgnoreStart` 过滤用例。

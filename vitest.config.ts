@@ -7,37 +7,8 @@ const pkg = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url
   version: string;
 };
 
-function vueClientForVitest() {
-  const plugin = vue();
-  const origTransform = plugin.transform as
-    | ((this: unknown, code: string, id: string, options?: { ssr?: boolean }) => unknown)
-    | {
-        filter?: unknown;
-        handler: (this: unknown, code: string, id: string, options?: { ssr?: boolean }) => unknown;
-      }
-    | undefined;
-  if (!origTransform) return plugin;
-  if (typeof origTransform === "function") {
-    return {
-      ...plugin,
-      transform(this: unknown, code: string, id: string, options?: { ssr?: boolean }) {
-        return origTransform.call(this, code, id, { ...options, ssr: false });
-      },
-    };
-  }
-  return {
-    ...plugin,
-    transform: {
-      ...origTransform,
-      handler(this: unknown, code: string, id: string, options?: { ssr?: boolean }) {
-        return origTransform.handler.call(this, code, id, { ...options, ssr: false });
-      },
-    },
-  };
-}
-
 export default defineConfig({
-  plugins: [vueClientForVitest()],
+  plugins: [vue()],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
