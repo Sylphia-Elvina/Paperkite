@@ -20,6 +20,7 @@ const apiMocks = vi.hoisted(() => ({
   listSnapshots: vi.fn(),
   saveChapter: vi.fn(),
   saveOutline: vi.fn(),
+  deleteBook: vi.fn(),
   writeClientLog: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -343,5 +344,118 @@ describe("useWorkspaceStore race & state invariants", () => {
     unregisterInput1();
     unregisterInput2();
     unregisterSave();
+  });
+
+  it("refreshBookCovers ignores late stale responses from concurrent refreshes", async () => {
+    const ws = useWorkspaceStore();
+    const book = makeBook("bk_1", "ch_1");
+    ws.workspace = {
+      ...makeWorkspace([book]),
+      books: [
+        {
+          ...makeWorkspace([book]).books[0],
+          coverPath: "covers/old.png",
+        },
+      ],
+    };
+
+    let resolveOld!: (url: string) => void;
+    let resolveNew!: (url: string) => void;
+    apiMocks.readAssetDataUrl.mockImplementation((path: string) => {
+      if (path === "covers/old.png") {
+        return new Promise<string>((res) => {
+          resolveOld = res;
+        });
+      }
+      return new Promise<string>((res) => {
+        resolveNew = res;
+      });
+    });
+
+    const firstRefresh = ws.refreshBookCovers();
+
+    ws.workspace = {
+      ...ws.workspace,
+      books: [{ ...ws.workspace.books[0], coverPath: "covers/new.png" }],
+    };
+    const secondRefresh = ws.refreshBookCovers();
+
+    resolveNew("data:image/png;base64,NEW_COVER");
+    await secondRefresh;
+    expect(ws.bookCoverUrls).toEqual({ bk_1: "data:image/png;base64,NEW_COVER" });
+
+    resolveOld("data:image/png;base64,OLD_COVER");
+    await firstRefresh;
+    expect(ws.bookCoverUrls).toEqual({ bk_1: "data:image/png;base64,NEW_COVER" });
+  });
+
+  it("deleteBook removes only the deleted book cover cache and preserves it when deletion fails", async () => {
+    const ws = useWorkspaceStore();
+    const bookA = makeBook("bk_a", "ch_a1");
+    const bookB = makeBook("bk_b", "ch_b1");
+    ws.workspace = makeWorkspace([bookA, bookB]);
+    ws.bookCoverUrls = {
+      bk_a: "data:image/png;base64,COVER_A",
+      bk_b: "data:image/png;base64,COVER_B",
+    };
+
+    apiMocks.deleteBook.mockRejectedValueOnce(new Error("删除失败"));
+    await expect(ws.deleteBook("bk_a")).rejects.toThrow("删除失败");
+    expect(ws.bookCoverUrls).toEqual({
+      bk_a: "data:image/png;base64,COVER_A",
+      bk_b: "data:image/png;base64,COVER_B",
+    });
+
+    apiMocks.deleteBook.mockResolvedValueOnce(undefined);
+    apiMocks.getWorkspace.mockResolvedValueOnce(makeWorkspace([bookB]));
+    apiMocks.listTrash.mockResolvedValueOnce([]);
+
+    await ws.deleteBook("bk_a");
+    expect("bk_a" in ws.bookCoverUrls).toBe(false);
+    expect(ws.bookCoverUrls).toEqual({
+      bk_b: "data:image/png;base64,COVER_B",
+    });
+  });
+
+  it("deleteBook invalidates in-flight refreshBookCovers so deleted cover is not restored", async () => {
+    const ws = useWorkspaceStore();
+    const bookA = makeBook("bk_a", "ch_a1");
+    const bookB = makeBook("bk_b", "ch_b1");
+    ws.workspace = {
+      ...makeWorkspace([bookA, bookB]),
+      books: [
+        { ...makeWorkspace([bookA, bookB]).books[0], coverPath: "covers/a.png" },
+        { ...makeWorkspace([bookA, bookB]).books[1], coverPath: "covers/b.png" },
+      ],
+    };
+    ws.bookCoverUrls = {
+      bk_a: "data:image/png;base64,COVER_A",
+      bk_b: "data:image/png;base64,COVER_B",
+    };
+
+    let resolveCoverA!: (url: string) => void;
+    apiMocks.readAssetDataUrl.mockImplementation((path: string) => {
+      if (path === "covers/a.png") {
+        return new Promise<string>((res) => {
+          resolveCoverA = res;
+        });
+      }
+      return Promise.resolve("data:image/png;base64,COVER_B");
+    });
+
+    const pendingRefresh = ws.refreshBookCovers();
+
+    apiMocks.deleteBook.mockResolvedValueOnce(undefined);
+    apiMocks.getWorkspace.mockResolvedValueOnce(makeWorkspace([bookB]));
+    apiMocks.listTrash.mockResolvedValueOnce([]);
+    await ws.deleteBook("bk_a");
+    expect("bk_a" in ws.bookCoverUrls).toBe(false);
+
+    resolveCoverA("data:image/png;base64,STALE_COVER_A");
+    await pendingRefresh;
+    expect("bk_a" in ws.bookCoverUrls).toBe(false);
+    expect(ws.bookCoverUrls).toEqual({
+      bk_b: "data:image/png;base64,COVER_B",
+    });
   });
 });

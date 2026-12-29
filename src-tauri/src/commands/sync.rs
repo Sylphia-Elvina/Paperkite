@@ -9,8 +9,8 @@ use crate::sync::conflict::ConflictItem;
 use crate::sync::engine::SyncReport;
 use crate::sync::preview::{PendingSyncItemDetail, SyncPrepareOutcome};
 use crate::sync::{
-    ClearRemoteSyncResult, PruneRemoteBlobsReport, SyncConnectionTestResult, SyncManager,
-    SyncStatusSnapshot,
+    ClearRemoteSyncResult, PruneRemoteBlobsReport, RemoteStorageUsage, SyncConnectionTestResult,
+    SyncManager, SyncStatusSnapshot,
 };
 
 use super::log_cmd_result;
@@ -179,6 +179,23 @@ pub async fn clear_remote_sync_data(
     })
     .await
     .map_err(|e| PaperkiteError::Sync(format!("清空云端同步数据任务异常: {e}")))
+    .and_then(|inner| inner);
+    log_cmd_result(res)
+}
+
+#[tauri::command]
+pub async fn get_remote_storage_usage(
+    store: State<'_, WorkspaceStore>,
+    sync: State<'_, SyncManager>,
+    grace_hours: Option<u64>,
+) -> PaperkiteResult<RemoteStorageUsage> {
+    let store_owned = store.inner().clone();
+    let sync_arc = sync.inner().clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        sync_arc.get_remote_storage_usage(&store_owned, grace_hours)
+    })
+    .await
+    .map_err(|e| PaperkiteError::Sync(format!("查询云端占用任务异常: {e}")))
     .and_then(|inner| inner);
     log_cmd_result(res)
 }

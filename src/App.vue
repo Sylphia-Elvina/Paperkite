@@ -12,7 +12,6 @@ import EntityPopover from "@/components/EntityPopover.vue";
 import GlobalSearchModal from "@/components/GlobalSearchModal.vue";
 import SnapshotModal from "@/components/SnapshotModal.vue";
 import SyncPreviewModal from "@/components/SyncPreviewModal.vue";
-import SyncSettingsModal from "@/components/SyncSettingsModal.vue";
 import TransferDialog from "@/components/transfer/TransferDialog.vue";
 import TrashModal from "@/components/TrashModal.vue";
 import DesktopStatusBar from "@/components/shell/DesktopStatusBar.vue";
@@ -66,8 +65,6 @@ const snapshotModalRef = ref<InstanceType<typeof SnapshotModal> | null>(null);
 const showTrashModal = ref(false);
 const trashModalRef = ref<InstanceType<typeof TrashModal> | null>(null);
 const transferDialogRef = ref<InstanceType<typeof TransferDialog> | null>(null);
-const showSyncModal = ref(false);
-const syncModalRef = ref<InstanceType<typeof SyncSettingsModal> | null>(null);
 const syncPreviewModalRef = ref<InstanceType<typeof SyncPreviewModal> | null>(null);
 const showConflictModal = ref(false);
 const conflictModalRef = ref<InstanceType<typeof ConflictMergeModal> | null>(null);
@@ -124,6 +121,7 @@ function openConflictMerger(chapterId: string | null = null) {
 }
 
 async function handleStatusSyncClick() {
+  if (operationLock.isLocked || ui.meSubpageBackLocked) return;
   if (sync.uiState === "pending_pull") {
     sync.openPendingPreview();
     return;
@@ -133,7 +131,10 @@ async function handleStatusSyncClick() {
     return;
   }
   if (!sync.isConfigured) {
-    showSyncModal.value = true;
+    const moved = await ws.goToLobby("me");
+    if (moved) {
+      ui.meSubpage = "sync";
+    }
     return;
   }
   if (sync.syncing || sync.manualCooldownActive) return;
@@ -214,11 +215,11 @@ function closeSnapshotModal() {
 const hasActiveBackLayer = computed(
   () =>
     operationLock.isLocked ||
+    ui.meSubpageBackLocked ||
     Boolean(dialog.active) ||
     Boolean(ctxMenu.menu) ||
     Boolean(sync.showPreviewModal && sync.pendingPlan) ||
     showConflictModal.value ||
-    showSyncModal.value ||
     showGlobalSearch.value ||
     Boolean(launcher.snapshotRequest) ||
     showTrashModal.value ||
@@ -234,6 +235,9 @@ const hasActiveBackLayer = computed(
 
 function handleAppBackNavigation(): boolean {
   if (operationLock.isLocked) {
+    return true;
+  }
+  if (ui.meSubpageBackLocked) {
     return true;
   }
   if (dialog.active) {
@@ -258,13 +262,6 @@ function handleAppBackNavigation(): boolean {
       return true;
     }
     showConflictModal.value = false;
-    return true;
-  }
-  if (showSyncModal.value) {
-    if (syncModalRef.value?.isBusy()) {
-      return true;
-    }
-    showSyncModal.value = false;
     return true;
   }
   if (showGlobalSearch.value) {
@@ -387,10 +384,6 @@ async function handleGlobalKeydown(event: KeyboardEvent) {
     } else if (showConflictModal.value) {
       if (!conflictModalRef.value?.isResolving()) {
         showConflictModal.value = false;
-      }
-    } else if (showSyncModal.value) {
-      if (!syncModalRef.value?.isBusy()) {
-        showSyncModal.value = false;
       }
     } else if (showGlobalSearch.value) {
       showGlobalSearch.value = false;
@@ -588,6 +581,7 @@ onBeforeUnmount(() => {
       v-if="!ui.focusMode && !ui.isMobileViewport"
       :platform="appInfo?.platform"
       @open-global-search="showGlobalSearch = true"
+      @click-sync="handleStatusSyncClick"
       @dblclick-topbar="handleTopbarDblClick"
     />
 
@@ -663,7 +657,6 @@ onBeforeUnmount(() => {
           v-if="ui.surface === 'lobby'"
           key="lobby"
           :app-info="appInfo"
-          @open-sync-modal="showSyncModal = true"
           @open-conflicts="openConflictMerger(null)"
           @open-trash="showTrashModal = true"
           @open-global-search="showGlobalSearch = true"
@@ -686,7 +679,6 @@ onBeforeUnmount(() => {
     <DesktopStatusBar
       v-if="!ui.focusMode && !ui.isMobileViewport"
       @click-sync="handleStatusSyncClick"
-      @open-sync-settings="showSyncModal = true"
     />
 
     <!-- Desktop Entity Hover Card -->
@@ -732,14 +724,6 @@ onBeforeUnmount(() => {
         ref="transferDialogRef"
         :request="launcher.transferRequest"
         @close="launcher.closeTransfer()"
-      />
-    </Transition>
-    <Transition name="pk-modal">
-      <SyncSettingsModal
-        v-if="showSyncModal"
-        ref="syncModalRef"
-        @close="showSyncModal = false"
-        @open-conflicts="openConflictMerger(null)"
       />
     </Transition>
     <Transition name="pk-modal">
@@ -852,8 +836,10 @@ onBeforeUnmount(() => {
 .error-banner {
   position: fixed;
   bottom: 42px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 16px;
+  right: 16px;
+  width: fit-content;
+  margin: 0 auto;
   z-index: 120;
   max-width: min(620px, calc(100vw - 32px));
   display: flex;
@@ -864,7 +850,13 @@ onBeforeUnmount(() => {
   background: var(--status-danger);
   color: #ffffff;
   font-size: 12.5px;
+  line-height: 1.45;
   box-shadow: var(--shadow-popover);
+}
+
+.error-banner > span {
+  min-width: 0;
+  word-break: break-word;
 }
 
 .error-close-btn {
@@ -886,6 +878,7 @@ onBeforeUnmount(() => {
   position: fixed;
   bottom: 42px;
   right: 18px;
+  max-width: min(560px, calc(100vw - 36px));
   z-index: 110;
   display: inline-flex;
   align-items: center;
@@ -895,7 +888,13 @@ onBeforeUnmount(() => {
   background: var(--text-primary);
   color: var(--bg-canvas);
   font-size: 12.5px;
+  line-height: 1.45;
   box-shadow: var(--shadow-popover);
+}
+
+.toast-banner > span {
+  min-width: 0;
+  word-break: break-word;
 }
 
 .toast-action-btn {
@@ -905,6 +904,8 @@ onBeforeUnmount(() => {
   color: #ffffff;
   font-size: 12px;
   font-weight: 600;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .toast-action-btn:hover {
@@ -1047,14 +1048,18 @@ onBeforeUnmount(() => {
 
 @media (max-width: 767px) {
   .toast-banner {
-    right: auto;
-    left: 50%;
-    transform: translateX(-50%);
+    left: 14px;
+    right: 14px;
+    width: fit-content;
+    margin: 0 auto;
     bottom: calc(62px + env(safe-area-inset-bottom));
     max-width: calc(100vw - 28px);
   }
 
   .error-banner {
+    left: 14px;
+    right: 14px;
+    max-width: calc(100vw - 28px);
     bottom: calc(62px + env(safe-area-inset-bottom));
   }
 }

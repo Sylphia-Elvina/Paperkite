@@ -555,6 +555,20 @@ export interface ClearRemoteSyncResult {
   syncDisabled: boolean;
 }
 
+export interface RemoteStorageUsage {
+  manifestExists: boolean;
+  manifestBytes: number;
+  totalBytes: number;
+  totalObjects: number;
+  activeBytes: number;
+  activeObjects: number;
+  staleBytes: number;
+  staleObjects: number;
+  prunableBytes: number;
+  prunableObjects: number;
+  graceHours: number;
+}
+
 export type ConflictKind = "chapter" | "outline" | "entity" | "note" | "other";
 
 export interface ConflictItem {

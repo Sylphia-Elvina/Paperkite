@@ -36,6 +36,7 @@ import type {
   PendingSyncItemDetail,
   PickImportFileView,
   PruneRemoteBlobsReport,
+  RemoteStorageUsage,
   ReplaceReport,
   SaveChapterResult,
   SaveEntityInput,
@@ -386,6 +387,8 @@ export const api = {
   pruneRemoteBlobs: (graceHours?: number | null) =>
     invoke<PruneRemoteBlobsReport>("prune_remote_blobs", { graceHours: graceHours ?? null }),
   clearRemoteSyncData: () => invoke<ClearRemoteSyncResult>("clear_remote_sync_data"),
+  getRemoteStorageUsage: (graceHours?: number | null) =>
+    invoke<RemoteStorageUsage>("get_remote_storage_usage", { graceHours: graceHours ?? null }),
 
   getAuthorProfile: () => invoke<AuthorProfileView>("get_author_profile"),
   saveAuthorProfile: (params: {

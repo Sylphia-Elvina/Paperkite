@@ -4,6 +4,10 @@ export type AppSurface = "lobby" | "book";
 export type LobbyTab = "books" | "stats" | "me";
 export type MeSubpage =
   | "root"
+  | "sync"
+  | "sync-server"
+  | "sync-policy"
+  | "sync-maintenance"
   | "settings"
   | "settings-appearance"
   | "settings-editor"
@@ -42,6 +46,7 @@ export function useSidebarViewState() {
   const surface = ref<AppSurface>("lobby");
   const lobbyTab = ref<LobbyTab>("books");
   const meSubpage = ref<MeSubpage>("root");
+  const meSubpageBackLocked = ref(false);
   const bookLeftTool = ref<BookLeftTool>("catalog");
   const leftSidebarOpen = ref(true);
   const bookRightTab = ref<BookRightTab>("general");
@@ -75,6 +80,13 @@ export function useSidebarViewState() {
   }
 
   function goBackMeSubpage(): boolean {
+    if (meSubpageBackLocked.value) {
+      return true;
+    }
+    if (meSubpage.value.startsWith("sync-")) {
+      meSubpage.value = "sync";
+      return true;
+    }
     if (meSubpage.value.startsWith("settings-")) {
       meSubpage.value = "settings";
       return true;
@@ -156,6 +168,7 @@ export function useSidebarViewState() {
     surface,
     lobbyTab,
     meSubpage,
+    meSubpageBackLocked,
     bookLeftTool,
     leftSidebarOpen,
     bookRightTab,

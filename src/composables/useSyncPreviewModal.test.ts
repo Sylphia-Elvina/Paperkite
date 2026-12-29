@@ -1,11 +1,19 @@
+import { nextTick } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { useSyncPreviewModal } from "./useSyncPreviewModal";
+import {
+  actionLabel,
+  displayActionKind,
+  itemCategory,
+  useSyncPreviewModal,
+} from "./useSyncPreviewModal";
 import { useDialogStore } from "@/stores/dialog";
 import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type {
+  PendingSyncAction,
   PendingSyncItemDetail,
+  PendingSyncItemKind,
   PendingSyncItemSummary,
   PendingSyncSummary,
   SyncConfigView,
@@ -57,11 +65,18 @@ function makeConfig(): SyncConfigView {
   };
 }
 
-function makeItem(relPath: string, title: string): PendingSyncItemSummary {
+function makeItem(
+  relPath: string,
+  title: string,
+  overrides: {
+    action?: PendingSyncAction;
+    kind?: PendingSyncItemKind;
+  } = {},
+): PendingSyncItemSummary {
   return {
     relPath,
-    action: "modify",
-    kind: "chapter",
+    action: overrides.action ?? "modify",
+    kind: overrides.kind ?? "chapter",
     bookId: "bk_1",
     bookTitle: "测试作品",
     title,
@@ -76,7 +91,11 @@ function makeItem(relPath: string, title: string): PendingSyncItemSummary {
   };
 }
 
-function makeSummary(planId: string): PendingSyncSummary {
+function makeSummary(planId: string, items?: PendingSyncItemSummary[]): PendingSyncSummary {
+  const list = items ?? [
+    makeItem("books/bk_1/chapters/ch_1.txt", "第一章"),
+    makeItem("books/bk_1/chapters/ch_2.txt", "第二章"),
+  ];
   return {
     planId,
     createdAt: "2026-12-28T00:00:00Z",
@@ -84,17 +103,14 @@ function makeSummary(planId: string): PendingSyncSummary {
     lightweightMode: false,
     degradedReason: null,
     totalRemoteBytes: 512,
-    addCount: 0,
-    modifyCount: 2,
-    deleteCount: 0,
-    mergeCount: 0,
-    conflictCount: 0,
+    addCount: list.filter((i) => i.action === "add").length,
+    modifyCount: list.filter((i) => i.action === "modify").length,
+    deleteCount: list.filter((i) => i.action === "delete").length,
+    mergeCount: list.filter((i) => i.action === "merge").length,
+    conflictCount: list.filter((i) => i.action === "conflict").length,
     localUploadCount: 0,
     localDeleteRemoteCount: 0,
-    items: [
-      makeItem("books/bk_1/chapters/ch_1.txt", "第一章"),
-      makeItem("books/bk_1/chapters/ch_2.txt", "第二章"),
-    ],
+    items: list,
   };
 }
 
@@ -269,5 +285,248 @@ describe("useSyncPreviewModal", () => {
     expect(sync.pendingPlan?.planId).toBe("sp_new");
     expect(sync.showPreviewModal).toBe(true);
     expect(modal.actionError.value).toContain("429");
+  });
+
+  it("maps merge action visually to modify and uses unified manual sync wording", async () => {
+    expect(displayActionKind("add")).toBe("add");
+    expect(displayActionKind("modify")).toBe("modify");
+    expect(displayActionKind("merge")).toBe("modify");
+    expect(displayActionKind("delete")).toBe("delete");
+    expect(displayActionKind("conflict")).toBe("conflict");
+
+    expect(actionLabel("add")).toBe("新增");
+    expect(actionLabel("modify")).toBe("修改");
+    expect(actionLabel("merge")).toBe("修改");
+    expect(actionLabel("delete")).toBe("删除");
+    expect(actionLabel("conflict")).toBe("冲突");
+
+    const sync = useSyncStore();
+    const ws = useWorkspaceStore();
+    const dialog = useDialogStore();
+    sync.config = makeConfig();
+    sync.pendingPlan = makeSummary("sp_wording");
+    sync.showPreviewModal = true;
+    const confirmSpy = vi.spyOn(dialog, "confirm").mockResolvedValue(true);
+    const toastSpy = vi.spyOn(ws, "showToast");
+
+    const modal = useSyncPreviewModal();
+
+    apiMocks.exportPendingSyncZip.mockResolvedValueOnce({
+      saved: true,
+      cancelled: false,
+      savedPath: "C:/tmp/out.zip",
+      suggestedFilename: "out.zip",
+      itemCount: 2,
+      config: { ...makeConfig(), autoSync: false },
+    });
+    await modal.handleExportZip();
+    expect(confirmSpy.mock.calls[0]?.[0].title).toContain("手动同步");
+    expect(confirmSpy.mock.calls[0]?.[0].title).not.toContain("仅手动同步");
+    expect(confirmSpy.mock.calls[0]?.[0].message).not.toContain("仅手动同步");
+    expect(toastSpy).toHaveBeenCalledWith(expect.stringContaining("手动同步"));
+    expect(toastSpy.mock.calls[0]?.[0]).not.toContain("仅手动同步");
+
+    apiMocks.cancelSyncPlan.mockResolvedValueOnce({ ...makeConfig(), autoSync: false });
+    await modal.handleCancel();
+    expect(confirmSpy.mock.calls[1]?.[0].title).toContain("手动同步");
+    expect(confirmSpy.mock.calls[1]?.[0].title).not.toContain("仅手动同步");
+    expect(confirmSpy.mock.calls[1]?.[0].message).not.toContain("仅手动同步");
+    expect(toastSpy.mock.calls[1]?.[0]).not.toContain("仅手动同步");
+  });
+
+  it("filters category tabs in fixed order, hides empty tabs, merges merge into modify stats, and falls back to all", async () => {
+    expect(itemCategory("chapter")).toBe("chapter");
+    expect(itemCategory("entity")).toBe("entity");
+    expect(itemCategory("outline")).toBe("outline");
+    expect(itemCategory("note")).toBe("note");
+    expect(itemCategory("cover")).toBe("other");
+    expect(itemCategory("avatar")).toBe("other");
+    expect(itemCategory("index")).toBe("other");
+    expect(itemCategory("profile")).toBe("other");
+    expect(itemCategory("stats")).toBe("other");
+
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.pendingPlan = makeSummary("sp_cat_1", [
+      makeItem("books/bk_1/chapters/ch_1.txt", "第一章", { kind: "chapter", action: "modify" }),
+      makeItem("books/bk_1/chapters/ch_2.txt", "第二章", { kind: "chapter", action: "merge" }),
+      makeItem("books/bk_1/entities/en_1.json", "角色甲", { kind: "entity", action: "add" }),
+      makeItem("books/bk_1/notes/n_1.md", "笔记一", { kind: "note", action: "delete" }),
+      makeItem("books/bk_1/cover.png", "封面", { kind: "cover", action: "modify" }),
+      makeItem("books/bk_1/stats.json", "统计", { kind: "stats", action: "conflict" }),
+    ]);
+
+    const modal = useSyncPreviewModal();
+
+    // outline has 0 items -> hidden; order preserved
+    expect(modal.categoryTabs.value).toEqual([
+      { key: "all", label: "全部", count: 6 },
+      { key: "chapter", label: "章节", count: 2 },
+      { key: "entity", label: "设定", count: 1 },
+      { key: "note", label: "笔记", count: 1 },
+      { key: "other", label: "其他", count: 2 },
+    ]);
+
+    // all stats combine modify + merge
+    expect(modal.activeCategoryStats.value).toEqual({
+      addCount: 1,
+      modifyCount: 3,
+      deleteCount: 1,
+      conflictCount: 1,
+    });
+
+    // Switch to chapter tab
+    modal.activeCategory.value = "chapter";
+    expect(modal.filteredItems.value.map((i) => i.title)).toEqual(["第一章", "第二章"]);
+    expect(modal.activeCategoryStats.value).toEqual({
+      addCount: 0,
+      modifyCount: 2,
+      deleteCount: 0,
+      conflictCount: 0,
+    });
+
+    // Switch to other tab
+    modal.activeCategory.value = "other";
+    expect(modal.filteredItems.value.map((i) => i.title)).toEqual(["封面", "统计"]);
+
+    // If current category disappears in updated items (same planId), fall back to "all"
+    sync.pendingPlan = makeSummary("sp_cat_1", [
+      makeItem("books/bk_1/chapters/ch_1.txt", "第一章", { kind: "chapter", action: "add" }),
+    ]);
+    await nextTick();
+    expect(modal.activeCategory.value).toBe("all");
+    expect(modal.filteredItems.value).toHaveLength(1);
+
+    // Switching planId also resets activeCategory, actionError, and onlyChangedLines
+    sync.pendingPlan = makeSummary("sp_cat_2", [
+      makeItem("books/bk_1/chapters/ch_1.txt", "第一章", { kind: "chapter", action: "add" }),
+      makeItem("books/bk_1/outline/o_1.md", "大纲一", { kind: "outline", action: "modify" }),
+    ]);
+    await nextTick();
+    modal.activeCategory.value = "outline";
+    modal.actionError.value = "上次应用失败";
+    modal.onlyChangedLines.value = false;
+    sync.pendingPlan = makeSummary("sp_cat_3", [
+      makeItem("books/bk_1/chapters/ch_1.txt", "第一章", { kind: "chapter", action: "add" }),
+      makeItem("books/bk_1/outline/o_2.md", "大纲二", { kind: "outline", action: "modify" }),
+    ]);
+    await nextTick();
+    expect(modal.activeCategory.value).toBe("all");
+    expect(modal.actionError.value).toBeNull();
+    expect(modal.onlyChangedLines.value).toBe(true);
+  });
+
+  it("folds unchanged lines with contextRadius=1, expands single fold locally, and resets on switch/mode toggle", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.pendingPlan = makeSummary("sp_fold");
+    const modal = useSyncPreviewModal();
+
+    const localLines = Array.from({ length: 12 }, (_, i) => `第${i + 1}行`);
+    const remoteLines = [...localLines];
+    remoteLines[5] = "第6行已修改";
+
+    apiMocks.getPendingSyncItemDetail.mockResolvedValueOnce({
+      relPath: "books/bk_1/chapters/ch_1.txt",
+      action: "modify",
+      kind: "chapter",
+      bookTitle: "测试作品",
+      title: "第一章",
+      isBinary: false,
+      localContent: localLines.join("\n"),
+      remoteContent: remoteLines.join("\n"),
+      note: null,
+    });
+
+    await modal.openItemDetail(sync.pendingPlan.items[0]);
+
+    // Diff lines: 0..4 same, 5 del, 6 add, 7..12 same (total 13 lines)
+    // contextRadius = 1 -> visible indices: 4, 5, 6, 7
+    // Fold 1: 0..3 (4 lines), Fold 2: 8..12 (5 lines)
+    const initialRows = modal.displayDiffRows.value;
+    const foldRows = initialRows.filter((r) => r.kind === "fold");
+    expect(foldRows).toHaveLength(2);
+    expect(foldRows[0]).toEqual({ kind: "fold", foldKey: "0-3", foldedCount: 4 });
+    expect(foldRows[1]).toEqual({ kind: "fold", foldKey: "8-12", foldedCount: 5 });
+
+    // Expand only first fold range
+    modal.expandFoldRange("0-3");
+    const afterExpand = modal.displayDiffRows.value;
+    expect(afterExpand.filter((r) => r.kind === "fold")).toEqual([
+      { kind: "fold", foldKey: "8-12", foldedCount: 5 },
+    ]);
+    expect(afterExpand[0]).toEqual({ kind: "line", type: "same", text: "第1行" });
+    expect(afterExpand[3]).toEqual({ kind: "line", type: "same", text: "第4行" });
+
+    // Toggle full text mode -> clears expanded folds
+    modal.onlyChangedLines.value = false;
+    await nextTick();
+    expect(modal.expandedFoldKeys.value.size).toBe(0);
+
+    // Back to diff mode -> both folds collapsed again
+    modal.onlyChangedLines.value = true;
+    await nextTick();
+    expect(modal.displayDiffRows.value.filter((r) => r.kind === "fold")).toHaveLength(2);
+
+    // Expand again, then switch detail item -> resets expanded folds
+    modal.expandFoldRange("0-3");
+    expect(modal.expandedFoldKeys.value.size).toBe(1);
+    apiMocks.getPendingSyncItemDetail.mockResolvedValueOnce({
+      relPath: "books/bk_1/chapters/ch_2.txt",
+      action: "modify",
+      kind: "chapter",
+      bookTitle: "测试作品",
+      title: "第二章",
+      isBinary: false,
+      localContent: "旧",
+      remoteContent: "新",
+      note: null,
+    });
+    await modal.openItemDetail(sync.pendingPlan.items[1]);
+    expect(modal.expandedFoldKeys.value.size).toBe(0);
+  });
+
+  it("renders pure fullTextLines from remoteContent for non-delete items and localContent for delete items", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.pendingPlan = makeSummary("sp_fulltext", [
+      makeItem("books/bk_1/chapters/ch_1.txt", "修改章", { action: "modify" }),
+      makeItem("books/bk_1/chapters/ch_2.txt", "删除章", { action: "delete" }),
+    ]);
+    const modal = useSyncPreviewModal();
+
+    // Non-delete item uses remoteContent
+    apiMocks.getPendingSyncItemDetail.mockResolvedValueOnce({
+      relPath: "books/bk_1/chapters/ch_1.txt",
+      action: "modify",
+      kind: "chapter",
+      bookTitle: "测试作品",
+      title: "修改章",
+      isBinary: false,
+      localContent: "本地旧内容",
+      remoteContent: "云端第一段\r\n云端第二段",
+      note: null,
+    });
+    await modal.openItemDetail(sync.pendingPlan.items[0]);
+    expect(modal.isFullTextDeletedPreview.value).toBe(false);
+    expect(modal.fullTextContent.value).toBe("云端第一段\r\n云端第二段");
+    expect(modal.fullTextLines.value).toEqual(["云端第一段", "云端第二段"]);
+
+    // Delete item uses localContent and flags deleted preview
+    apiMocks.getPendingSyncItemDetail.mockResolvedValueOnce({
+      relPath: "books/bk_1/chapters/ch_2.txt",
+      action: "delete",
+      kind: "chapter",
+      bookTitle: "测试作品",
+      title: "删除章",
+      isBinary: false,
+      localContent: "即将移除的第一段\n即将移除的第二段",
+      remoteContent: "",
+      note: null,
+    });
+    await modal.openItemDetail(sync.pendingPlan.items[1]);
+    expect(modal.isFullTextDeletedPreview.value).toBe(true);
+    expect(modal.fullTextContent.value).toBe("即将移除的第一段\n即将移除的第二段");
+    expect(modal.fullTextLines.value).toEqual(["即将移除的第一段", "即将移除的第二段"]);
   });
 });

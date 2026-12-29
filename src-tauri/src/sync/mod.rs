@@ -66,6 +66,22 @@ pub struct ClearRemoteSyncResult {
     pub sync_disabled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteStorageUsage {
+    pub manifest_exists: bool,
+    pub manifest_bytes: u64,
+    pub total_bytes: u64,
+    pub total_objects: usize,
+    pub active_bytes: u64,
+    pub active_objects: usize,
+    pub stale_bytes: u64,
+    pub stale_objects: usize,
+    pub prunable_bytes: u64,
+    pub prunable_objects: usize,
+    pub grace_hours: u64,
+}
+
 /// Remote storage abstraction for BYOS synchronization.
 /// Phase 2 implements `WebDavProvider`; future providers (S3, Git, etc.) reuse the same trait.
 pub trait SyncProvider: Send + Sync {
@@ -744,9 +760,9 @@ impl SyncManager {
         let _active = self.mark_active();
 
         let cfg = store.load_sync_config()?;
-        if !cfg.enabled || !cfg.is_configured() {
+        if !cfg.is_configured() {
             return Err(PaperkiteError::InvalidInput(
-                "请先在同步设置中启用并配置 WebDAV".into(),
+                "请先在同步设置中填写完整的 WebDAV 地址、云端目录与用户名".into(),
             ));
         }
 
@@ -803,6 +819,131 @@ impl SyncManager {
         self.clear_pending_plan_inner();
         Ok(res)
     }
+
+    pub fn get_remote_storage_usage(
+        &self,
+        store: &WorkspaceStore,
+        grace_hours: Option<u64>,
+    ) -> PaperkiteResult<RemoteStorageUsage> {
+        let hours = grace_hours.unwrap_or(DEFAULT_PRUNE_GRACE_HOURS);
+        if hours == 0 {
+            return Err(PaperkiteError::InvalidInput("安全宽限期至少为 1 小时".into()));
+        }
+        if hours > MAX_PRUNE_GRACE_HOURS {
+            return Err(PaperkiteError::InvalidInput(format!(
+                "安全宽限期不能超过 {MAX_PRUNE_GRACE_HOURS} 小时"
+            )));
+        }
+
+        let cfg = store.load_sync_config()?;
+        if !cfg.is_configured() {
+            return Err(PaperkiteError::InvalidInput(
+                "请先在同步设置中填写完整的 WebDAV 地址、云端目录与用户名".into(),
+            ));
+        }
+
+        let creds = SystemCredentialStore;
+        let password = creds
+            .get_password(&cfg.credential_account())?
+            .ok_or_else(|| {
+                PaperkiteError::Sync("系统安全凭证库中未找到 WebDAV 密码，请重新保存配置".into())
+            })?;
+        let provider = WebDavProvider::new(
+            cfg.endpoint,
+            cfg.remote_base_path,
+            cfg.username,
+            password,
+        )?;
+        get_remote_storage_usage_impl(
+            &provider,
+            Duration::hours(hours as i64),
+            hours,
+            Utc::now(),
+        )
+    }
+}
+
+pub(crate) fn get_remote_storage_usage_impl(
+    provider: &dyn SyncProvider,
+    grace_duration: Duration,
+    grace_hours: u64,
+    now: DateTime<Utc>,
+) -> PaperkiteResult<RemoteStorageUsage> {
+    let manifest_opt = provider.fetch_manifest()?.map(|(m, _)| m);
+    let manifest_exists = manifest_opt.is_some();
+    let manifest_non_empty = manifest_opt
+        .as_ref()
+        .is_some_and(|m| !m.files.is_empty());
+    let manifest_bytes = manifest_opt
+        .as_ref()
+        .and_then(|m| serde_json::to_vec_pretty(m).ok())
+        .map(|b| b.len() as u64)
+        .unwrap_or(0);
+
+    let referenced_keys: BTreeSet<String> = manifest_opt
+        .as_ref()
+        .map(|m| {
+            m.files
+                .values()
+                .filter(|entry| !entry.deleted)
+                .filter_map(|entry| entry.remote_key.as_deref())
+                .filter(|key| is_valid_blob_remote_key(key))
+                .map(|key| key.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut seen_keys = BTreeSet::new();
+    let mut active_objects = 0usize;
+    let mut active_bytes = 0u64;
+    let mut stale_objects = 0usize;
+    let mut stale_bytes = 0u64;
+    let mut prunable_objects = 0usize;
+    let mut prunable_bytes = 0u64;
+
+    for entry in provider.list_blobs()? {
+        if !is_valid_blob_remote_key(&entry.remote_key) {
+            continue;
+        }
+        if !seen_keys.insert(entry.remote_key.clone()) {
+            continue;
+        }
+        let size = entry.size_bytes.unwrap_or(0);
+        if referenced_keys.contains(&entry.remote_key) {
+            active_objects += 1;
+            active_bytes = active_bytes.saturating_add(size);
+        } else {
+            stale_objects += 1;
+            stale_bytes = stale_bytes.saturating_add(size);
+            if manifest_non_empty
+                && entry
+                    .last_modified
+                    .is_some_and(|lm| now.signed_duration_since(lm) >= grace_duration)
+            {
+                prunable_objects += 1;
+                prunable_bytes = prunable_bytes.saturating_add(size);
+            }
+        }
+    }
+
+    let total_objects = active_objects + stale_objects;
+    let total_bytes = manifest_bytes
+        .saturating_add(active_bytes)
+        .saturating_add(stale_bytes);
+
+    Ok(RemoteStorageUsage {
+        manifest_exists,
+        manifest_bytes,
+        total_bytes,
+        total_objects,
+        active_bytes,
+        active_objects,
+        stale_bytes,
+        stale_objects,
+        prunable_bytes,
+        prunable_objects,
+        grace_hours,
+    })
 }
 
 pub(crate) fn clear_remote_sync_data_impl(
@@ -4358,5 +4499,87 @@ mod tests {
         let (still_there, _) = cloud.fetch_manifest().unwrap().unwrap();
         assert_eq!(still_there.rev, 7);
         assert!(still_there.files.contains_key("books/bk_1/chapters/ch_old_del.txt"));
+    }
+
+    #[test]
+    fn get_remote_storage_usage_splits_active_stale_prunable_and_handles_missing_manifest() {
+        let now = Utc::now();
+        let active_key = format!("blobs/{}", sha256_hex(b"active-content"));
+        let stale_old_key = format!("blobs/{}", sha256_hex(b"stale-old"));
+        let stale_recent_key = format!("blobs/{}", sha256_hex(b"stale-recent"));
+        let stale_unknown_key = format!("blobs/{}", sha256_hex(b"stale-unknown"));
+
+        // Case 1: missing manifest returns manifest_exists = false and prunable = 0.
+        let empty_cloud = MockCloud::default();
+        empty_cloud
+            .files
+            .lock()
+            .unwrap()
+            .insert(stale_old_key.clone(), vec![1u8; 500]);
+        empty_cloud
+            .blob_times
+            .lock()
+            .unwrap()
+            .insert(stale_old_key.clone(), Some(now - Duration::hours(72)));
+
+        let empty_usage =
+            get_remote_storage_usage_impl(&empty_cloud, Duration::hours(24), 24, now).unwrap();
+        assert!(!empty_usage.manifest_exists);
+        assert_eq!(empty_usage.manifest_bytes, 0);
+        assert_eq!(empty_usage.total_objects, 1);
+        assert_eq!(empty_usage.active_objects, 0);
+        assert_eq!(empty_usage.stale_objects, 1);
+        assert_eq!(empty_usage.stale_bytes, 500);
+        assert_eq!(empty_usage.prunable_objects, 0);
+        assert_eq!(empty_usage.prunable_bytes, 0);
+
+        // Case 2: manifest present with active + stale (old/recent/unknown time).
+        let cloud = MockCloud::default();
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "books/bk_1/chapters/ch_1.txt".into(),
+            crate::models::sync::SyncFileEntry {
+                sha256: sha256_hex(b"active-content"),
+                updated_at: now,
+                size: 100,
+                deleted: false,
+                remote_key: Some(active_key.clone()),
+            },
+        );
+        let manifest = SyncManifest {
+            schema_version: crate::models::SCHEMA_VERSION,
+            rev: 3,
+            updated_at: now,
+            files,
+            extensions: Default::default(),
+        };
+        cloud.put_manifest(&manifest, None, true).unwrap();
+        {
+            let mut f = cloud.files.lock().unwrap();
+            f.insert(active_key.clone(), vec![0u8; 100]);
+            f.insert(stale_old_key.clone(), vec![0u8; 250]);
+            f.insert(stale_recent_key.clone(), vec![0u8; 80]);
+            f.insert(stale_unknown_key.clone(), vec![0u8; 40]);
+        }
+        {
+            let mut t = cloud.blob_times.lock().unwrap();
+            t.insert(active_key.clone(), Some(now - Duration::hours(100)));
+            t.insert(stale_old_key.clone(), Some(now - Duration::hours(30)));
+            t.insert(stale_recent_key.clone(), Some(now - Duration::hours(2)));
+            t.insert(stale_unknown_key.clone(), None);
+        }
+
+        let usage = get_remote_storage_usage_impl(&cloud, Duration::hours(24), 24, now).unwrap();
+        assert!(usage.manifest_exists);
+        assert!(usage.manifest_bytes > 0);
+        assert_eq!(usage.total_objects, 4);
+        assert_eq!(usage.active_objects, 1);
+        assert_eq!(usage.active_bytes, 100);
+        assert_eq!(usage.stale_objects, 3);
+        assert_eq!(usage.stale_bytes, 370);
+        assert_eq!(usage.prunable_objects, 1);
+        assert_eq!(usage.prunable_bytes, 250);
+        assert_eq!(usage.total_bytes, usage.manifest_bytes + 470);
+        assert_eq!(usage.grace_hours, 24);
     }
 }

@@ -2,13 +2,13 @@
 import { computed } from "vue";
 import { AlertTriangle, Cloud, CloudDownload, CloudOff, RefreshCw } from "@lucide/vue";
 import { formatTimeOnly } from "@/utils/dateFormat";
+import { getSyncStatusTooltip } from "@/utils/syncStatusTooltip";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 const emit = defineEmits<{
   (e: "clickSync"): void;
-  (e: "openSyncSettings"): void;
 }>();
 
 const ui = useUiStore();
@@ -43,15 +43,15 @@ const syncStatusText = computed(() => {
   }
 });
 
-const syncTooltip = computed(() => {
-  if (sync.uiState === "pending_pull") {
-    return "检测到云端更新待确认，点击预览变更差异后再决定是否写入本机";
-  }
-  if (sync.lastError) return `WebDAV 提示：${sync.lastError}（点击打开同步设置）`;
-  if (sync.uiState === "conflict") return "存在双端离线编辑冲突，点击打开左右 Diff 合并视图";
-  if (sync.isConfigured) return "点击立即触发增量同步（前往「我的」修改 WebDAV 配置）";
-  return "点击配置全自动增量 WebDAV 云同步";
-});
+const syncTooltip = computed(() =>
+  getSyncStatusTooltip({
+    uiState: sync.uiState,
+    lastError: sync.lastError,
+    isConfigured: sync.isConfigured,
+    pendingPullCount: sync.pendingPullCount,
+    conflictCount: sync.conflictCount,
+  }),
+);
 
 const saveStateText = computed(() => {
   if (ws.saveState === "saving") return "存盘中…";

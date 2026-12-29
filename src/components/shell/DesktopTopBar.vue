@@ -6,14 +6,17 @@ import {
   ChevronRight,
   Home,
   Moon,
+  RefreshCw,
   Search,
   Sun,
   X,
 } from "@lucide/vue";
 import WindowControls from "@/components/WindowControls.vue";
 import { useContextMenuStore } from "@/stores/contextMenu";
+import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { getSyncStatusTooltip } from "@/utils/syncStatusTooltip";
 
 defineProps<{
   platform?: string;
@@ -21,11 +24,13 @@ defineProps<{
 
 const emit = defineEmits<{
   (e: "openGlobalSearch"): void;
+  (e: "clickSync"): void;
   (e: "dblclickTopbar", event: MouseEvent): void;
 }>();
 
 const ui = useUiStore();
 const ws = useWorkspaceStore();
+const sync = useSyncStore();
 const ctxMenu = useContextMenuStore();
 
 const tabsRef = ref<HTMLElement | null>(null);
@@ -40,6 +45,16 @@ const authorInitial = computed(() => {
 
 const dayThemeLabel = computed(() =>
   ui.preferredDayTheme === "paper" ? "护眼暖纸" : "极简纯白",
+);
+
+const syncTooltip = computed(() =>
+  getSyncStatusTooltip({
+    uiState: sync.uiState,
+    lastError: sync.lastError,
+    isConfigured: sync.isConfigured,
+    pendingPullCount: sync.pendingPullCount,
+    conflictCount: sync.conflictCount,
+  }),
 );
 
 function updateTabScrollState() {
@@ -208,6 +223,21 @@ onBeforeUnmount(() => {
         @click="emit('openGlobalSearch')"
       >
         <Search :size="15" />
+      </button>
+
+      <button
+        class="top-icon-btn sync-top-btn"
+        :class="`state-${sync.uiState}`"
+        :title="syncTooltip"
+        aria-label="同步"
+        @click="emit('clickSync')"
+      >
+        <RefreshCw :size="15" :class="{ spin: sync.uiState === 'syncing' }" />
+        <span
+          v-if="sync.uiState === 'conflict' || sync.uiState === 'pending_pull'"
+          class="sync-badge-dot"
+          :class="{ pending: sync.uiState === 'pending_pull' }"
+        />
       </button>
 
       <button
@@ -397,6 +427,7 @@ onBeforeUnmount(() => {
 }
 
 .top-icon-btn {
+  position: relative;
   width: 30px;
   height: 30px;
   border-radius: var(--radius-sm);
@@ -410,6 +441,52 @@ onBeforeUnmount(() => {
 .top-icon-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.top-icon-btn.sync-top-btn.state-synced {
+  color: var(--status-ok);
+}
+
+.top-icon-btn.sync-top-btn.state-syncing,
+.top-icon-btn.sync-top-btn.state-pending_pull {
+  color: var(--accent);
+}
+
+.top-icon-btn.sync-top-btn.state-conflict,
+.top-icon-btn.sync-top-btn.state-error {
+  color: var(--status-danger);
+}
+
+.top-icon-btn.sync-top-btn.state-backoff,
+.top-icon-btn.sync-top-btn.state-offline {
+  color: var(--status-warn);
+}
+
+.sync-badge-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-danger);
+}
+
+.sync-badge-dot.pending {
+  background: var(--accent);
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .avatar-btn {

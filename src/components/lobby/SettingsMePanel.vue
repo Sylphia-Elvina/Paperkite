@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -22,7 +22,12 @@ import SettingsAppearancePage from "@/components/lobby/settings/SettingsAppearan
 import SettingsEditorPage from "@/components/lobby/settings/SettingsEditorPage.vue";
 import SettingsNumberingPage from "@/components/lobby/settings/SettingsNumberingPage.vue";
 import SettingsStoragePage from "@/components/lobby/settings/SettingsStoragePage.vue";
+import SettingsSyncMaintenancePage from "@/components/lobby/settings/SettingsSyncMaintenancePage.vue";
+import SettingsSyncPage from "@/components/lobby/settings/SettingsSyncPage.vue";
+import SettingsSyncPolicyPage from "@/components/lobby/settings/SettingsSyncPolicyPage.vue";
+import SettingsSyncServerPage from "@/components/lobby/settings/SettingsSyncServerPage.vue";
 import { formatShortDateTime } from "@/utils/dateFormat";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
 import { formatBlankLineModeLabel, useUiStore, type FontPreset } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -34,7 +39,6 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: "open-sync-modal"): void;
   (e: "open-conflicts"): void;
   (e: "open-trash"): void;
 }>();
@@ -42,9 +46,26 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const sync = useSyncStore();
+const operationLock = useOperationLockStore();
 
 const showProfileModal = ref(false);
+const syncSubpageBusy = ref(false);
 const FALLBACK_APP_VERSION = __APP_VERSION__;
+
+watch(
+  () => ui.meSubpage,
+  () => {
+    syncSubpageBusy.value = false;
+  },
+);
+
+watch(syncSubpageBusy, (busy) => {
+  ui.meSubpageBackLocked = busy;
+});
+
+onBeforeUnmount(() => {
+  ui.meSubpageBackLocked = false;
+});
 
 const displayName = computed(() => ws.authorProfile?.nickname?.trim() || "作者");
 const displayBio = computed(() => ws.authorProfile?.bio?.trim() || "");
@@ -81,6 +102,14 @@ const syncStatusSummary = computed(() => {
 
 const subpageTitle = computed(() => {
   switch (ui.meSubpage) {
+    case "sync":
+      return "WebDAV 云同步";
+    case "sync-server":
+      return "服务器与账号配置";
+    case "sync-policy":
+      return "同步策略设置";
+    case "sync-maintenance":
+      return "同步维护与数据清理";
     case "settings":
       return "设置";
     case "settings-appearance":
@@ -97,6 +126,11 @@ const subpageTitle = computed(() => {
       return "我的";
   }
 });
+
+function handleBackClick() {
+  if (syncSubpageBusy.value || operationLock.isLocked) return;
+  ui.goBackMeSubpage();
+}
 
 async function handleManualSync() {
   if (sync.hasPendingPull) {
@@ -120,7 +154,8 @@ async function handleManualSync() {
         v-if="ui.meSubpage !== 'root'"
         class="back-btn"
         title="返回上一级"
-        @click="ui.goBackMeSubpage()"
+        :disabled="syncSubpageBusy || operationLock.isLocked"
+        @click="handleBackClick"
       >
         <ArrowLeft :size="17" />
       </button>
@@ -155,7 +190,7 @@ async function handleManualSync() {
 
         <!-- High-Frequency Entry List -->
         <section class="menu-card">
-          <div class="entry-row clickable" @click="emit('open-sync-modal')">
+          <div class="entry-row clickable" @click="ui.meSubpage = 'sync'">
             <div class="entry-icon tint-blue">
               <Cloud :size="17" />
             </div>
@@ -317,6 +352,27 @@ async function handleManualSync() {
       <!-- Level 3D: Local Storage -->
       <SettingsStoragePage v-else-if="ui.meSubpage === 'settings-storage'" :app-info="props.appInfo" />
 
+      <!-- Level 2C: WebDAV Cloud Sync Overview & Subpages -->
+      <SettingsSyncPage
+        v-else-if="ui.meSubpage === 'sync'"
+        @open-conflicts="emit('open-conflicts')"
+      />
+
+      <SettingsSyncServerPage
+        v-else-if="ui.meSubpage === 'sync-server'"
+        @busy-change="syncSubpageBusy = $event"
+      />
+
+      <SettingsSyncPolicyPage
+        v-else-if="ui.meSubpage === 'sync-policy'"
+        @busy-change="syncSubpageBusy = $event"
+      />
+
+      <SettingsSyncMaintenancePage
+        v-else-if="ui.meSubpage === 'sync-maintenance'"
+        @busy-change="syncSubpageBusy = $event"
+      />
+
       <!-- Level 2B: About -->
       <SettingsAboutPage v-else-if="ui.meSubpage === 'about'" :app-info="props.appInfo" />
     </div>
@@ -355,8 +411,13 @@ async function handleManualSync() {
   color: var(--text-primary);
 }
 
-.back-btn:hover {
+.back-btn:hover:not(:disabled) {
   background: var(--bg-hover);
+}
+
+.back-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .panel-head h2 {
@@ -445,84 +506,6 @@ async function handleManualSync() {
   color: var(--text-muted);
 }
 
-.entry-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 11px 12px;
-  border-radius: var(--radius-sm);
-  text-align: left;
-  transition: background var(--transition-fast);
-}
-
-.entry-row.clickable {
-  cursor: pointer;
-}
-
-.entry-row:hover {
-  background: var(--bg-hover);
-}
-
-.entry-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.entry-icon.tint-indigo {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.entry-icon.tint-blue {
-  background: rgba(59, 130, 246, 0.12);
-  color: #3b82f6;
-}
-
-.entry-icon.tint-amber {
-  background: rgba(245, 158, 11, 0.14);
-  color: var(--status-warn);
-}
-
-.entry-icon.tint-slate {
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-}
-
-.entry-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.entry-title {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.entry-sub {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.entry-sub.danger {
-  color: var(--status-danger);
-}
-
-.entry-sub.accent {
-  color: var(--accent);
-  font-weight: 500;
-}
-
 .entry-extra {
   display: flex;
   align-items: center;
@@ -533,41 +516,6 @@ async function handleManualSync() {
   font-size: 12px;
   color: var(--text-muted);
   flex-shrink: 0;
-}
-
-.entry-arrow {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.row-divider {
-  height: 1px;
-  background: var(--border-subtle);
-  margin: 0 12px;
-}
-
-.pill-danger {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: rgba(220, 38, 38, 0.12);
-  color: var(--status-danger);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.pill-accent {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 600;
 }
 
 .mini-icon-btn {

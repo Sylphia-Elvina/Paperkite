@@ -96,6 +96,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
         await ws.refreshCurrentBookTree();
       } else {
         await ws.refreshWorkspace();
+        await ws.refreshBookCovers();
       }
       ws.notifyMutation();
     };

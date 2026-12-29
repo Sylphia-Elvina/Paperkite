@@ -64,7 +64,8 @@ describe("modal accessibility static guard", () => {
       .filter(([relPath]) => isRequiredModalComponent(relPath))
       .sort(([a], [b]) => a.localeCompare(b));
 
-    expect(entries.length).toBeGreaterThanOrEqual(16);
+    // 15 modal components (SyncSettingsModal migrated to native multi-level settings pages).
+    expect(entries.length).toBeGreaterThanOrEqual(15);
 
     const violations: string[] = [];
 

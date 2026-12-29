@@ -7,7 +7,7 @@ import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.v
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { TrashItemKind } from "@/types/models";
-import { formatShortDateTime } from "@/utils/dateFormat";
+import { formatShortDateTime, safeDateTimestamp } from "@/utils/dateFormat";
 
 const emit = defineEmits<{
   (e: "close"): void;
@@ -52,8 +52,8 @@ function formatTime(iso: string): string {
 function remainingRetentionLabel(deletedAt: string): string | null {
   const days = ws.trashConfig.autoPurgeDays;
   if (!days || days <= 0) return null;
-  const deletedMs = new Date(deletedAt).getTime();
-  if (Number.isNaN(deletedMs)) return null;
+  const deletedMs = safeDateTimestamp(deletedAt);
+  if (deletedMs <= 0) return null;
   const expireAt = deletedMs + days * 86_400_000;
   const remainMs = expireAt - Date.now();
   if (remainMs <= 86_400_000) {
@@ -71,8 +71,8 @@ async function handleRetentionChange(nextRaw: string) {
   if (isShortening) {
     const cutoffMs = Date.now() - nextDays * 86_400_000;
     const expiredCount = ws.trashItems.filter((item) => {
-      const ts = new Date(item.deletedAt).getTime();
-      return !Number.isNaN(ts) && ts <= cutoffMs;
+      const ts = safeDateTimestamp(item.deletedAt);
+      return ts > 0 && ts <= cutoffMs;
     }).length;
     if (expiredCount > 0) {
       const ok = await dialog.confirm({

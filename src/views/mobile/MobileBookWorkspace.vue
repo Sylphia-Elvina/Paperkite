@@ -17,6 +17,7 @@ import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { EntityCard, SnapshotModalRequest } from "@/types/models";
 import { copyTextToClipboard } from "@/utils/clipboard";
+import { getSyncStatusTooltip } from "@/utils/syncStatusTooltip";
 import MobileBookHubView from "@/views/mobile/MobileBookHubView.vue";
 import MobileChapterEditorView from "@/views/mobile/MobileChapterEditorView.vue";
 
@@ -31,6 +32,16 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const sync = useSyncStore();
+
+const syncTooltip = computed(() =>
+  getSyncStatusTooltip({
+    uiState: sync.uiState,
+    lastError: sync.lastError,
+    isConfigured: sync.isConfigured,
+    pendingPullCount: sync.pendingPullCount,
+    conflictCount: sync.conflictCount,
+  }),
+);
 
 const { onStageTouchStart, onStageTouchMove, onStageTouchEnd } = useMobileEdgeSwipe();
 
@@ -402,7 +413,7 @@ defineExpose({
               <button
                 class="sub-icon-btn sub-sync-btn"
                 :class="`state-${sync.uiState}`"
-                :title="sync.uiState === 'pending_pull' ? '有云端更新待确认' : '立即同步'"
+                :title="syncTooltip"
                 @click="emit('trigger-sync')"
               >
                 <RefreshCw :size="17" :class="{ spin: sync.uiState === 'syncing' }" />

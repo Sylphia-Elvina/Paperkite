@@ -5,16 +5,17 @@ import type { AppInfo } from "@/api/tauri";
 import BookshelfPanel from "@/components/lobby/BookshelfPanel.vue";
 import SettingsMePanel from "@/components/lobby/SettingsMePanel.vue";
 import StatsOverviewPanel from "@/components/lobby/StatsOverviewPanel.vue";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore, type LobbyTab } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { getSyncStatusTooltip } from "@/utils/syncStatusTooltip";
 
 defineProps<{
   appInfo: AppInfo | null;
 }>();
 
 const emit = defineEmits<{
-  (e: "open-sync-modal"): void;
   (e: "open-conflicts"): void;
   (e: "open-trash"): void;
   (e: "open-global-search"): void;
@@ -24,6 +25,18 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const sync = useSyncStore();
+const operationLock = useOperationLockStore();
+
+const navLocked = computed(() => ui.meSubpageBackLocked || operationLock.isLocked);
+const syncTooltip = computed(() =>
+  getSyncStatusTooltip({
+    uiState: sync.uiState,
+    lastError: sync.lastError,
+    isConfigured: sync.isConfigured,
+    pendingPullCount: sync.pendingPullCount,
+    conflictCount: sync.conflictCount,
+  }),
+);
 
 const navItems: Array<{ id: LobbyTab; label: string; icon: typeof BookOpen }> = [
   { id: "books", label: "书籍", icon: BookOpen },
@@ -38,10 +51,21 @@ const activeTabTitle = computed(
 );
 
 function selectLobbyTab(tab: LobbyTab) {
+  if (navLocked.value) return;
   ui.lobbyTab = tab;
   if (tab === "stats") {
     void ws.refreshWorkspaceStats();
   }
+}
+
+function handleOpenGlobalSearch() {
+  if (navLocked.value) return;
+  emit("open-global-search");
+}
+
+function handleTriggerSync() {
+  if (navLocked.value) return;
+  emit("trigger-sync");
 }
 </script>
 
@@ -56,7 +80,8 @@ function selectLobbyTab(tab: LobbyTab) {
         <button
           class="ml-icon-btn"
           title="全局搜索"
-          @click="emit('open-global-search')"
+          :disabled="navLocked"
+          @click="handleOpenGlobalSearch"
         >
           <Search :size="18" />
         </button>
@@ -71,8 +96,9 @@ function selectLobbyTab(tab: LobbyTab) {
         <button
           class="ml-icon-btn sync-btn"
           :class="`state-${sync.uiState}`"
-          :title="sync.uiState === 'pending_pull' ? '有云端更新待确认' : '同步'"
-          @click="emit('trigger-sync')"
+          :title="syncTooltip"
+          :disabled="navLocked"
+          @click="handleTriggerSync"
         >
           <RefreshCw :size="18" :class="{ spin: sync.uiState === 'syncing' }" />
           <span
@@ -89,6 +115,7 @@ function selectLobbyTab(tab: LobbyTab) {
       <button
         class="profile-card"
         title="查看或编辑作者资料"
+        :disabled="navLocked"
         @click="selectLobbyTab('me')"
       >
         <div class="profile-avatar">
@@ -108,6 +135,7 @@ function selectLobbyTab(tab: LobbyTab) {
           :key="item.id"
           class="nav-item"
           :class="{ active: ui.lobbyTab === item.id }"
+          :disabled="navLocked && ui.lobbyTab !== item.id"
           @click="selectLobbyTab(item.id)"
         >
           <component :is="item.icon" :size="16" />
@@ -128,7 +156,6 @@ function selectLobbyTab(tab: LobbyTab) {
           v-else
           key="me"
           :app-info="appInfo"
-          @open-sync-modal="emit('open-sync-modal')"
           @open-conflicts="emit('open-conflicts')"
           @open-trash="emit('open-trash')"
         />
@@ -146,6 +173,7 @@ function selectLobbyTab(tab: LobbyTab) {
         :key="item.id"
         class="mb-nav-btn"
         :class="{ active: ui.lobbyTab === item.id }"
+        :disabled="navLocked && ui.lobbyTab !== item.id"
         @click="selectLobbyTab(item.id)"
       >
         <component :is="item.icon" :size="20" />

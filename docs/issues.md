@@ -1,7 +1,7 @@
 ## Bugs
 
-<!-- 暂无待处理 Bug -->
+- （暂无待处理项）
 
 ## Feature Ideas
 
-<!-- 暂无待处理 Feature Idea -->
+- （暂无待处理项）

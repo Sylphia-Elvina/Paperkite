@@ -27,7 +27,8 @@ internal object TransferPathGuard {
             cleaned = cleaned.replace("..", "_")
         }
         cleaned = cleaned.trim { it.isWhitespace() || it == '.' }
-        cleaned = truncateFilenamePreservingExtension(cleaned, maxChars).trim()
+        cleaned = truncateFilenamePreservingExtension(cleaned, maxChars)
+            .trim { it.isWhitespace() || it == '.' }
         return cleaned.ifEmpty { defaultFilename }
     }
 

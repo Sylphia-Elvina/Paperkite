@@ -21,6 +21,14 @@ const MAX_RETRIES: u32 = 3;
 const MAX_PROPFIND_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REMOTE_FILE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CLEAR_DEPTH: usize = 12;
+const MAX_RECURSIVE_DELETE_ITEMS: usize = 300;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteDirChild {
+    pub rel_path: String,
+    pub is_collection: bool,
+}
 
 fn read_reader_bounded<R: Read>(
     reader: R,
@@ -329,6 +337,163 @@ impl WebDavProvider {
         self.put_bytes_conditional(rel_path, bytes, None, false)
             .map(|_| ())
     }
+
+    fn propfind_dir_children(&self, dir_rel: &str) -> PaperkiteResult<Option<Vec<RemoteDirChild>>> {
+        let propfind = Method::from_bytes(b"PROPFIND")
+            .map_err(|e| PaperkiteError::Sync(format!("构造 PROPFIND 失败: {e}")))?;
+        let url = self.build_url(dir_rel, true);
+        let body = r#"<?xml version="1.0" encoding="utf-8" ?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>"#;
+        let resp = self.send_with_retry(|c| {
+            c.request(propfind.clone(), &url)
+                .header("Depth", "1")
+                .header(CONTENT_TYPE, "application/xml; charset=utf-8")
+                .body(body)
+        })?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(PaperkiteError::Sync(format!(
+                "WebDAV 认证或权限失败 ({})，无法读取云端目录内容，请检查账号与应用密码",
+                status.as_u16()
+            )));
+        }
+        if !(status.is_success() || status == StatusCode::MULTI_STATUS) {
+            return Err(PaperkiteError::Sync(format!(
+                "列举云端目录内容失败 ({}): {}",
+                status.as_u16(),
+                if dir_rel.is_empty() {
+                    &self.remote_base_path
+                } else {
+                    dir_rel
+                }
+            )));
+        }
+
+        let raw = read_response_bytes_bounded(resp, MAX_PROPFIND_BODY_BYTES, "云端目录列表响应")?;
+        let xml = String::from_utf8(raw)
+            .map_err(|_| PaperkiteError::Sync("云端目录列表响应不是有效的 UTF-8 XML".into()))?;
+        let dir_url_path = Url::parse(&url)
+            .map(|u| u.path().to_string())
+            .unwrap_or_default();
+        let base_url_str = self.build_url("", true);
+        let base_url_path = Url::parse(&base_url_str)
+            .map(|u| u.path().to_string())
+            .unwrap_or_default();
+        Ok(Some(parse_webdav_dir_children_propfind(
+            &xml,
+            &dir_url_path,
+            &base_url_path,
+        )))
+    }
+
+    fn delete_remote_entry(&self, rel_path: &str, trailing_slash: bool) -> PaperkiteResult<StatusCode> {
+        let url = self.build_url(rel_path, trailing_slash);
+        let resp = self.send_with_retry(|c| c.delete(&url))?;
+        Ok(resp.status())
+    }
+
+    fn clear_dir_contents_recursive(
+        &self,
+        dir_rel: &str,
+        depth: usize,
+        recursive_delete_budget: &mut usize,
+    ) -> PaperkiteResult<()> {
+        if depth > MAX_CLEAR_DEPTH {
+            return Err(PaperkiteError::Sync(
+                "云端同步目录嵌套层级过深，已中止清空；请前往网盘网页端手动清空同步目录后再点击「重置同步基线」"
+                    .into(),
+            ));
+        }
+
+        let Some(mut children) = self.propfind_dir_children(dir_rel)? else {
+            return Ok(());
+        };
+
+        if depth == 0 {
+            if children.len() > MAX_RECURSIVE_DELETE_ITEMS {
+                return Err(PaperkiteError::Sync(format!(
+                    "云端同步根目录直接子项过多（超过 {MAX_RECURSIVE_DELETE_ITEMS} 项），为避免误清普通目录或触发网盘限流已中止；请确认同步目录设置正确，或前往网盘网页端手动清空后再点击「重置同步基线」"
+                )));
+            }
+            // Always delete `sync-manifest.json` last so partial failures leave the manifest intact.
+            children.sort_by(|a, b| {
+                let a_is_manifest = !a.is_collection && a.rel_path == MANIFEST_FILENAME;
+                let b_is_manifest = !b.is_collection && b.rel_path == MANIFEST_FILENAME;
+                a_is_manifest
+                    .cmp(&b_is_manifest)
+                    .then_with(|| a.rel_path.cmp(&b.rel_path))
+            });
+        } else {
+            let projected = recursive_delete_budget.saturating_add(children.len());
+            if projected > MAX_RECURSIVE_DELETE_ITEMS {
+                return Err(PaperkiteError::Sync(format!(
+                    "当前网盘不支持整目录删除，需逐项删除的子文件过多（超过 {MAX_RECURSIVE_DELETE_ITEMS} 项），为避免触发网盘限流已中止；请前往网盘网页端手动清空同步目录后，再回到此处点击「重置同步基线」"
+                )));
+            }
+            *recursive_delete_budget = projected;
+        }
+
+        for child in children {
+            if !child.is_collection {
+                let status = self.delete_remote_entry(&child.rel_path, false)?;
+                if status.is_success() || status == StatusCode::NOT_FOUND {
+                    continue;
+                }
+                if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+                    return Err(PaperkiteError::Sync(format!(
+                        "WebDAV 认证或权限失败 ({})，无法删除云端文件: {}",
+                        status.as_u16(),
+                        child.rel_path
+                    )));
+                }
+                return Err(PaperkiteError::Sync(format!(
+                    "删除云端文件失败 ({}): {}",
+                    status.as_u16(),
+                    child.rel_path
+                )));
+            }
+
+            // Try single-request collection DELETE first (works on Jianguoyun/Nextcloud for subdirectories).
+            let status = self.delete_remote_entry(&child.rel_path, true)?;
+            if status.is_success() || status == StatusCode::NOT_FOUND {
+                continue;
+            }
+            if matches!(
+                status,
+                StatusCode::FORBIDDEN
+                    | StatusCode::METHOD_NOT_ALLOWED
+                    | StatusCode::CONFLICT
+                    | StatusCode::LOCKED
+            ) {
+                self.clear_dir_contents_recursive(&child.rel_path, depth + 1, recursive_delete_budget)?;
+                let retry_status = self.delete_remote_entry(&child.rel_path, true)?;
+                if retry_status.is_success() || retry_status == StatusCode::NOT_FOUND {
+                    continue;
+                }
+                return Err(PaperkiteError::Sync(format!(
+                    "清空并删除云端目录失败 ({}): {}",
+                    retry_status.as_u16(),
+                    child.rel_path
+                )));
+            }
+            if status == StatusCode::UNAUTHORIZED {
+                return Err(PaperkiteError::Sync(format!(
+                    "WebDAV 认证失败 ({})，无法删除云端目录: {}",
+                    status.as_u16(),
+                    child.rel_path
+                )));
+            }
+            return Err(PaperkiteError::Sync(format!(
+                "删除云端目录失败 ({}): {}",
+                status.as_u16(),
+                child.rel_path
+            )));
+        }
+
+        Ok(())
+    }
 }
 
 impl SyncProvider for WebDavProvider {
@@ -449,29 +614,17 @@ impl SyncProvider for WebDavProvider {
     fn delete_remote_root(&self) -> PaperkiteResult<()> {
         if self.remote_base_path.trim().is_empty() {
             return Err(PaperkiteError::InvalidInput(
-                "云端同步目录为空，已拒绝执行整目录删除以防误删网盘根目录".into(),
+                "云端同步目录为空，已拒绝执行清空操作以防误删网盘根目录".into(),
             ));
         }
-        let url = self.build_url("", true);
-        let resp = self.send_with_retry(|c| c.delete(&url))?;
-        let status = resp.status();
-        if status.is_success() || status == StatusCode::NOT_FOUND {
-            if let Ok(mut guard) = self.known_dirs.lock() {
-                guard.clear();
-            }
-            return Ok(());
+        // Keep the sync root directory shell (compatible with Jianguoyun, which rejects DELETE on top-level sync roots)
+        // and remove all direct children inside it, deleting `sync-manifest.json` last.
+        let mut recursive_delete_budget = 0usize;
+        self.clear_dir_contents_recursive("", 0, &mut recursive_delete_budget)?;
+        if let Ok(mut guard) = self.known_dirs.lock() {
+            guard.clear();
         }
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Err(PaperkiteError::Sync(format!(
-                "WebDAV 认证或权限失败 ({})，无法清空云端同步目录，请检查账号与应用密码",
-                status.as_u16()
-            )));
-        }
-        Err(PaperkiteError::Sync(format!(
-            "清空云端同步目录失败 ({}): {}",
-            status.as_u16(),
-            self.remote_base_path
-        )))
+        Ok(())
     }
 
     fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>> {
@@ -511,6 +664,160 @@ impl SyncProvider for WebDavProvider {
             .unwrap_or_default();
         Ok(parse_webdav_blobs_propfind(&xml, &base_url_path))
     }
+}
+
+/// Parses a WebDAV PROPFIND Depth: 1 XML body and returns direct children strictly under
+/// `dir_url_path` (which must itself lie within `base_url_path`), rejecting self/parent/traversal hrefs.
+pub(crate) fn parse_webdav_dir_children_propfind(
+    xml: &str,
+    dir_url_path: &str,
+    base_url_path: &str,
+) -> Vec<RemoteDirChild> {
+    let base_prefix = normalize_decoded_dav_path(base_url_path);
+    let dir_prefix = normalize_decoded_dav_path(dir_url_path);
+    if base_prefix.is_empty() || dir_prefix.is_empty() {
+        return Vec::new();
+    }
+    if dir_prefix != base_prefix && !dir_prefix.starts_with(&base_prefix) {
+        return Vec::new();
+    }
+
+    let mut children = Vec::new();
+    let mut seen = HashSet::new();
+    let mut pos = 0usize;
+    let bytes = xml.as_bytes();
+    while let Some(rel_start) = find_next_open_tag(xml, pos, "response") {
+        let Some(content_start) = skip_tag_end(bytes, rel_start) else {
+            break;
+        };
+        if is_self_closing_before(bytes, content_start) {
+            pos = content_start;
+            continue;
+        }
+        let Some((content_end, after_close)) =
+            find_matching_close_tag(xml, content_start, "response")
+        else {
+            break;
+        };
+        let resp_body = &xml[content_start..content_end];
+        pos = after_close;
+
+        let Some(raw_href) = extract_first_element_text(resp_body, "href") else {
+            continue;
+        };
+        let unescaped_href = xml_unescape(raw_href.trim());
+        let Some((rel_path, href_trailing_slash)) =
+            extract_direct_child_rel_path_from_href(&unescaped_href, &dir_prefix, &base_prefix)
+        else {
+            continue;
+        };
+        if !seen.insert(rel_path.clone()) {
+            continue;
+        }
+
+        let is_collection = href_trailing_slash || response_is_collection(resp_body);
+        children.push(RemoteDirChild {
+            rel_path,
+            is_collection,
+        });
+    }
+
+    children
+}
+
+fn response_is_collection(resp_body: &str) -> bool {
+    let bytes = resp_body.as_bytes();
+    let mut pos = 0usize;
+    let mut saw_propstat = false;
+    while let Some(open) = find_next_open_tag(resp_body, pos, "propstat") {
+        saw_propstat = true;
+        let Some(content_start) = skip_tag_end(bytes, open) else {
+            break;
+        };
+        if is_self_closing_before(bytes, content_start) {
+            pos = content_start;
+            continue;
+        }
+        let Some((content_end, after_close)) =
+            find_matching_close_tag(resp_body, content_start, "propstat")
+        else {
+            break;
+        };
+        let propstat_body = &resp_body[content_start..content_end];
+        pos = after_close;
+
+        let is_ok = match extract_first_element_text(propstat_body, "status") {
+            Some(status_text) => status_text.split_whitespace().any(|tok| tok == "200"),
+            None => true,
+        };
+        if !is_ok {
+            continue;
+        }
+        let prop_scope = extract_first_element_text(propstat_body, "prop").unwrap_or(propstat_body);
+        if let Some(rt) = extract_first_element_text(prop_scope, "resourcetype") {
+            if find_next_open_tag(rt, 0, "collection").is_some() {
+                return true;
+            }
+        }
+    }
+
+    if !saw_propstat {
+        let prop_scope = extract_first_element_text(resp_body, "prop").unwrap_or(resp_body);
+        if let Some(rt) = extract_first_element_text(prop_scope, "resourcetype") {
+            if find_next_open_tag(rt, 0, "collection").is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn extract_direct_child_rel_path_from_href(
+    href: &str,
+    dir_prefix: &str,
+    base_prefix: &str,
+) -> Option<(String, bool)> {
+    if href.is_empty() || href.contains('\\') {
+        return None;
+    }
+    let path_part = if href.starts_with("http://") || href.starts_with("https://") {
+        let parsed = Url::parse(href).ok()?;
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return None;
+        }
+        parsed.path().to_string()
+    } else {
+        if href.contains('?') || href.contains('#') {
+            return None;
+        }
+        href.to_string()
+    };
+    let decoded = percent_decode(&path_part)?;
+    if decoded.contains('\\') || decoded.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    if decoded.split('/').any(|seg| seg == ".." || seg == ".") {
+        return None;
+    }
+    let trailing_slash = decoded.ends_with('/');
+    let trimmed = decoded.trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = format!("/{trimmed}");
+    let rel_under_dir = normalized.strip_prefix(dir_prefix)?;
+    if rel_under_dir.is_empty() || rel_under_dir.contains('/') {
+        return None;
+    }
+    let rel_from_base = normalized.strip_prefix(base_prefix)?;
+    if rel_from_base.is_empty()
+        || rel_from_base
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return None;
+    }
+    Some((rel_from_base.to_string(), trailing_slash))
 }
 
 /// Parses a WebDAV PROPFIND XML multistatus body and returns validated `blobs/<64hex>` entries.
@@ -1066,5 +1373,367 @@ mod tests {
 
         let err = read_reader_bounded(&b"hello!"[..], 5, "测试响应").unwrap_err();
         assert!(err.to_string().contains("超出安全上限"));
+    }
+
+    #[test]
+    fn parse_webdav_dir_children_propfind_filters_self_parent_and_traversal() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/Paperkite/</D:href>
+    <D:propstat>
+      <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/Paperkite/sync-manifest.json</D:href>
+    <D:propstat>
+      <D:prop><D:resourcetype/></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/Paperkite/blobs</D:href>
+    <D:propstat>
+      <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/Paperkite/%E6%97%A7%E7%89%88%E7%9B%AE%E5%BD%95/</D:href>
+    <D:propstat>
+      <D:prop><D:resourcetype/></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/Paperkite/../other.txt</D:href>
+  </D:response>
+  <D:response>
+    <D:href>/dav/Paperkite2/escape.txt</D:href>
+  </D:response>
+  <D:response>
+    <D:href>/dav/Paperkite/blobs/nested-file</D:href>
+  </D:response>
+</D:multistatus>"#;
+
+        let children =
+            parse_webdav_dir_children_propfind(xml, "/dav/Paperkite/", "/dav/Paperkite/");
+        assert_eq!(
+            children,
+            vec![
+                RemoteDirChild {
+                    rel_path: "sync-manifest.json".into(),
+                    is_collection: false,
+                },
+                RemoteDirChild {
+                    rel_path: "blobs".into(),
+                    is_collection: true,
+                },
+                RemoteDirChild {
+                    rel_path: "旧版目录".into(),
+                    is_collection: true,
+                },
+            ]
+        );
+    }
+
+    fn spawn_mock_webdav_server<F>(
+        handler: F,
+    ) -> (String, std::sync::Arc<Mutex<Vec<(String, String)>>>, std::thread::JoinHandle<()>)
+    where
+        F: Fn(&str, &str) -> (u16, String) + Send + 'static,
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let log: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_clone = Arc::clone(&log);
+
+        let handle = std::thread::spawn(move || {
+            listener.set_nonblocking(false).unwrap();
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first_line = String::new();
+                if reader.read_line(&mut first_line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let parts: Vec<&str> = first_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    break;
+                }
+                let method = parts[0].to_string();
+                let path = parts[1].to_string();
+                if method == "QUIT" {
+                    break;
+                }
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).unwrap_or(0);
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                }
+                if content_len > 0 {
+                    let mut sink = vec![0u8; content_len];
+                    let _ = std::io::Read::read_exact(&mut reader, &mut sink);
+                }
+                log_clone.lock().unwrap().push((method.clone(), path.clone()));
+                let (status, body) = handler(&method, &path);
+                let reason = match status {
+                    200 => "OK",
+                    204 => "No Content",
+                    207 => "Multi-Status",
+                    403 => "Forbidden",
+                    404 => "Not Found",
+                    405 => "Method Not Allowed",
+                    _ => "Error",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        (format!("http://127.0.0.1:{}", addr.port()), log, handle)
+    }
+
+    fn stop_mock_server(endpoint: &str, handle: std::thread::JoinHandle<()>) {
+        use std::io::Write;
+        use std::net::TcpStream;
+        if let Some(addr) = endpoint.strip_prefix("http://") {
+            if let Ok(mut s) = TcpStream::connect(addr) {
+                let _ = s.write_all(b"QUIT / HTTP/1.1\r\n\r\n");
+            }
+        }
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn delete_remote_root_keeps_root_shell_and_deletes_manifest_last() {
+        let (endpoint, log, handle) = spawn_mock_webdav_server(|method, path| match (method, path) {
+            ("PROPFIND", "/dav/Paperkite/") => (
+                207,
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/Paperkite/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+  <D:response><D:href>/dav/Paperkite/sync-manifest.json</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+  <D:response><D:href>/dav/Paperkite/blobs/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+  <D:response><D:href>/dav/Paperkite/legacy.txt</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>"#
+                    .into(),
+            ),
+            ("DELETE", "/dav/Paperkite/blobs/") => (204, String::new()),
+            ("DELETE", "/dav/Paperkite/legacy.txt") => (204, String::new()),
+            ("DELETE", "/dav/Paperkite/sync-manifest.json") => (204, String::new()),
+            ("DELETE", "/dav/Paperkite/") => (403, "Forbidden".into()),
+            _ => (404, String::new()),
+        });
+
+        let provider = WebDavProvider::new(
+            format!("{endpoint}/dav"),
+            "/Paperkite".into(),
+            "user".into(),
+            "pass".into(),
+        )
+        .unwrap();
+        provider.delete_remote_root().unwrap();
+
+        let requests = log.lock().unwrap().clone();
+        stop_mock_server(&endpoint, handle);
+
+        assert!(!requests.iter().any(|(m, p)| m == "DELETE" && p == "/dav/Paperkite/"));
+        assert_eq!(
+            requests,
+            vec![
+                ("PROPFIND".into(), "/dav/Paperkite/".into()),
+                ("DELETE".into(), "/dav/Paperkite/blobs/".into()),
+                ("DELETE".into(), "/dav/Paperkite/legacy.txt".into()),
+                ("DELETE".into(), "/dav/Paperkite/sync-manifest.json".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn delete_remote_root_falls_back_to_recursive_clear_when_subdir_delete_rejected() {
+        let deleted_nested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let deleted_nested_srv = std::sync::Arc::clone(&deleted_nested);
+        let (endpoint, log, handle) = spawn_mock_webdav_server(move |method, path| match (method, path) {
+            ("PROPFIND", "/dav/Paperkite/") => (
+                207,
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/Paperkite/blobs/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+  <D:response><D:href>/dav/Paperkite/sync-manifest.json</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>"#
+                    .into(),
+            ),
+            ("DELETE", "/dav/Paperkite/blobs/") => {
+                if deleted_nested_srv.load(std::sync::atomic::Ordering::SeqCst) {
+                    (204, String::new())
+                } else {
+                    (405, String::new())
+                }
+            }
+            ("PROPFIND", "/dav/Paperkite/blobs/") => (
+                207,
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/Paperkite/blobs/obj1</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>"#
+                    .into(),
+            ),
+            ("DELETE", "/dav/Paperkite/blobs/obj1") => {
+                deleted_nested_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+                (204, String::new())
+            }
+            ("DELETE", "/dav/Paperkite/sync-manifest.json") => (204, String::new()),
+            _ => (404, String::new()),
+        });
+
+        let provider = WebDavProvider::new(
+            format!("{endpoint}/dav"),
+            "/Paperkite".into(),
+            "user".into(),
+            "pass".into(),
+        )
+        .unwrap();
+        provider.delete_remote_root().unwrap();
+
+        let requests = log.lock().unwrap().clone();
+        stop_mock_server(&endpoint, handle);
+
+        assert_eq!(
+            requests,
+            vec![
+                ("PROPFIND".into(), "/dav/Paperkite/".into()),
+                ("DELETE".into(), "/dav/Paperkite/blobs/".into()),
+                ("PROPFIND".into(), "/dav/Paperkite/blobs/".into()),
+                ("DELETE".into(), "/dav/Paperkite/blobs/obj1".into()),
+                ("DELETE".into(), "/dav/Paperkite/blobs/".into()),
+                ("DELETE".into(), "/dav/Paperkite/sync-manifest.json".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn delete_remote_root_aborts_before_deleting_when_recursive_count_exceeds_limit() {
+        let mut blobs_xml = String::from(
+            r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#,
+        );
+        for i in 0..=MAX_RECURSIVE_DELETE_ITEMS {
+            blobs_xml.push_str(&format!(
+                "<D:response><D:href>/dav/Paperkite/blobs/f_{i}</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+            ));
+        }
+        blobs_xml.push_str("</D:multistatus>");
+
+        let (endpoint, log, handle) = spawn_mock_webdav_server(move |method, path| match (method, path) {
+            ("PROPFIND", "/dav/Paperkite/") => (
+                207,
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/Paperkite/blobs/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+  <D:response><D:href>/dav/Paperkite/sync-manifest.json</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>"#
+                    .into(),
+            ),
+            ("DELETE", "/dav/Paperkite/blobs/") => (403, String::new()),
+            ("PROPFIND", "/dav/Paperkite/blobs/") => (207, blobs_xml.clone()),
+            _ => (204, String::new()),
+        });
+
+        let provider = WebDavProvider::new(
+            format!("{endpoint}/dav"),
+            "/Paperkite".into(),
+            "user".into(),
+            "pass".into(),
+        )
+        .unwrap();
+        let err = provider.delete_remote_root().unwrap_err();
+        let requests = log.lock().unwrap().clone();
+        stop_mock_server(&endpoint, handle);
+
+        assert!(err.to_string().contains("超过"));
+        assert!(!requests
+            .iter()
+            .any(|(m, p)| m == "DELETE" && p == "/dav/Paperkite/sync-manifest.json"));
+        assert!(!requests
+            .iter()
+            .any(|(m, p)| m == "DELETE" && p.starts_with("/dav/Paperkite/blobs/f_")));
+    }
+
+    #[test]
+    fn delete_remote_root_handles_missing_root_and_surfaces_propfind_forbidden() {
+        let (ep404, _, h404) = spawn_mock_webdav_server(|_, _| (404, String::new()));
+        let p404 = WebDavProvider::new(
+            format!("{ep404}/dav"),
+            "/Paperkite".into(),
+            "user".into(),
+            "pass".into(),
+        )
+        .unwrap();
+        assert!(p404.delete_remote_root().is_ok());
+        stop_mock_server(&ep404, h404);
+
+        let (ep403, _, h403) = spawn_mock_webdav_server(|_, _| (403, String::new()));
+        let p403 = WebDavProvider::new(
+            format!("{ep403}/dav"),
+            "/Paperkite".into(),
+            "user".into(),
+            "pass".into(),
+        )
+        .unwrap();
+        let err = p403.delete_remote_root().unwrap_err();
+        stop_mock_server(&ep403, h403);
+        assert!(err.to_string().contains("403"));
+    }
+
+    #[test]
+    fn delete_remote_root_aborts_before_deleting_when_root_has_too_many_children() {
+        let mut root_xml = String::from(
+            r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#,
+        );
+        root_xml.push_str(
+            "<D:response><D:href>/dav/Paperkite/sync-manifest.json</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+        );
+        for i in 0..MAX_RECURSIVE_DELETE_ITEMS {
+            root_xml.push_str(&format!(
+                "<D:response><D:href>/dav/Paperkite/extra_{i}.txt</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+            ));
+        }
+        root_xml.push_str("</D:multistatus>");
+
+        let (endpoint, log, handle) = spawn_mock_webdav_server(move |method, path| match (method, path) {
+            ("PROPFIND", "/dav/Paperkite/") => (207, root_xml.clone()),
+            _ => (204, String::new()),
+        });
+
+        let provider = WebDavProvider::new(
+            format!("{endpoint}/dav"),
+            "/Paperkite".into(),
+            "user".into(),
+            "pass".into(),
+        )
+        .unwrap();
+        let err = provider.delete_remote_root().unwrap_err();
+        let requests = log.lock().unwrap().clone();
+        stop_mock_server(&endpoint, handle);
+
+        assert!(err.to_string().contains("超过"));
+        assert!(!requests.iter().any(|(m, _)| m == "DELETE"));
     }
 }

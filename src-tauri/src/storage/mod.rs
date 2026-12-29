@@ -538,6 +538,36 @@ fn sweep_stale_temp_files_in_dir(
     removed
 }
 
+#[cfg(unix)]
+pub(crate) fn sync_parent_dir(target: &Path) {
+    if let Some(parent) = target.parent() {
+        let dir_path = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        match File::open(dir_path) {
+            Ok(dir) => {
+                if let Err(err) = dir.sync_all() {
+                    crate::logging::log_backend_warn(
+                        "storage:fsync",
+                        &format!("父目录 fsync 失败（已忽略，不影响文件写入）: {err}"),
+                    );
+                }
+            }
+            Err(err) => {
+                crate::logging::log_backend_warn(
+                    "storage:fsync",
+                    &format!("打开父目录用于 fsync 失败（已忽略）: {err}"),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_parent_dir(_target: &Path) {}
+
 /// Atomically writes bytes to `target` using temp file + sync_all + rename
 /// so sudden power loss or crashes cannot leave a half-written manuscript.
 pub fn atomic_write_bytes(target: &Path, data: &[u8]) -> PaperkiteResult<()> {
@@ -558,17 +588,7 @@ pub fn atomic_write_bytes(target: &Path, data: &[u8]) -> PaperkiteResult<()> {
         file.sync_all()?;
         drop(file);
         rename_replace_with_retry(&tmp_path, target)?;
-        #[cfg(unix)]
-        if let Some(parent) = target.parent() {
-            let dir_path = if parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                parent
-            };
-            if let Ok(dir) = File::open(dir_path) {
-                let _ = dir.sync_all();
-            }
-        }
+        sync_parent_dir(target);
         Ok(())
     })();
 

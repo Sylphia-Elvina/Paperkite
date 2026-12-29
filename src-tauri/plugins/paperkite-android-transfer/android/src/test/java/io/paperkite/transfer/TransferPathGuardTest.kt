@@ -79,6 +79,19 @@ class TransferPathGuardTest {
     }
 
     @Test
+    fun sanitizeTrimsTrailingDotAfterTruncation() {
+        assertEquals("a", TransferPathGuard.sanitizeSuggestedFilename("a.b", maxChars = 2))
+        assertEquals(
+            "aaaa",
+            TransferPathGuard.sanitizeSuggestedFilename("aaaa." + "x".repeat(20), maxChars = 5)
+        )
+        assertEquals(
+            TransferPathGuard.DEFAULT_FILENAME,
+            TransferPathGuard.sanitizeSuggestedFilename(".x".repeat(10), maxChars = 1)
+        )
+    }
+
+    @Test
     fun resolveCanonicalStagingFileAcceptsOnlyDirectReadableFileInsideStaging() {
         val staging = tempFolder.newFolder("exports-staging")
         val insideFile = File(staging, "sample.txt").apply { writeText("ok") }

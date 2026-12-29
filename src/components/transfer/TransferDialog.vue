@@ -440,6 +440,7 @@ async function handleImportSubmit() {
         zipFilePath.value = null;
         zipFileStaged.value = false;
         await ws.refreshWorkspace();
+        await ws.refreshBookCovers();
         ws.notifyMutation();
         emit("close");
         await ws.openBookInTab(created.id);

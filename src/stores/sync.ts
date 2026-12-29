@@ -9,6 +9,7 @@ import type {
   PendingSyncItemDetail,
   PendingSyncSummary,
   PruneRemoteBlobsReport,
+  RemoteStorageUsage,
   SaveSyncConfigInput,
   SyncConfigView,
   SyncConnectionTestResult,
@@ -158,9 +159,19 @@ export const useSyncStore = defineStore("sync", () => {
     }
   }
 
+  function clearDebounceTimer() {
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  }
+
   async function saveConfig(input: SaveSyncConfigInput): Promise<SyncConfigView> {
     const saved = await api.saveSyncConfig(input);
     config.value = saved;
+    if (!saved.enabled || !saved.autoSync || !saved.hasPassword) {
+      clearDebounceTimer();
+    }
     pendingPlan.value = null;
     showPreviewModal.value = false;
     lastError.value = null;
@@ -202,10 +213,7 @@ export const useSyncStore = defineStore("sync", () => {
     if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
     if (!dirtySinceLastSync.value) return;
 
-    if (debounceTimer !== null) {
-      window.clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
+    clearDebounceTimer();
 
     const rawDebounce = Number.isFinite(cfg.debounceSecs) ? cfg.debounceSecs : 15;
     const clampedDebounceSecs = Math.min(120, Math.max(5, rawDebounce));
@@ -218,7 +226,15 @@ export const useSyncStore = defineStore("sync", () => {
 
     debounceTimer = window.setTimeout(() => {
       debounceTimer = null;
-      if (dirtySinceLastSync.value && !hasPendingPull.value) {
+      const latestCfg = config.value;
+      if (
+        latestCfg &&
+        latestCfg.enabled &&
+        latestCfg.autoSync &&
+        latestCfg.hasPassword &&
+        dirtySinceLastSync.value &&
+        !hasPendingPull.value
+      ) {
         void triggerSync(false, "auto");
       }
     }, waitMs);
@@ -240,11 +256,11 @@ export const useSyncStore = defineStore("sync", () => {
     if (!isTauriRuntime()) return null;
     if (syncing.value || inFlightSyncPromise) return null;
     if (!isConfigured.value && !force) return null;
-
-    if (debounceTimer !== null) {
-      window.clearTimeout(debounceTimer);
-      debounceTimer = null;
+    if (!force && origin === "auto" && (!config.value?.autoSync || !config.value?.hasPassword)) {
+      return null;
     }
+
+    clearDebounceTimer();
 
     if (force) {
       startManualCooldown();
@@ -538,6 +554,10 @@ export const useSyncStore = defineStore("sync", () => {
     return api.pruneRemoteBlobs(graceHours);
   }
 
+  async function getRemoteStorageUsage(graceHours?: number): Promise<RemoteStorageUsage> {
+    return api.getRemoteStorageUsage(graceHours);
+  }
+
   async function clearRemoteSyncData(): Promise<ClearRemoteSyncResult> {
     const result = await api.clearRemoteSyncData();
     clearScheduledSync();
@@ -629,6 +649,7 @@ export const useSyncStore = defineStore("sync", () => {
     discardConflict,
     resetSyncBaseline,
     pruneRemoteBlobs,
+    getRemoteStorageUsage,
     clearRemoteSyncData,
     pauseAutoSync,
     resumeAutoSync,

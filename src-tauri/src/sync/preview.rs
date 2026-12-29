@@ -713,8 +713,7 @@ pub(crate) fn prepare_sync_plan_with_provider(
         && base_manifest.files.values().any(|entry| !entry.deleted)
     {
         return Err(PaperkiteError::Sync(
-            "远端同步清单 (sync-manifest.json) 缺失或为空，为防止误删本地书库已中止同步；如确认需重新建链，请在同步设置中「重置同步基线」后重试"
-                .into(),
+            crate::sync::engine::REMOTE_MANIFEST_EMPTY_GUARD_MSG.into(),
         ));
     }
 
@@ -1149,10 +1148,7 @@ pub(crate) fn build_item_detail(
                     .map(|b| format_bytes_for_diff(&meta.rel_path, meta.kind, b))
                     .unwrap_or_default()
             });
-            (
-                content,
-                Some("双端均修改了该结构化索引文件，应用时将按三路合并规则自动合并（右侧展示合并后结果预览）。".to_string()),
-            )
+            (content, None)
         }
         PendingSyncAction::Conflict => (
             remote_bytes

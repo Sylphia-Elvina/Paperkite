@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatShortDateTime, formatTimeOnly, safeDateTimestamp } from "./dateFormat";
+import { formatDateYmd, formatShortDateTime, formatTimeOnly, safeDateTimestamp } from "./dateFormat";
 
 describe("formatShortDateTime", () => {
   it("returns fallback for nullish, empty, or malformed timestamps", () => {
@@ -33,6 +33,25 @@ describe("formatTimeOnly", () => {
     expect(result.length).toBeGreaterThan(0);
     expect(result).not.toContain("Invalid Date");
     expect(result).toMatch(/\d{2}:\d{2}:\d{2}/);
+  });
+});
+
+describe("formatDateYmd", () => {
+  it("returns fallback for nullish, empty, or malformed timestamps", () => {
+    expect(formatDateYmd(null)).toBe("");
+    expect(formatDateYmd(undefined, "-")).toBe("-");
+    expect(formatDateYmd("", "未知日期")).toBe("未知日期");
+    expect(formatDateYmd("not-a-date", "无效")).toBe("无效");
+    expect(formatDateYmd("not-a-date")).not.toContain("Invalid Date");
+    expect(formatDateYmd("not-a-date")).not.toContain("NaN");
+  });
+
+  it("formats valid ISO timestamps as YYYY/MM/DD date strings", () => {
+    const result = formatDateYmd("2026-12-23T08:09:10.000Z");
+    expect(result.length).toBeGreaterThan(0);
+    expect(result).not.toContain("Invalid Date");
+    expect(result).not.toContain("NaN");
+    expect(result).toMatch(/\d{4}\D\d{2}\D\d{2}/);
   });
 });
 

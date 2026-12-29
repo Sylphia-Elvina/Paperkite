@@ -15,6 +15,7 @@ import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { UpdateCheckResult, UpdateDownloadProgress } from "@/types/models";
 import { copyTextToClipboard } from "@/utils/clipboard";
+import { formatDateYmd } from "@/utils/dateFormat";
 import { formatErrorMessage } from "@/utils/error";
 import {
   handleSafeMarkdownLinkClick,
@@ -63,14 +64,7 @@ function formatBytesMb(bytes: number): string {
 }
 
 function formatPublishedDate(iso: string | null): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
+  return formatDateYmd(iso);
 }
 
 async function handleCheckUpdate() {

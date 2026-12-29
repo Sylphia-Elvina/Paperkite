@@ -152,6 +152,7 @@ pub fn run() {
             commands::reset_sync_baseline,
             commands::prune_remote_blobs,
             commands::clear_remote_sync_data,
+            commands::get_remote_storage_usage,
             commands::get_author_profile,
             commands::save_author_profile,
             commands::set_book_cover,

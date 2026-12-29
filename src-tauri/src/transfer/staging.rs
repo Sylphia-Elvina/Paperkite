@@ -161,6 +161,7 @@ pub fn copy_staged_to_destination(staging_path: &Path, dest_path: &Path) -> Pape
         dst_file.sync_all()?;
         drop(dst_file);
         crate::storage::rename_replace_with_retry(&tmp_path, dest_path)?;
+        crate::storage::sync_parent_dir(dest_path);
         Ok(())
     })();
     if copy_res.is_err() {

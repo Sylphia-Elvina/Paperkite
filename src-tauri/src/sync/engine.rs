@@ -39,6 +39,29 @@ enum StructuralMergeOutcome<T> {
     SkippedLocalChanged,
 }
 
+pub(crate) const REMOTE_MANIFEST_EMPTY_GUARD_MSG: &str = "远端同步清单 (sync-manifest.json) 缺失或为空，为防止误删本地书库已中止同步；请确认网盘同步目录未被清空或切换，若确认要以本机数据重新初始化云端，请前往「WebDAV 云同步 → 同步维护与数据清理」点击「重置同步基线」后再同步";
+
+pub(crate) fn format_sync_completion_message(
+    downloaded: usize,
+    uploaded: usize,
+    deleted_local: usize,
+    deleted_remote: usize,
+    merged: usize,
+    conflicts_created: usize,
+) -> String {
+    if conflicts_created > 0 {
+        return format!("同步完成，检测到 {conflicts_created} 处冲突已保留副本");
+    }
+    let pulled = downloaded + deleted_local + merged;
+    let pushed = uploaded + deleted_remote;
+    match (pulled, pushed) {
+        (0, 0) => "已是最新".to_string(),
+        (p, 0) => format!("同步完成：拉取 {p}"),
+        (0, u) => format!("同步完成：推送 {u}"),
+        (p, u) => format!("同步完成：拉取 {p}、推送 {u}"),
+    }
+}
+
 pub(crate) fn resolve_download_remote_key(
     rel_path: &str,
     entry: &SyncFileEntry,
@@ -490,8 +513,7 @@ pub(crate) fn run_incremental_sync_with_options(
             && base_manifest.files.values().any(|entry| !entry.deleted)
         {
             return Err(PaperkiteError::Sync(
-                "远端同步清单 (sync-manifest.json) 缺失或为空，为防止误删本地书库已中止同步；如确认需重新建链，请在同步设置中「重置本地同步基线」后重试"
-                    .into(),
+                REMOTE_MANIFEST_EMPTY_GUARD_MSG.into(),
             ));
         }
 
@@ -1219,20 +1241,14 @@ pub(crate) fn run_incremental_sync_with_options(
         } else {
             "synced"
         };
-        let message = if total_conflicts_created > 0 {
-            format!("同步完成，检测到 {total_conflicts_created} 处冲突已保留副本")
-        } else if total_downloaded == 0
-            && total_uploaded == 0
-            && total_merged == 0
-            && total_deleted_local == 0
-            && total_deleted_remote == 0
-        {
-            "已是最新".to_string()
-        } else {
-            format!(
-                "同步完成：拉取 {total_downloaded}、推送 {total_uploaded}、合并 {total_merged}"
-            )
-        };
+        let message = format_sync_completion_message(
+            total_downloaded,
+            total_uploaded,
+            total_deleted_local,
+            total_deleted_remote,
+            total_merged,
+            total_conflicts_created,
+        );
 
         return Ok(SyncReport {
             status: status.to_string(),
@@ -1251,4 +1267,34 @@ pub(crate) fn run_incremental_sync_with_options(
     Err(PaperkiteError::SyncPreconditionFailed(
         "多端并发同步冲突重试次数已达上限，请稍后重试".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_sync_completion_message;
+
+    #[test]
+    fn format_sync_completion_message_covers_all_directions_and_conflicts() {
+        assert_eq!(format_sync_completion_message(0, 0, 0, 0, 0, 0), "已是最新");
+        assert_eq!(
+            format_sync_completion_message(2, 0, 1, 0, 1, 0),
+            "同步完成：拉取 4"
+        );
+        assert_eq!(
+            format_sync_completion_message(0, 1, 0, 2, 0, 0),
+            "同步完成：推送 3"
+        );
+        assert_eq!(
+            format_sync_completion_message(2, 1, 1, 1, 1, 0),
+            "同步完成：拉取 4、推送 2"
+        );
+        assert_eq!(
+            format_sync_completion_message(0, 0, 0, 0, 2, 0),
+            "同步完成：拉取 2"
+        );
+        assert_eq!(
+            format_sync_completion_message(1, 2, 0, 0, 0, 3),
+            "同步完成，检测到 3 处冲突已保留副本"
+        );
+    }
 }

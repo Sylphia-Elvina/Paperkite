@@ -18,8 +18,10 @@ import AppModalShell from "@/components/common/AppModalShell.vue";
 import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import {
   actionLabel,
+  displayActionKind,
   formatSyncBytes as formatBytes,
   useSyncPreviewModal,
+  type PreviewCategoryKey,
 } from "@/composables/useSyncPreviewModal";
 import { useSyncStore } from "@/stores/sync";
 
@@ -31,6 +33,10 @@ const sync = useSyncStore();
 
 const {
   summary,
+  activeCategory,
+  categoryTabs,
+  filteredItems,
+  activeCategoryStats,
   selectedItem,
   isDetailView,
   detail,
@@ -41,6 +47,9 @@ const {
   actionError,
   diffResult,
   displayDiffRows,
+  fullTextLines,
+  isFullTextDeletedPreview,
+  expandFoldRange,
   openItemDetail,
   retryLoadDetail,
   backToList,
@@ -53,6 +62,43 @@ const {
 } = useSyncPreviewModal({
   onOpenConflicts: () => emit("openConflicts"),
 });
+
+function handleSelectCategory(key: PreviewCategoryKey, event: MouseEvent) {
+  activeCategory.value = key;
+  const target = event.currentTarget;
+  if (target instanceof HTMLElement && typeof target.scrollIntoView === "function") {
+    target.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+  }
+}
+
+function handleCategoryTabKeydown(index: number, event: KeyboardEvent) {
+  const tabs = categoryTabs.value;
+  if (tabs.length <= 1) return;
+  let nextIdx: number | null = null;
+  if (event.key === "ArrowRight") {
+    nextIdx = (index + 1) % tabs.length;
+  } else if (event.key === "ArrowLeft") {
+    nextIdx = (index - 1 + tabs.length) % tabs.length;
+  } else if (event.key === "Home") {
+    nextIdx = 0;
+  } else if (event.key === "End") {
+    nextIdx = tabs.length - 1;
+  }
+  if (nextIdx === null) return;
+  event.preventDefault();
+  const nextTab = tabs[nextIdx];
+  if (!nextTab) return;
+  activeCategory.value = nextTab.key;
+  const current = event.currentTarget;
+  const tablist = current instanceof HTMLElement ? current.parentElement : null;
+  const nextBtn = tablist?.querySelectorAll<HTMLElement>('[role="tab"]')[nextIdx];
+  if (nextBtn) {
+    nextBtn.focus();
+    if (typeof nextBtn.scrollIntoView === "function") {
+      nextBtn.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
+  }
+}
 
 defineExpose({
   isBusy,
@@ -85,6 +131,7 @@ onUnmounted(() => {
             class="icon-back-btn"
             :disabled="actionBusy"
             title="返回变更列表"
+            aria-label="返回变更列表"
             @click="backToList"
           >
             <ArrowLeft :size="16" />
@@ -94,7 +141,7 @@ onUnmounted(() => {
           <div class="head-titles">
             <template v-if="isDetailView && selectedItem">
               <div class="head-main-title">
-                <span class="action-badge" :class="`action-${selectedItem.action}`">
+                <span class="action-badge" :class="`action-${displayActionKind(selectedItem.action)}`">
                   {{ actionLabel(selectedItem.action) }}
                 </span>
                 <span class="title-ellipsis">{{ selectedItem.title }}</span>
@@ -116,6 +163,7 @@ onUnmounted(() => {
           type="button"
           class="close-btn"
           title="取消同步"
+          aria-label="取消同步"
           :disabled="actionBusy"
           @click="handleHeaderClose"
         >
@@ -125,22 +173,37 @@ onUnmounted(() => {
 
       <!-- List View -->
       <template v-if="!isDetailView && summary">
+        <div class="category-tabs" role="tablist" aria-label="变更分类">
+          <button
+            v-for="(tab, idx) in categoryTabs"
+            :key="tab.key"
+            type="button"
+            class="category-tab"
+            :class="{ active: activeCategory === tab.key }"
+            role="tab"
+            :aria-selected="activeCategory === tab.key"
+            :tabindex="activeCategory === tab.key ? 0 : -1"
+            @click="handleSelectCategory(tab.key, $event)"
+            @keydown="handleCategoryTabKeydown(idx, $event)"
+          >
+            <span class="tab-label">{{ tab.label }}</span>
+            <span class="tab-count">{{ tab.count }}</span>
+          </button>
+        </div>
+
         <div class="summary-strip">
           <div class="summary-pills">
-            <span v-if="summary.addCount > 0" class="stat-pill action-add">
-              新增 {{ summary.addCount }}
+            <span v-if="activeCategoryStats.addCount > 0" class="stat-pill action-add">
+              新增 {{ activeCategoryStats.addCount }}
             </span>
-            <span v-if="summary.modifyCount > 0" class="stat-pill action-modify">
-              修改 {{ summary.modifyCount }}
+            <span v-if="activeCategoryStats.modifyCount > 0" class="stat-pill action-modify">
+              修改 {{ activeCategoryStats.modifyCount }}
             </span>
-            <span v-if="summary.deleteCount > 0" class="stat-pill action-delete">
-              删除 {{ summary.deleteCount }}
+            <span v-if="activeCategoryStats.deleteCount > 0" class="stat-pill action-delete">
+              删除 {{ activeCategoryStats.deleteCount }}
             </span>
-            <span v-if="summary.mergeCount > 0" class="stat-pill action-merge">
-              合并 {{ summary.mergeCount }}
-            </span>
-            <span v-if="summary.conflictCount > 0" class="stat-pill action-conflict">
-              冲突 {{ summary.conflictCount }}
+            <span v-if="activeCategoryStats.conflictCount > 0" class="stat-pill action-conflict">
+              冲突 {{ activeCategoryStats.conflictCount }}
             </span>
           </div>
           <div v-if="summary.localUploadCount > 0 || summary.localDeleteRemoteCount > 0" class="local-note">
@@ -155,14 +218,14 @@ onUnmounted(() => {
 
         <div class="change-list">
           <button
-            v-for="item in summary.items"
+            v-for="item in filteredItems"
             :key="item.relPath"
             type="button"
             class="change-row"
             :disabled="actionBusy"
             @click="openItemDetail(item)"
           >
-            <span class="action-badge" :class="`action-${item.action}`">
+            <span class="action-badge" :class="`action-${displayActionKind(item.action)}`">
               {{ actionLabel(item.action) }}
             </span>
 
@@ -253,30 +316,52 @@ onUnmounted(() => {
             <span>{{ detail.note }}</span>
           </div>
 
-          <DiffDegradedBanner v-if="!detail.isBinary && diffResult.degraded" />
+          <DiffDegradedBanner v-if="!detail.isBinary && onlyChangedLines && diffResult.degraded" />
 
           <div v-if="detail.isBinary" class="detail-state">
             <Image :size="24" class="binary-icon" />
             <span>{{ detail.note ?? "二进制图片文件不支持文本差异预览" }}</span>
           </div>
 
-          <div v-else class="diff-viewer">
-            <div
+          <div v-else-if="onlyChangedLines" class="diff-viewer">
+            <template
               v-for="(row, idx) in displayDiffRows"
-              :key="idx"
-              class="diff-row"
-              :class="row.kind === 'fold' ? 'diff-fold' : `diff-${row.type}`"
+              :key="row.kind === 'fold' ? `fold-${row.foldKey}` : `line-${idx}`"
             >
-              <template v-if="row.kind === 'fold'">
+              <button
+                v-if="row.kind === 'fold'"
+                type="button"
+                class="diff-row diff-fold"
+                @click="row.foldKey && expandFoldRange(row.foldKey)"
+              >
                 <span class="diff-sign">⋯</span>
-                <span class="diff-text">已折叠 {{ row.foldedCount }} 行未变动内容</span>
-              </template>
-              <template v-else>
+                <span class="diff-text">已折叠 {{ row.foldedCount }} 行未变动内容（点击展开）</span>
+              </button>
+              <div
+                v-else
+                class="diff-row"
+                :class="`diff-${row.type}`"
+              >
                 <span class="diff-sign">
                   {{ row.type === "add" ? "+" : row.type === "del" ? "-" : " " }}
                 </span>
                 <span class="diff-text">{{ row.text || " " }}</span>
-              </template>
+              </div>
+            </template>
+          </div>
+
+          <div v-else class="fulltext-viewer">
+            <div v-if="isFullTextDeletedPreview" class="fulltext-deleted-hint">
+              <Info :size="13" class="hint-icon" />
+              <span>以下为本机即将移除的全文内容</span>
+            </div>
+            <div v-if="fullTextLines.length === 0" class="fulltext-empty">
+              （内容为空）
+            </div>
+            <div v-else class="fulltext-body">
+              <p v-for="(line, idx) in fullTextLines" :key="idx" class="fulltext-line">
+                {{ line || "\u00a0" }}
+              </p>
             </div>
           </div>
         </template>
@@ -422,6 +507,58 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+.category-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  flex-shrink: 0;
+}
+
+.category-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.category-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.category-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.category-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tab-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
 .summary-strip {
   padding: 10px 16px;
   display: flex;
@@ -468,11 +605,6 @@ onUnmounted(() => {
 .action-conflict {
   background: rgba(220, 38, 38, 0.12);
   color: var(--status-danger);
-}
-
-.action-merge {
-  background: rgba(217, 119, 6, 0.12);
-  color: var(--status-warn);
 }
 
 .local-note {
@@ -739,12 +871,75 @@ onUnmounted(() => {
 }
 
 .diff-fold {
+  width: 100%;
+  border: none;
+  text-align: left;
   background: var(--bg-subtle);
   color: var(--text-muted);
   font-family: var(--font-sans);
   font-size: 11.5px;
-  padding: 4px 14px;
+  padding: 5px 14px;
   margin: 4px 0;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.diff-fold:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.diff-fold:active {
+  opacity: 0.85;
+}
+
+.fulltext-viewer {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-canvas);
+}
+
+.fulltext-deleted-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.hint-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.fulltext-empty {
+  padding: 28px 20px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.fulltext-body {
+  padding: 16px 22px 24px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.85;
+  color: var(--text-primary);
+}
+
+.fulltext-line {
+  margin: 0 0 0.45em;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.fulltext-line:last-child {
+  margin-bottom: 0;
 }
 
 .action-error {
@@ -843,6 +1038,14 @@ onUnmounted(() => {
 
   .preview-head {
     padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  }
+
+  .category-tabs {
+    padding: 8px 12px;
+  }
+
+  .summary-strip {
+    padding: 8px 12px;
   }
 
   .preview-foot {

@@ -532,4 +532,40 @@ describe("useSyncStore version tracking, preview confirmation & syncBeforeLeave"
     expect(sync.config?.enabled).toBe(true);
     expect(sync.lastSyncedAt).toBe("2026-12-28T00:00:00Z");
   });
+
+  it("saveConfig switching to manual sync cancels pending debounce timer and blocks auto sync", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+
+    // Schedule an auto-sync debounce timer
+    sync.notifyLocalChange("typing");
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Switch to manual sync and save
+    const manualCfg = { ...makeConfig(), autoSync: false };
+    apiMocks.saveSyncConfig.mockResolvedValueOnce(manualCfg);
+    apiMocks.getSyncStatus.mockResolvedValueOnce(makeStatus());
+    apiMocks.listConflicts.mockResolvedValueOnce([]);
+
+    await sync.saveConfig({
+      enabled: true,
+      endpoint: manualCfg.endpoint,
+      remoteBasePath: manualCfg.remoteBasePath,
+      username: manualCfg.username,
+      autoSync: false,
+      syncOnTyping: true,
+      confirmBeforePull: true,
+      debounceSecs: 15,
+      minIntervalSecs: 60,
+    });
+
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // Even direct non-forced auto trigger is blocked when autoSync is false
+    const autoRes = await sync.triggerSync(false, "auto");
+    expect(autoRes).toBeNull();
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+  });
 });

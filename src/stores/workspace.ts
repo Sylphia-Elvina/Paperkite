@@ -93,6 +93,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   let toastTimer: number | null = null;
   let bookLoadSeq = 0;
+  let coverRefreshSeq = 0;
   let reloadSeq = 0;
   let mobileNavBusy = false;
   const mutationListeners = new Set<(kind: "typing" | "leave" | "other") => void>();
@@ -286,9 +287,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   async function refreshBookCovers() {
     if (!isTauriRuntime() || !workspace.value) return;
+    const seq = ++coverRefreshSeq;
+    const books = workspace.value.books;
     const next: Record<string, string> = {};
     await Promise.all(
-      workspace.value.books.map(async (b) => {
+      books.map(async (b) => {
         if (!b.coverPath) return;
         try {
           const url = await api.readAssetDataUrl(b.coverPath);
@@ -298,6 +301,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         }
       }),
     );
+    if (seq !== coverRefreshSeq) return;
     bookCoverUrls.value = next;
   }
 
@@ -607,10 +611,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
   }
 
-  async function goToLobby(tab?: LobbyTab) {
+  async function goToLobby(tab?: LobbyTab): Promise<boolean> {
     if (ui.surface === "book") {
       const ok = await flushAllAndNotifyLeaveIfDirty();
-      if (!ok) return;
+      if (!ok) return false;
     }
     if (tab) {
       ui.lobbyTab = tab;
@@ -625,6 +629,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (ui.lobbyTab === "stats") {
       void refreshWorkspaceStats();
     }
+    return true;
   }
 
   async function openBookInTab(bookId: string) {
@@ -853,6 +858,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       throw new Error("当前文档保存失败，已中止删除作品以防丢稿");
     }
     await api.deleteBook(bookId);
+    coverRefreshSeq += 1;
+    if (Object.prototype.hasOwnProperty.call(bookCoverUrls.value, bookId)) {
+      const nextCovers = { ...bookCoverUrls.value };
+      delete nextCovers[bookId];
+      bookCoverUrls.value = nextCovers;
+    }
     useUiStore().removeBookSidebarState(bookId);
     workspace.value = await api.getWorkspace();
     trashItems.value = await api.listTrash();

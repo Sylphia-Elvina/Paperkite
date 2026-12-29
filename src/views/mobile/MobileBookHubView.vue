@@ -33,6 +33,7 @@ import { useSyncStore } from "@/stores/sync";
 import { useUiStore, type MobileBookTab } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { compressImageFileToDataUrl } from "@/utils/imageCompress";
+import { getSyncStatusTooltip } from "@/utils/syncStatusTooltip";
 
 const emit = defineEmits<{
   (e: "open-trash"): void;
@@ -43,6 +44,16 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const sync = useSyncStore();
+
+const syncTooltip = computed(() =>
+  getSyncStatusTooltip({
+    uiState: sync.uiState,
+    lastError: sync.lastError,
+    isConfigured: sync.isConfigured,
+    pendingPullCount: sync.pendingPullCount,
+    conflictCount: sync.conflictCount,
+  }),
+);
 
 const catalogRef = ref<InstanceType<typeof CatalogSidebar> | null>(null);
 const entityRef = ref<InstanceType<typeof EntityListSidebar> | null>(null);
@@ -186,7 +197,7 @@ defineExpose({
         <button
           class="icon-btn sync-btn"
           :class="`state-${sync.uiState}`"
-          :title="sync.uiState === 'pending_pull' ? '有云端更新待确认' : '同步'"
+          :title="syncTooltip"
           @click="emit('trigger-sync')"
         >
           <RefreshCw :size="17" :class="{ spin: sync.uiState === 'syncing' }" />
