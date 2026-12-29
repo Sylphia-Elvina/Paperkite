@@ -8,6 +8,7 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "@lucide/vue";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
 import AssistAppearanceSection from "@/components/workspace/AssistAppearanceSection.vue";
 import PrivacyModePanel from "@/components/workspace/PrivacyModePanel.vue";
 import QuickToolsConfigModal from "@/components/workspace/QuickToolsConfigModal.vue";
@@ -259,11 +260,13 @@ watch(
       </button>
     </div>
 
-    <QuickToolsConfigModal
-      v-if="showToolsConfig"
-      :tools="toolMetas"
-      @close="showToolsConfig = false"
-    />
+    <AppDialogPortal>
+      <QuickToolsConfigModal
+        v-if="showToolsConfig"
+        :tools="toolMetas"
+        @close="showToolsConfig = false"
+      />
+    </AppDialogPortal>
   </div>
 </template>
 

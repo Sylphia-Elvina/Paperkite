@@ -18,6 +18,7 @@ import {
   Trash2,
   Upload,
 } from "@lucide/vue";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
 import BatchMoveVolumeModal from "@/components/workspace/BatchMoveVolumeModal.vue";
 import CreateItemModal, {
@@ -973,31 +974,37 @@ defineExpose({
       @exit="selection.exit()"
     />
 
-    <CreateItemModal
-      v-if="createModalKind"
-      :kind="createModalKind"
-      :subtitle-hint="createSubtitleHint"
-      @close="createModalKind = null"
-      @submit="handleCreateSubmit"
-    />
+    <AppDialogPortal>
+      <CreateItemModal
+        v-if="createModalKind"
+        :kind="createModalKind"
+        :subtitle-hint="createSubtitleHint"
+        @close="createModalKind = null"
+        @submit="handleCreateSubmit"
+      />
+    </AppDialogPortal>
 
-    <MoveToVolumeModal
-      v-if="moveTargetChapter"
-      :chapter-title="moveTargetChapter.title"
-      :current-volume-id="moveTargetChapter.volumeId"
-      :volumes="ws.orderedVolumes"
-      @close="moveTargetChapter = null"
-      @select="handleSelectTargetVolume"
-    />
+    <AppDialogPortal>
+      <MoveToVolumeModal
+        v-if="moveTargetChapter"
+        :chapter-title="moveTargetChapter.title"
+        :current-volume-id="moveTargetChapter.volumeId"
+        :volumes="ws.orderedVolumes"
+        @close="moveTargetChapter = null"
+        @select="handleSelectTargetVolume"
+      />
+    </AppDialogPortal>
 
-    <BatchMoveVolumeModal
-      v-if="showBatchMoveModal"
-      :volumes="ws.orderedVolumes"
-      :selected-count="selection.selectedCount.value"
-      title="批量移至分卷"
-      @confirm="handleBatchMoveChapters"
-      @close="showBatchMoveModal = false"
-    />
+    <AppDialogPortal>
+      <BatchMoveVolumeModal
+        v-if="showBatchMoveModal"
+        :volumes="ws.orderedVolumes"
+        :selected-count="selection.selectedCount.value"
+        title="批量移至分卷"
+        @confirm="handleBatchMoveChapters"
+        @close="showBatchMoveModal = false"
+      />
+    </AppDialogPortal>
 
     <!-- Floating Drag Ghost Pill -->
     <Teleport to="body">

@@ -12,7 +12,6 @@ import {
   PinOff,
   ScrollText,
   Search,
-  Trash2,
   Users,
   X,
 } from "@lucide/vue";
@@ -36,7 +35,6 @@ import { copyTextToClipboard } from "@/utils/clipboard";
 
 const emit = defineEmits<{
   (e: "open-snapshots", request?: SnapshotModalRequest): void;
-  (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
   (e: "entity-hover", payload: EntityHoverPayload | null): void;
   (e: "entity-cursor-hit", payload: EntityCursorPayload | null): void;
@@ -352,13 +350,6 @@ onBeforeUnmount(() => {
           <span>{{ tool.label }}</span>
         </button>
       </div>
-
-      <div class="rail-bottom">
-        <button class="rail-btn" title="回收站" @click="emit('open-trash')">
-          <Trash2 :size="16" />
-          <span>回收</span>
-        </button>
-      </div>
     </nav>
 
     <!-- 2. Secondary Left Panel -->
@@ -615,8 +606,7 @@ onBeforeUnmount(() => {
   border-right: 1px solid var(--border-subtle);
 }
 
-.rail-top,
-.rail-bottom {
+.rail-top {
   display: flex;
   flex-direction: column;
   align-items: center;

@@ -8,6 +8,7 @@ export type MeSubpage =
   | "sync-server"
   | "sync-policy"
   | "sync-maintenance"
+  | "trash"
   | "settings"
   | "settings-appearance"
   | "settings-editor"
@@ -19,6 +20,7 @@ export type MeSubpageDirection = "forward" | "back";
 const ME_SUBPAGE_DEPTH: Record<MeSubpage, number> = {
   root: 0,
   sync: 1,
+  trash: 1,
   settings: 1,
   about: 1,
   "sync-server": 2,

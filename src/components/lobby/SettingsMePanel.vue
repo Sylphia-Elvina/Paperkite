@@ -16,6 +16,7 @@ import {
   Type,
 } from "@lucide/vue";
 import type { AppInfo } from "@/api/tauri";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
 import AuthorProfileModal from "@/components/lobby/AuthorProfileModal.vue";
 import SettingsAboutPage from "@/components/lobby/settings/SettingsAboutPage.vue";
 import SettingsAppearancePage from "@/components/lobby/settings/SettingsAppearancePage.vue";
@@ -26,6 +27,7 @@ import SettingsSyncMaintenancePage from "@/components/lobby/settings/SettingsSyn
 import SettingsSyncPage from "@/components/lobby/settings/SettingsSyncPage.vue";
 import SettingsSyncPolicyPage from "@/components/lobby/settings/SettingsSyncPolicyPage.vue";
 import SettingsSyncServerPage from "@/components/lobby/settings/SettingsSyncServerPage.vue";
+import SettingsTrashPage from "@/components/lobby/settings/SettingsTrashPage.vue";
 import { formatShortDateTime } from "@/utils/dateFormat";
 import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
@@ -40,7 +42,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "open-conflicts"): void;
-  (e: "open-trash"): void;
 }>();
 
 const ui = useUiStore();
@@ -50,6 +51,7 @@ const operationLock = useOperationLockStore();
 
 const showProfileModal = ref(false);
 const syncSubpageBusy = ref(false);
+const trashPageRef = ref<InstanceType<typeof SettingsTrashPage> | null>(null);
 const FALLBACK_APP_VERSION = __APP_VERSION__;
 
 watch(
@@ -114,6 +116,8 @@ const subpageTitle = computed(() => {
       return "同步策略设置";
     case "sync-maintenance":
       return "同步维护与数据清理";
+    case "trash":
+      return "回收站";
     case "settings":
       return "设置";
     case "settings-appearance":
@@ -159,16 +163,27 @@ async function handleManualSync() {
   <div class="me-panel">
     <!-- Header with Back Navigation for Subpages -->
     <div class="panel-head">
+      <div class="panel-head-left">
+        <button
+          v-if="ui.meSubpage !== 'root'"
+          class="back-btn"
+          title="返回上一级"
+          :disabled="syncSubpageBusy || operationLock.isLocked"
+          @click="handleBackClick"
+        >
+          <ArrowLeft :size="17" />
+        </button>
+        <h2>{{ subpageTitle }}</h2>
+      </div>
       <button
-        v-if="ui.meSubpage !== 'root'"
-        class="back-btn"
-        title="返回上一级"
+        v-if="ui.meSubpage === 'trash' && ws.trashItems.length > 0"
+        type="button"
+        class="head-danger-btn"
         :disabled="syncSubpageBusy || operationLock.isLocked"
-        @click="handleBackClick"
+        @click="trashPageRef?.handleEmpty()"
       >
-        <ArrowLeft :size="17" />
+        清空回收站
       </button>
-      <h2>{{ subpageTitle }}</h2>
     </div>
 
     <div class="me-stage">
@@ -256,7 +271,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="emit('open-trash')">
+          <button class="entry-row" @click="ui.navigateMeSubpage('trash')">
             <div class="entry-icon tint-amber">
               <Trash2 :size="17" />
             </div>
@@ -395,6 +410,13 @@ async function handleManualSync() {
         @busy-change="syncSubpageBusy = $event"
       />
 
+      <!-- Level 2D: Trash -->
+      <SettingsTrashPage
+        v-else-if="ui.meSubpage === 'trash'"
+        ref="trashPageRef"
+        @busy-change="syncSubpageBusy = $event"
+      />
+
             <!-- Level 2B: About -->
             <SettingsAboutPage v-else-if="ui.meSubpage === 'about'" :app-info="props.appInfo" />
           </div>
@@ -402,7 +424,9 @@ async function handleManualSync() {
       </Transition>
     </div>
 
-    <AuthorProfileModal v-if="showProfileModal" @close="showProfileModal = false" />
+    <AppDialogPortal>
+      <AuthorProfileModal v-if="showProfileModal" @close="showProfileModal = false" />
+    </AppDialogPortal>
   </div>
 </template>
 
@@ -421,8 +445,35 @@ async function handleManualSync() {
   padding: 16px 28px 10px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.panel-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.head-danger-btn {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--status-danger);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.head-danger-btn:active:not(:disabled) {
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.head-danger-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .back-btn {
@@ -570,6 +621,10 @@ async function handleManualSync() {
 @media (hover: hover) and (pointer: fine) {
   .back-btn:hover:not(:disabled) {
     background: var(--bg-hover);
+  }
+
+  .head-danger-btn:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.08);
   }
 
   .mini-icon-btn:hover:not(:disabled) {

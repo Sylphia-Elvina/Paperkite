@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ArrowDown, ArrowUp, GripVertical, Tag, Trash2, X } from "@lucide/vue";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import { ArrowDown, ArrowUp, GripVertical, Tag, Trash2 } from "@lucide/vue";
+import AppDialogFrame from "@/components/common/AppDialogFrame.vue";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import { useListDragReorder } from "@/composables/useListDragReorder";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -19,6 +20,7 @@ const emit = defineEmits<{
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const bodyRef = ref<HTMLElement | null>(null);
+const busy = ref(false);
 
 const titleLabel = computed(() =>
   props.kind === "entity" ? "设定标签管理" : "笔记标签管理",
@@ -36,18 +38,34 @@ const orderedTags = computed(() => {
 const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragReorder<string>({
   listRef: bodyRef,
   getOrderedIds: () => orderedTags.value.map((t) => t.name),
-  onReorder: (names) => ws.saveTagOrder(props.kind, names),
+  isDisabled: () => busy.value,
+  onReorder: async (names) => {
+    if (busy.value) return;
+    busy.value = true;
+    try {
+      await ws.saveTagOrder(props.kind, names);
+    } finally {
+      busy.value = false;
+    }
+  },
 });
 
 async function moveTag(index: number, delta: -1 | 1) {
+  if (busy.value) return;
   const target = index + delta;
   if (target < 0 || target >= orderedTags.value.length) return;
   const names = orderedTags.value.map((t) => t.name);
   [names[index], names[target]] = [names[target], names[index]];
-  await ws.saveTagOrder(props.kind, names);
+  busy.value = true;
+  try {
+    await ws.saveTagOrder(props.kind, names);
+  } finally {
+    busy.value = false;
+  }
 }
 
 async function deleteTag(tag: string, count: number) {
+  if (busy.value) return;
   const targetName = props.kind === "entity" ? "设定" : "笔记";
   const ok = await dialog.confirm({
     title: "删除标签",
@@ -56,97 +74,102 @@ async function deleteTag(tag: string, count: number) {
     danger: true,
   });
   if (!ok) return;
-  await ws.deleteTagAcrossItems(props.kind, tag);
-  emit("tag-deleted", tag);
+  busy.value = true;
+  try {
+    await ws.deleteTagAcrossItems(props.kind, tag);
+    emit("tag-deleted", tag);
+  } finally {
+    busy.value = false;
+  }
 }
 </script>
 
 <template>
-  <Teleport to="body">
-    <AppModalShell
-      class="dialog-mask"
-      aria-label="标签管理"
-      @close="emit('close')"
-    >
-      <div class="dialog-card">
-        <div class="dialog-head">
-          <div class="head-left">
-            <Tag :size="15" />
-            <h3>{{ titleLabel }}</h3>
-          </div>
-          <button class="icon-close" title="关闭" @click="emit('close')">
-            <X :size="15" />
-          </button>
-        </div>
+  <AppDialogFrame
+    :title="titleLabel"
+    size="md"
+    :close-disabled="busy"
+    @close="emit('close')"
+  >
+    <template #header-extra>
+      <Tag :size="15" />
+    </template>
 
-        <div ref="bodyRef" class="dialog-body">
-          <div v-if="orderedTags.length === 0" class="empty-tip">
-            当前暂无自定义标签。编辑或新建条目时，按行添加多个标签后即可在此排序或管理。
-          </div>
+    <div ref="bodyRef" class="tag-body-inner">
+      <AppStateNotice
+        v-if="orderedTags.length === 0"
+        variant="empty"
+        message="当前暂无自定义标签。编辑或新建条目时，按行添加多个标签后即可在此排序或管理。"
+        compact
+      />
 
-          <template v-else>
-            <div class="hint-text">拖动条目或使用右侧按钮调整标签排列顺序。</div>
-            <div class="tag-list">
-              <div
-                v-for="(tag, idx) in orderedTags"
-                :key="tag.name"
-                class="tag-row"
-                :class="{
-                  dragging: isDragging(tag.name),
-                  'drop-before': isDropState(tag.name, 'before'),
-                  'drop-after': isDropState(tag.name, 'after'),
-                }"
-                :data-drag-item-id="tag.name"
-                @pointerdown="startPointerTrack($event, tag.name, tag.name)"
+      <template v-else>
+        <div class="hint-text">拖动条目或使用右侧按钮调整标签排列顺序。</div>
+        <div class="tag-list">
+          <div
+            v-for="(tag, idx) in orderedTags"
+            :key="tag.name"
+            class="tag-row"
+            :class="{
+              dragging: isDragging(tag.name),
+              'drop-before': isDropState(tag.name, 'before'),
+              'drop-after': isDropState(tag.name, 'after'),
+            }"
+            :data-drag-item-id="tag.name"
+            @pointerdown="startPointerTrack($event, tag.name, tag.name)"
+          >
+            <div class="tag-info">
+              <span
+                class="drag-handle"
+                title="拖动排序"
+                @pointerdown.stop="
+                  startPointerTrack($event, tag.name, tag.name, { fromHandle: true })
+                "
               >
-                <div class="tag-info">
-                  <span
-                    class="drag-handle"
-                    title="拖动排序"
-                    @pointerdown.stop="
-                      startPointerTrack($event, tag.name, tag.name, { fromHandle: true })
-                    "
-                  >
-                    <GripVertical :size="14" />
-                  </span>
-                  <span class="tag-name">{{ tag.name }}</span>
-                  <span class="tag-count">{{ tag.count }} 项</span>
-                </div>
-                <div class="tag-actions">
-                  <button
-                    class="mini-btn"
-                    :disabled="idx === 0"
-                    title="上移"
-                    @click="moveTag(idx, -1)"
-                  >
-                    <ArrowUp :size="13" />
-                  </button>
-                  <button
-                    class="mini-btn"
-                    :disabled="idx === orderedTags.length - 1"
-                    title="下移"
-                    @click="moveTag(idx, 1)"
-                  >
-                    <ArrowDown :size="13" />
-                  </button>
-                  <button
-                    class="mini-btn danger"
-                    title="删除标签"
-                    @click="deleteTag(tag.name, tag.count)"
-                  >
-                    <Trash2 :size="13" />
-                  </button>
-                </div>
-              </div>
+                <GripVertical :size="14" />
+              </span>
+              <span class="tag-name">{{ tag.name }}</span>
+              <span class="tag-count">{{ tag.count }} 项</span>
             </div>
-          </template>
+            <div class="tag-actions">
+              <button
+                type="button"
+                class="mini-btn"
+                :disabled="busy || idx === 0"
+                title="上移"
+                @click="moveTag(idx, -1)"
+              >
+                <ArrowUp :size="13" />
+              </button>
+              <button
+                type="button"
+                class="mini-btn"
+                :disabled="busy || idx === orderedTags.length - 1"
+                title="下移"
+                @click="moveTag(idx, 1)"
+              >
+                <ArrowDown :size="13" />
+              </button>
+              <button
+                type="button"
+                class="mini-btn danger"
+                :disabled="busy"
+                title="删除标签"
+                @click="deleteTag(tag.name, tag.count)"
+              >
+                <Trash2 :size="13" />
+              </button>
+            </div>
+          </div>
         </div>
+      </template>
+    </div>
 
-        <div class="dialog-foot">
-          <button class="btn-primary" @click="emit('close')">完成</button>
-        </div>
-      </div>
+    <template #footer>
+      <button type="button" class="btn-primary" :disabled="busy" @click="emit('close')">完成</button>
+    </template>
 
+    <Teleport to="body">
       <div
         v-if="dragSession?.active"
         class="list-drag-ghost"
@@ -155,75 +178,12 @@ async function deleteTag(tag: string, count: number) {
         <GripVertical :size="13" />
         <span>{{ dragSession.label }}</span>
       </div>
-    </AppModalShell>
-  </Teleport>
+    </Teleport>
+  </AppDialogFrame>
 </template>
 
 <style scoped>
-.dialog-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 260;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(2px);
-}
-
-.dialog-card {
-  width: min(420px, 100%);
-  max-height: 78vh;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.dialog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.head-left {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--text-primary);
-}
-
-.dialog-head h3 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 600;
-}
-
-.icon-close {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.icon-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.dialog-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 14px 16px;
+.tag-body-inner {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -232,14 +192,6 @@ async function deleteTag(tag: string, count: number) {
 .hint-text {
   font-size: 12px;
   color: var(--text-muted);
-}
-
-.empty-tip {
-  padding: 18px 8px;
-  font-size: 12.5px;
-  line-height: 1.65;
-  color: var(--text-muted);
-  text-align: center;
 }
 
 .tag-list {
@@ -298,17 +250,13 @@ async function deleteTag(tag: string, count: number) {
   flex-shrink: 0;
 }
 
-.drag-handle:hover {
-  color: var(--text-primary);
-}
-
 .drag-handle:active {
   cursor: grabbing;
 }
 
 .list-drag-ghost {
   position: fixed;
-  z-index: 300;
+  z-index: var(--z-context-menu);
   pointer-events: none;
   display: inline-flex;
   align-items: center;
@@ -366,27 +314,28 @@ async function deleteTag(tag: string, count: number) {
   color: var(--text-secondary);
 }
 
-.mini-btn:hover:not(:disabled) {
+.mini-btn:active:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.mini-btn.danger:active:not(:disabled) {
+  background: rgba(220, 38, 38, 0.1);
+  color: var(--status-danger);
+}
+
+.btn-primary:active:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .mini-btn:disabled {
   opacity: 0.3;
   cursor: not-allowed;
-}
-
-.mini-btn.danger:hover:not(:disabled) {
-  background: rgba(220, 38, 38, 0.1);
-  color: var(--status-danger);
-}
-
-.dialog-foot {
-  display: flex;
-  justify-content: flex-end;
-  padding: 11px 16px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
 }
 
 .btn-primary {
@@ -398,7 +347,23 @@ async function deleteTag(tag: string, count: number) {
   font-weight: 500;
 }
 
-.btn-primary:hover {
-  background: var(--accent-hover);
+@media (hover: hover) and (pointer: fine) {
+  .drag-handle:hover {
+    color: var(--text-primary);
+  }
+
+  .mini-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mini-btn.danger:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.1);
+    color: var(--status-danger);
+  }
+
+  .btn-primary:hover {
+    background: var(--accent-hover);
+  }
 }
 </style>

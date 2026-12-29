@@ -218,8 +218,8 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
   transition: background-color 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.pk-sheet-up-enter-active .sheet-panel,
-.pk-sheet-up-leave-active .sheet-panel {
+.pk-sheet-up-enter-active .pk-sheet-panel,
+.pk-sheet-up-leave-active .pk-sheet-panel {
   will-change: transform;
   transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
@@ -229,8 +229,8 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
   background-color: rgba(15, 23, 42, 0) !important;
 }
 
-.pk-sheet-up-enter-from .sheet-panel,
-.pk-sheet-up-leave-to .sheet-panel {
+.pk-sheet-up-enter-from .pk-sheet-panel,
+.pk-sheet-up-leave-to .pk-sheet-panel {
   transform: translate3d(0, 100%, 0) !important;
 }
 
@@ -238,6 +238,10 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
 .pk-modal-enter-active,
 .pk-modal-leave-active {
   transition: opacity 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-modal-leave-active {
+  pointer-events: none;
 }
 
 .pk-modal-enter-active > *,
@@ -263,6 +267,10 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
 .pk-workflow-page-enter-active,
 .pk-workflow-page-leave-active {
   transition: opacity 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-workflow-page-leave-active {
+  pointer-events: none;
 }
 
 .pk-workflow-page-enter-active > *,
@@ -558,8 +566,8 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
   .pk-drawer-left-leave-active .mobile-left-drawer,
   .pk-sheet-up-enter-active,
   .pk-sheet-up-leave-active,
-  .pk-sheet-up-enter-active .sheet-panel,
-  .pk-sheet-up-leave-active .sheet-panel,
+  .pk-sheet-up-enter-active .pk-sheet-panel,
+  .pk-sheet-up-leave-active .pk-sheet-panel,
   .pk-modal-enter-active,
   .pk-modal-leave-active,
   .pk-modal-enter-active > *,

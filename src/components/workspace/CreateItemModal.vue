@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { X } from "@lucide/vue";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import AppDialogFrame from "@/components/common/AppDialogFrame.vue";
 import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { computeOrderedTags, joinLineList, parseLineList } from "@/utils/tags";
@@ -35,7 +34,7 @@ const emit = defineEmits<{
 
 const ws = useWorkspaceStore();
 
-const cardRef = ref<HTMLElement | null>(null);
+const dialogFrameRef = ref<InstanceType<typeof AppDialogFrame> | null>(null);
 const titleInputRef = ref<HTMLInputElement | null>(null);
 const activeKind = ref<CreateModalKind>(props.kind);
 const title = ref("");
@@ -44,6 +43,7 @@ const tagsText = ref("");
 let lastAutoPrefix = "";
 let lastCardTop: number | null = null;
 let flipCleanupTimer: number | null = null;
+let initialCaptureTimer: number | null = null;
 
 const canSwitchCatalogKind = computed(
   () =>
@@ -147,14 +147,18 @@ function initDefaultsForKind(targetKind: CreateModalKind) {
   }
 }
 
+function getCardEl(): HTMLElement | null {
+  return dialogFrameRef.value?.getCardEl() ?? null;
+}
+
 function captureCardTop() {
-  const el = cardRef.value;
+  const el = getCardEl();
   if (!el) return;
   lastCardTop = el.getBoundingClientRect().top;
 }
 
 function animateCardFlip() {
-  const el = cardRef.value;
+  const el = getCardEl();
   if (!el) return;
   const nextTop = el.getBoundingClientRect().top;
   if (lastCardTop === null) {
@@ -176,10 +180,11 @@ function animateCardFlip() {
   el.style.transform = "translate3d(0, 0, 0)";
   flipCleanupTimer = window.setTimeout(() => {
     flipCleanupTimer = null;
-    if (cardRef.value) {
-      cardRef.value.style.transition = "";
-      cardRef.value.style.transform = "";
-      lastCardTop = cardRef.value.getBoundingClientRect().top;
+    const currentEl = getCardEl();
+    if (currentEl) {
+      currentEl.style.transition = "";
+      currentEl.style.transform = "";
+      lastCardTop = currentEl.getBoundingClientRect().top;
     }
   }, 240);
 }
@@ -247,6 +252,11 @@ function toggleTag(tag: string) {
   tagsText.value = joinLineList(list);
 }
 
+function handleTitleKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  handleSubmit();
+}
+
 function handleSubmit() {
   const trimmed = title.value.trim();
   if (!trimmed) return;
@@ -272,12 +282,16 @@ function handleViewportResize() {
 onMounted(async () => {
   initDefaultsForKind(activeKind.value);
   await nextTick();
-  captureCardTop();
   window.addEventListener("resize", handleViewportResize);
   window.visualViewport?.addEventListener("resize", handleViewportResize);
 
-  requestAnimationFrame(() => {
+  // Delay initial baseline sampling until pk-modal enter transform finishes (~220ms).
+  initialCaptureTimer = window.setTimeout(() => {
+    initialCaptureTimer = null;
     captureCardTop();
+  }, 230);
+
+  requestAnimationFrame(() => {
     const el = titleInputRef.value;
     if (el) {
       el.focus();
@@ -288,6 +302,10 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (initialCaptureTimer !== null) {
+    window.clearTimeout(initialCaptureTimer);
+    initialCaptureTimer = null;
+  }
   if (flipCleanupTimer !== null) {
     window.clearTimeout(flipCleanupTimer);
     flipCleanupTimer = null;
@@ -298,165 +316,90 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <Transition name="pk-modal" appear>
-      <AppModalShell
-        class="dialog-mask"
-        aria-label="新建条目"
-        @close="emit('close')"
+  <AppDialogFrame
+    ref="dialogFrameRef"
+    :title="modalTitle"
+    size="md"
+    :auto-focus="false"
+    @close="emit('close')"
+  >
+    <p v-if="subtitleHint" class="modal-hint">{{ subtitleHint }}</p>
+
+    <div v-if="canSwitchCatalogKind" class="kind-seg" role="tablist" aria-label="新建类型">
+      <button
+        type="button"
+        role="tab"
+        class="kind-seg-btn"
+        :aria-selected="activeKind === 'chapter'"
+        :class="{ active: activeKind === 'chapter' }"
+        @click="switchCatalogKind('chapter')"
       >
-        <div ref="cardRef" class="dialog-card">
-          <div class="dialog-head">
-            <h3>{{ modalTitle }}</h3>
-            <button class="icon-close" title="关闭" @click="emit('close')">
-              <X :size="15" />
-            </button>
-          </div>
+        章节
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="kind-seg-btn"
+        :aria-selected="activeKind === 'volume'"
+        :class="{ active: activeKind === 'volume' }"
+        @click="switchCatalogKind('volume')"
+      >
+        分卷
+      </button>
+    </div>
 
-          <div class="dialog-body">
-            <p v-if="subtitleHint" class="modal-hint">{{ subtitleHint }}</p>
+    <div v-if="activeKind === 'chapter'" class="field">
+      <span>所属分卷</span>
+      <AppSelect v-model="selectedVolumeId" :options="volumeOptions" />
+    </div>
 
-            <div v-if="canSwitchCatalogKind" class="kind-seg" role="tablist" aria-label="新建类型">
-              <button
-                type="button"
-                role="tab"
-                class="kind-seg-btn"
-                :aria-selected="activeKind === 'chapter'"
-                :class="{ active: activeKind === 'chapter' }"
-                @click="switchCatalogKind('chapter')"
-              >
-                章节
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="kind-seg-btn"
-                :aria-selected="activeKind === 'volume'"
-                :class="{ active: activeKind === 'volume' }"
-                @click="switchCatalogKind('volume')"
-              >
-                分卷
-              </button>
-            </div>
+    <label class="field">
+      <span>{{ nameLabel }}</span>
+      <input
+        ref="titleInputRef"
+        v-model="title"
+        type="text"
+        :placeholder="namePlaceholder"
+        @keydown.enter="handleTitleKeydown"
+      />
+    </label>
 
-            <div v-if="activeKind === 'chapter'" class="field">
-              <span>所属分卷</span>
-              <AppSelect v-model="selectedVolumeId" :options="volumeOptions" />
-            </div>
+    <template v-if="supportsTags">
+      <label class="field">
+        <span>标签（可选，每行一个）</span>
+        <textarea
+          v-model="tagsText"
+          class="tags-textarea"
+          rows="3"
+          placeholder="每行输入一个标签"
+        />
+      </label>
 
-            <label class="field">
-              <span>{{ nameLabel }}</span>
-              <input
-                ref="titleInputRef"
-                v-model="title"
-                type="text"
-                :placeholder="namePlaceholder"
-                @keyup.enter="handleSubmit"
-                @keyup.esc="emit('close')"
-              />
-            </label>
+      <div v-if="existingTags.length > 0" class="quick-tags">
+        <span class="qt-lbl">已有标签：</span>
+        <button
+          v-for="tag in existingTags"
+          :key="tag"
+          type="button"
+          class="qt-chip"
+          :class="{ active: currentTagSet.has(tag) }"
+          @click="toggleTag(tag)"
+        >
+          {{ tag }}
+        </button>
+      </div>
+    </template>
 
-            <template v-if="supportsTags">
-              <label class="field">
-                <span>标签（可选，每行一个）</span>
-                <textarea
-                  v-model="tagsText"
-                  class="tags-textarea"
-                  rows="3"
-                  placeholder="每行输入一个标签"
-                  @keyup.esc="emit('close')"
-                />
-              </label>
-
-              <div v-if="existingTags.length > 0" class="quick-tags">
-                <span class="qt-lbl">已有标签：</span>
-                <button
-                  v-for="tag in existingTags"
-                  :key="tag"
-                  type="button"
-                  class="qt-chip"
-                  :class="{ active: currentTagSet.has(tag) }"
-                  @click="toggleTag(tag)"
-                >
-                  {{ tag }}
-                </button>
-              </div>
-            </template>
-          </div>
-
-          <div class="dialog-foot">
-            <button class="btn-ghost" @click="emit('close')">取消</button>
-            <button class="btn-primary" :disabled="!title.trim()" @click="handleSubmit">
-              {{ confirmLabel || "确认创建" }}
-            </button>
-          </div>
-        </div>
-      </AppModalShell>
-    </Transition>
-  </Teleport>
+    <template #footer>
+      <button type="button" class="btn-ghost" @click="emit('close')">取消</button>
+      <button type="button" class="btn-primary" :disabled="!title.trim()" @click="handleSubmit">
+        {{ confirmLabel || "确认创建" }}
+      </button>
+    </template>
+  </AppDialogFrame>
 </template>
 
 <style scoped>
-.dialog-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 260;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(2px);
-  touch-action: manipulation;
-}
-
-.dialog-card {
-  width: min(420px, 100%);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  overflow: hidden;
-  will-change: transform;
-}
-
-.dialog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.dialog-head h3 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.icon-close {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.icon-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.dialog-body {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-}
-
 .kind-seg {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -474,6 +417,11 @@ onBeforeUnmount(() => {
   transition:
     background var(--transition-fast),
     color var(--transition-fast);
+}
+
+.kind-seg-btn:active:not(.active) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .kind-seg-btn.active {
@@ -546,18 +494,13 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
 }
 
+.qt-chip:active {
+  filter: brightness(0.95);
+}
+
 .qt-chip.active {
   background: var(--accent);
   color: #ffffff;
-}
-
-.dialog-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
 }
 
 .btn-ghost {
@@ -567,7 +510,7 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
-.btn-ghost:hover {
+.btn-ghost:active {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -581,8 +524,23 @@ onBeforeUnmount(() => {
   color: #ffffff;
 }
 
+.btn-primary:active:not(:disabled) {
+  background: var(--accent-hover);
+}
+
 .btn-primary:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-ghost:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 </style>

@@ -17,6 +17,7 @@ import {
   Undo2,
   Upload,
 } from "@lucide/vue";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
 import NovelEditor from "@/components/NovelEditor.vue";
 import MobileBottomSheet from "@/components/mobile/MobileBottomSheet.vue";
@@ -37,7 +38,6 @@ import { formatErrorMessage } from "@/utils/error";
 
 const emit = defineEmits<{
   (e: "open-snapshots", request?: SnapshotModalRequest): void;
-  (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
   (e: "trigger-sync"): void;
   (e: "entity-cursor-hit", payload: EntityCursorPayload | null): void;
@@ -468,7 +468,6 @@ defineExpose({
         doc-kind="chapter"
         @close="ui.closeMobileBottomSheet()"
         @open-snapshots="emit('open-snapshots')"
-        @open-trash="emit('open-trash')"
         @format-doc="handleFormatChapter"
       />
     </Transition>
@@ -484,14 +483,16 @@ defineExpose({
       />
     </Transition>
 
-    <MoveToVolumeModal
-      v-if="moveVolumeChapter"
-      :chapter-title="moveVolumeChapter.title"
-      :current-volume-id="moveVolumeChapter.volumeId"
-      :volumes="ws.orderedVolumes"
-      @close="moveVolumeChapter = null"
-      @select="handleSelectTargetVolume"
-    />
+    <AppDialogPortal>
+      <MoveToVolumeModal
+        v-if="moveVolumeChapter"
+        :chapter-title="moveVolumeChapter.title"
+        :current-volume-id="moveVolumeChapter.volumeId"
+        :volumes="ws.orderedVolumes"
+        @close="moveVolumeChapter = null"
+        @select="handleSelectTargetVolume"
+      />
+    </AppDialogPortal>
   </div>
 </template>
 

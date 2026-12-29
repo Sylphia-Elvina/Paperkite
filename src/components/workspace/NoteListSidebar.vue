@@ -16,6 +16,7 @@ import {
   Trash2,
   Upload,
 } from "@lucide/vue";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
 import SingleLineTagRow from "@/components/common/SingleLineTagRow.vue";
 import BatchTagModal from "@/components/workspace/BatchTagModal.vue";
 import CreateItemModal from "@/components/workspace/CreateItemModal.vue";
@@ -441,28 +442,34 @@ defineExpose({
       </div>
     </Teleport>
 
-    <CreateItemModal
-      v-if="showCreateModal"
-      kind="note"
-      @close="showCreateModal = false"
-      @submit="handleCreateSubmit"
-    />
+    <AppDialogPortal>
+      <CreateItemModal
+        v-if="showCreateModal"
+        kind="note"
+        @close="showCreateModal = false"
+        @submit="handleCreateSubmit"
+      />
+    </AppDialogPortal>
 
-    <TagManagerModal
-      v-if="showTagManager"
-      kind="note"
-      @close="showTagManager = false"
-      @tag-deleted="handleTagDeleted"
-    />
+    <AppDialogPortal>
+      <TagManagerModal
+        v-if="showTagManager"
+        kind="note"
+        @close="showTagManager = false"
+        @tag-deleted="handleTagDeleted"
+      />
+    </AppDialogPortal>
 
-    <BatchTagModal
-      v-if="showBatchTagModal"
-      :selected-count="selection.selectedCount.value"
-      :existing-tags="allTagNames"
-      item-label="笔记"
-      @confirm="handleBatchTagConfirm"
-      @close="showBatchTagModal = false"
-    />
+    <AppDialogPortal>
+      <BatchTagModal
+        v-if="showBatchTagModal"
+        :selected-count="selection.selectedCount.value"
+        :existing-tags="allTagNames"
+        item-label="笔记"
+        @confirm="handleBatchTagConfirm"
+        @close="showBatchTagModal = false"
+      />
+    </AppDialogPortal>
   </div>
 </template>
 

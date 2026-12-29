@@ -14,25 +14,46 @@ const props = withDefaults(
     closeDisabled?: boolean;
     backdropClose?: boolean;
     autoFocus?: boolean;
+    escapeAsBack?: boolean;
   }>(),
   {
     closeDisabled: false,
     backdropClose: true,
     autoFocus: true,
+    escapeAsBack: false,
   },
 );
 
 const emit = defineEmits<{
   (e: "close"): void;
+  (e: "back"): void;
 }>();
 
 const rootRef = ref<HTMLElement | null>(null);
 let dialogId: number | null = null;
 let previousFocus: HTMLElement | null = null;
 
+function isLeavingTransition(): boolean {
+  const el = rootRef.value;
+  if (!el) return false;
+  return (
+    el.classList.contains("pk-modal-leave-active") ||
+    el.classList.contains("pk-workflow-page-leave-active")
+  );
+}
+
 function handleBackdropClose() {
-  if (!props.backdropClose || props.closeDisabled) return;
+  if (!props.backdropClose || props.closeDisabled || isLeavingTransition()) return;
   emit("close");
+}
+
+function handleStackClose() {
+  if (props.closeDisabled || isLeavingTransition()) return;
+  if (props.escapeAsBack) {
+    emit("back");
+  } else {
+    emit("close");
+  }
 }
 
 onMounted(async () => {
@@ -40,7 +61,7 @@ onMounted(async () => {
   dialogId = pushDialog({
     getContainer: () => rootRef.value,
     canClose: () => !props.closeDisabled,
-    onClose: () => emit("close"),
+    onClose: handleStackClose,
   });
   if (props.autoFocus) {
     await nextTick();

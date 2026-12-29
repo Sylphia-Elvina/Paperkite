@@ -12,10 +12,10 @@ import {
   RotateCcw,
   Trash2,
   Upload,
-  X,
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
+import BookEditModal from "@/components/lobby/BookEditModal.vue";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
@@ -36,8 +36,6 @@ const coverTargetBookId = ref<string | null>(null);
 
 // Create book modal
 const showCreateModal = ref(false);
-const newTitle = ref("");
-const newSummary = ref("");
 const creating = ref(false);
 
 // Edit book modal
@@ -60,19 +58,16 @@ function toggleSortMode() {
 }
 
 function openCreateModal() {
-  newTitle.value = "";
-  newSummary.value = "";
   showCreateModal.value = true;
 }
 
 const savingEdit = ref(false);
 
-async function handleCreateBook() {
-  const t = newTitle.value.trim();
-  if (!t || creating.value) return;
+async function handleCreateBook(payload: { title: string; summary: string }) {
+  if (!payload.title || creating.value) return;
   creating.value = true;
   try {
-    await ws.createBook(t, newSummary.value.trim(), false);
+    await ws.createBook(payload.title, payload.summary, false);
     showCreateModal.value = false;
   } catch (err) {
     ws.setError(err);
@@ -103,16 +98,15 @@ async function openEditBook(book: BookSummary) {
   }
 }
 
-async function handleSaveBookEdit() {
+async function handleSaveBookEdit(payload: { title: string; summary: string }) {
   if (!editingBook.value || savingEdit.value) return;
-  const t = editTitle.value.trim();
-  if (!t) return;
+  if (!payload.title) return;
   savingEdit.value = true;
   try {
     await ws.updateBookMeta({
       bookId: editingBook.value.id,
-      title: t,
-      summary: editSummary.value,
+      title: payload.title,
+      summary: payload.summary,
     });
     editingBook.value = null;
   } catch (err) {
@@ -348,82 +342,28 @@ function openImportModal() {
     </div>
 
     <!-- Create Book Modal -->
-    <Transition name="pk-modal">
-      <AppModalShell
+    <AppDialogPortal>
+      <BookEditModal
         v-if="showCreateModal"
-        class="dialog-mask"
-        aria-label="新建作品"
-        :close-disabled="creating"
+        mode="create"
+        :submitting="creating"
         @close="showCreateModal = false"
-      >
-        <div class="dialog-card">
-          <div class="dialog-head">
-            <h3>新建书籍</h3>
-            <button class="icon-close" title="关闭" @click="showCreateModal = false"><X :size="15" /></button>
-          </div>
-          <div class="dialog-body">
-            <label class="field">
-              <span>书名</span>
-              <input
-                v-model="newTitle"
-                type="text"
-                placeholder="输入书名"
-                autofocus
-                @keyup.enter="handleCreateBook"
-              />
-            </label>
-            <label class="field">
-              <span>简介（可选）</span>
-              <textarea v-model="newSummary" rows="3" placeholder="输入作品简介……" />
-            </label>
-          </div>
-          <div class="dialog-foot">
-            <button class="btn-ghost" @click="showCreateModal = false">取消</button>
-            <button
-              class="btn-primary"
-              :disabled="!newTitle.trim() || creating"
-              @click="handleCreateBook"
-            >
-              {{ creating ? "创建中…" : "确认创建" }}
-            </button>
-          </div>
-        </div>
-      </AppModalShell>
-    </Transition>
+        @submit="handleCreateBook"
+      />
+    </AppDialogPortal>
 
     <!-- Edit Book Modal -->
-    <Transition name="pk-modal">
-      <AppModalShell
+    <AppDialogPortal>
+      <BookEditModal
         v-if="editingBook"
-        class="dialog-mask"
-        aria-label="编辑作品信息"
-        :close-disabled="savingEdit"
+        mode="edit"
+        :initial-title="editTitle"
+        :initial-summary="editSummary"
+        :submitting="savingEdit"
         @close="editingBook = null"
-      >
-        <div class="dialog-card">
-          <div class="dialog-head">
-            <h3>编辑书籍信息</h3>
-            <button class="icon-close" title="关闭" @click="editingBook = null"><X :size="15" /></button>
-          </div>
-          <div class="dialog-body">
-            <label class="field">
-              <span>书名</span>
-              <input v-model="editTitle" type="text" placeholder="输入书名" @keyup.enter="handleSaveBookEdit" />
-            </label>
-            <label class="field">
-              <span>简介</span>
-              <textarea v-model="editSummary" rows="4" placeholder="输入作品简介……" />
-            </label>
-          </div>
-          <div class="dialog-foot">
-            <button class="btn-ghost" @click="editingBook = null">取消</button>
-            <button class="btn-primary" :disabled="savingEdit || !editTitle.trim()" @click="handleSaveBookEdit">
-              {{ savingEdit ? "保存中…" : "保存修改" }}
-            </button>
-          </div>
-        </div>
-      </AppModalShell>
-    </Transition>
+        @submit="handleSaveBookEdit"
+      />
+    </AppDialogPortal>
   </div>
 </template>
 
@@ -659,182 +599,5 @@ function openImportModal() {
   font-size: 12px;
   color: var(--text-muted);
   margin-top: 2px;
-}
-
-/* Shared lightweight dialog */
-.dialog-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 95;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(15, 23, 42, 0.36);
-  backdrop-filter: blur(2px);
-}
-
-.dialog-card {
-  width: min(440px, 100%);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  overflow: hidden;
-}
-
-.dialog-card.wide {
-  width: min(580px, 100%);
-}
-
-.dialog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.dialog-head h3 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 600;
-}
-
-.icon-close {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.icon-close:hover {
-  background: var(--bg-hover);
-}
-
-.dialog-body {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.field input,
-.field textarea {
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-size: 13.5px;
-  resize: vertical;
-}
-
-.import-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.flex-1 {
-  flex: 1;
-}
-
-.btn-outline {
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-subtle);
-  font-size: 12.5px;
-  color: var(--text-primary);
-  white-space: nowrap;
-}
-
-.btn-outline:hover {
-  background: var(--bg-hover);
-}
-
-.preview-box {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 10px;
-  background: var(--bg-sidebar);
-}
-
-.preview-head {
-  font-size: 12px;
-  font-weight: 600;
-  margin-bottom: 6px;
-  color: var(--text-secondary);
-}
-
-.preview-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 140px;
-  overflow-y: auto;
-}
-
-.preview-item {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-}
-
-.pv-words,
-.preview-more {
-  color: var(--text-muted);
-  font-size: 11.5px;
-}
-
-.dialog-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
-}
-
-.btn-ghost {
-  padding: 7px 14px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.btn-ghost:hover {
-  background: var(--bg-hover);
-}
-
-.btn-primary {
-  padding: 7px 16px;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-}
-
-.btn-primary:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 </style>

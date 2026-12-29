@@ -13,7 +13,6 @@ import GlobalSearchModal from "@/components/GlobalSearchModal.vue";
 import SnapshotModal from "@/components/SnapshotModal.vue";
 import SyncPreviewModal from "@/components/SyncPreviewModal.vue";
 import TransferDialog from "@/components/transfer/TransferDialog.vue";
-import TrashModal from "@/components/TrashModal.vue";
 import DesktopStatusBar from "@/components/shell/DesktopStatusBar.vue";
 import DesktopTopBar from "@/components/shell/DesktopTopBar.vue";
 import { api, getAppInfo, isTauriRuntime, type AppInfo } from "@/api/tauri";
@@ -33,6 +32,11 @@ import type {
   StartupStatus,
   WorkspaceSearchMatch,
 } from "@/types/models";
+import {
+  getActiveDialogCount,
+  subscribeDialogStack,
+  tryCloseTopDialog,
+} from "@/utils/dialogStack";
 import { buildEditableContextMenu } from "@/utils/editorContextMenu";
 import BookWorkspaceView from "@/views/BookWorkspaceView.vue";
 import LobbyView from "@/views/LobbyView.vue";
@@ -61,15 +65,11 @@ const surfaceTransitionName = computed(() => {
 
 // Modals
 const showGlobalSearch = ref(false);
-const snapshotModalRef = ref<InstanceType<typeof SnapshotModal> | null>(null);
-const showTrashModal = ref(false);
-const trashModalRef = ref<InstanceType<typeof TrashModal> | null>(null);
-const transferDialogRef = ref<InstanceType<typeof TransferDialog> | null>(null);
-const syncPreviewModalRef = ref<InstanceType<typeof SyncPreviewModal> | null>(null);
 const showConflictModal = ref(false);
-const conflictModalRef = ref<InstanceType<typeof ConflictMergeModal> | null>(null);
 const focusedConflictChapterId = ref<string | null>(null);
+const activeDialogCount = ref(0);
 
+let unregisterDialogStack: (() => void) | null = null;
 let unregisterMutation: (() => void) | null = null;
 let unlistenCloseRequested: (() => void) | null = null;
 let isClosingWindow = false;
@@ -218,11 +218,11 @@ const hasActiveBackLayer = computed(
     ui.meSubpageBackLocked ||
     Boolean(dialog.active) ||
     Boolean(ctxMenu.menu) ||
+    activeDialogCount.value > 0 ||
     Boolean(sync.showPreviewModal && sync.pendingPlan) ||
     showConflictModal.value ||
     showGlobalSearch.value ||
     Boolean(launcher.snapshotRequest) ||
-    showTrashModal.value ||
     Boolean(launcher.transferRequest) ||
     ui.mobilePunctuationCustomizeOpen ||
     Boolean(ui.mobileEntityPreview) ||
@@ -237,59 +237,18 @@ function handleAppBackNavigation(): boolean {
   if (operationLock.isLocked) {
     return true;
   }
-  if (ui.meSubpageBackLocked) {
+  if (ctxMenu.menu) {
+    ctxMenu.close();
     return true;
   }
   if (dialog.active) {
     dialog.cancel();
     return true;
   }
-  if (ctxMenu.menu) {
-    ctxMenu.close();
+  if (tryCloseTopDialog()) {
     return true;
   }
-  if (sync.showPreviewModal && sync.pendingPlan) {
-    if (syncPreviewModalRef.value?.isBusy()) {
-      return true;
-    }
-    if (syncPreviewModalRef.value?.handleBackPress()) {
-      return true;
-    }
-    return true;
-  }
-  if (showConflictModal.value) {
-    if (conflictModalRef.value?.isResolving()) {
-      return true;
-    }
-    showConflictModal.value = false;
-    return true;
-  }
-  if (showGlobalSearch.value) {
-    showGlobalSearch.value = false;
-    return true;
-  }
-  if (launcher.snapshotRequest) {
-    if (snapshotModalRef.value?.isBusy()) {
-      return true;
-    }
-    if (snapshotModalRef.value?.handleBackPress()) {
-      return true;
-    }
-    closeSnapshotModal();
-    return true;
-  }
-  if (showTrashModal.value) {
-    if (trashModalRef.value?.isBusy()) {
-      return true;
-    }
-    showTrashModal.value = false;
-    return true;
-  }
-  if (launcher.transferRequest) {
-    if (transferDialogRef.value?.isBusy()) {
-      return true;
-    }
-    launcher.closeTransfer();
+  if (ui.meSubpageBackLocked) {
     return true;
   }
   if (ui.mobilePunctuationCustomizeOpen) {
@@ -375,33 +334,11 @@ async function handleGlobalKeydown(event: KeyboardEvent) {
     event.preventDefault();
     showGlobalSearch.value = true;
   } else if (event.key === "Escape") {
-    if (dialog.active) dialog.cancel();
-    else if (ctxMenu.menu) ctxMenu.close();
-    else if (sync.showPreviewModal && sync.pendingPlan) {
-      if (!syncPreviewModalRef.value?.isBusy()) {
-        syncPreviewModalRef.value?.handleBackPress();
-      }
-    } else if (showConflictModal.value) {
-      if (!conflictModalRef.value?.isResolving()) {
-        showConflictModal.value = false;
-      }
-    } else if (showGlobalSearch.value) {
-      showGlobalSearch.value = false;
-    } else if (launcher.snapshotRequest) {
-      if (!snapshotModalRef.value?.isBusy()) {
-        closeSnapshotModal();
-      }
-    } else if (showTrashModal.value) {
-      if (!trashModalRef.value?.isBusy()) {
-        showTrashModal.value = false;
-      }
-    } else if (launcher.transferRequest) {
-      if (!transferDialogRef.value?.isBusy()) {
-        launcher.closeTransfer();
-      }
-    } else if (ui.mobilePunctuationCustomizeOpen) {
-      ui.mobilePunctuationCustomizeOpen = false;
-    } else if (ui.focusMode) {
+    if (ctxMenu.menu) {
+      event.preventDefault();
+      ctxMenu.close();
+    } else if (getActiveDialogCount() === 0 && ui.focusMode) {
+      event.preventDefault();
       ui.toggleFocusMode();
     }
   }
@@ -459,6 +396,9 @@ async function handleOpenRecoveryFolder(kind: "workspace" | "logs") {
 }
 
 onMounted(async () => {
+  unregisterDialogStack = subscribeDialogStack((count) => {
+    activeDialogCount.value = count;
+  });
   window.addEventListener("keydown", handleGlobalKeydown, true);
   document.addEventListener("visibilitychange", handleVisibilityChange);
   try {
@@ -563,6 +503,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  unregisterDialogStack?.();
+  unregisterDialogStack = null;
   window.removeEventListener("keydown", handleGlobalKeydown, true);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
   unregisterMutation?.();
@@ -661,7 +603,6 @@ onBeforeUnmount(() => {
           key="lobby"
           :app-info="appInfo"
           @open-conflicts="openConflictMerger(null)"
-          @open-trash="showTrashModal = true"
           @open-global-search="showGlobalSearch = true"
           @trigger-sync="handleStatusSyncClick"
         />
@@ -670,7 +611,6 @@ onBeforeUnmount(() => {
           ref="bookWorkspaceRef"
           key="book"
           @open-snapshots="(req) => void openSnapshotModal(req)"
-          @open-trash="showTrashModal = true"
           @open-conflict="openConflictMerger"
           @trigger-sync="handleStatusSyncClick"
           @entity-hover="handleEntityHover"
@@ -703,44 +643,37 @@ onBeforeUnmount(() => {
     />
 
     <!-- Modals -->
-    <Transition name="pk-modal">
+    <Transition name="pk-workflow-page">
       <GlobalSearchModal
         v-if="showGlobalSearch"
         @close="showGlobalSearch = false"
         @navigate="handleGlobalSearchNavigate"
       />
     </Transition>
-    <Transition name="pk-modal">
+    <Transition name="pk-workflow-page">
       <SnapshotModal
         v-if="launcher.snapshotRequest"
-        ref="snapshotModalRef"
         :request="launcher.snapshotRequest"
         @close="closeSnapshotModal"
       />
     </Transition>
-    <Transition name="pk-modal">
-      <TrashModal v-if="showTrashModal" ref="trashModalRef" @close="showTrashModal = false" />
-    </Transition>
-    <Transition name="pk-modal">
+    <Transition name="pk-workflow-page">
       <TransferDialog
         v-if="launcher.transferRequest"
-        ref="transferDialogRef"
         :request="launcher.transferRequest"
         @close="launcher.closeTransfer()"
       />
     </Transition>
-    <Transition name="pk-modal">
+    <Transition name="pk-workflow-page">
       <ConflictMergeModal
         v-if="showConflictModal"
-        ref="conflictModalRef"
         :focus-chapter-id="focusedConflictChapterId"
         @close="showConflictModal = false"
       />
     </Transition>
-    <Transition name="pk-modal">
+    <Transition name="pk-workflow-page">
       <SyncPreviewModal
         v-if="sync.showPreviewModal && sync.pendingPlan"
-        ref="syncPreviewModalRef"
         @open-conflicts="openConflictMerger(null)"
       />
     </Transition>
@@ -843,7 +776,7 @@ onBeforeUnmount(() => {
   right: 16px;
   width: fit-content;
   margin: 0 auto;
-  z-index: 120;
+  z-index: calc(var(--z-toast) + 1);
   max-width: min(620px, calc(100vw - 32px));
   display: flex;
   align-items: center;
@@ -873,8 +806,14 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.error-close-btn:hover {
+.error-close-btn:active {
   background: rgba(255, 255, 255, 0.2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .error-close-btn:hover {
+    background: rgba(255, 255, 255, 0.2);
+  }
 }
 
 .toast-banner {
@@ -882,7 +821,7 @@ onBeforeUnmount(() => {
   bottom: 42px;
   right: 18px;
   max-width: min(560px, calc(100vw - 36px));
-  z-index: 110;
+  z-index: var(--z-toast);
   display: inline-flex;
   align-items: center;
   gap: 10px;

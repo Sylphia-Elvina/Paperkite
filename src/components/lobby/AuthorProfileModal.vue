@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ImagePlus, X } from "@lucide/vue";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import { ImagePlus } from "@lucide/vue";
+import AppDialogFrame from "@/components/common/AppDialogFrame.vue";
+import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { compressImageFileToDataUrl } from "@/utils/imageCompress";
 
@@ -9,6 +10,7 @@ const emit = defineEmits<{
   (e: "close"): void;
 }>();
 
+const ui = useUiStore();
 const ws = useWorkspaceStore();
 
 const nicknameDraft = ref("");
@@ -67,6 +69,11 @@ async function handleClearAvatar() {
   }
 }
 
+function handleInputKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  void handleSave();
+}
+
 async function handleSave() {
   if (saving.value) return;
   saving.value = true;
@@ -85,151 +92,87 @@ async function handleSave() {
 </script>
 
 <template>
-  <Teleport to="body">
-    <AppModalShell
-      class="dialog-mask"
-      aria-label="作者资料"
-      :close-disabled="saving"
-      @close="emit('close')"
-    >
-      <div class="dialog-card">
-        <input
-          ref="avatarInputRef"
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          class="hidden-input"
-          :disabled="saving"
-          @change="handleAvatarPicked"
+  <AppDialogFrame
+    title="编辑个人资料"
+    size="md"
+    :close-disabled="saving"
+    @close="emit('close')"
+  >
+    <input
+      ref="avatarInputRef"
+      type="file"
+      accept="image/png,image/jpeg,image/webp"
+      class="hidden-input"
+      :disabled="saving"
+      @change="handleAvatarPicked"
+    />
+
+    <div class="avatar-editor">
+      <div class="avatar-circle">
+        <img
+          v-if="ws.authorProfile?.avatarDataUrl"
+          :src="ws.authorProfile.avatarDataUrl"
+          alt="作者头像"
         />
-
-        <div class="dialog-head">
-          <h3>编辑个人资料</h3>
-          <button class="icon-close" title="关闭" @click="emit('close')">
-            <X :size="16" />
-          </button>
-        </div>
-
-        <div class="dialog-body">
-          <div class="avatar-editor">
-            <div class="avatar-circle">
-              <img
-                v-if="ws.authorProfile?.avatarDataUrl"
-                :src="ws.authorProfile.avatarDataUrl"
-                alt="作者头像"
-              />
-              <span v-else>{{ avatarInitial }}</span>
-            </div>
-            <div class="avatar-btns">
-              <button class="btn-outline small" :disabled="saving" @click="avatarInputRef?.click()">
-                <ImagePlus :size="13" />
-                <span>更换头像</span>
-              </button>
-              <button
-                v-if="ws.authorProfile?.avatarDataUrl"
-                class="btn-ghost small"
-                :disabled="saving"
-                @click="handleClearAvatar"
-              >
-                清除头像
-              </button>
-            </div>
-          </div>
-
-          <label class="field">
-            <span>笔名 / 用户名</span>
-            <input
-              v-model="nicknameDraft"
-              type="text"
-              maxlength="32"
-              placeholder="输入笔名或用户名"
-              @keyup.enter="handleSave"
-            />
-          </label>
-
-          <label class="field">
-            <span>个人签名（可选）</span>
-            <input
-              v-model="bioDraft"
-              type="text"
-              maxlength="100"
-              placeholder="写点给自己看的话……"
-              @keyup.enter="handleSave"
-            />
-          </label>
-        </div>
-
-        <div class="dialog-foot">
-          <button class="btn-ghost" @click="emit('close')">取消</button>
-          <button class="btn-primary" :disabled="saving" @click="handleSave">
-            {{ saving ? "保存中…" : "保存资料" }}
-          </button>
-        </div>
+        <span v-else>{{ avatarInitial }}</span>
       </div>
-    </AppModalShell>
-  </Teleport>
+      <div class="avatar-btns">
+        <button
+          type="button"
+          class="btn-outline small"
+          :disabled="saving"
+          @click="avatarInputRef?.click()"
+        >
+          <ImagePlus :size="13" />
+          <span>更换头像</span>
+        </button>
+        <button
+          v-if="ws.authorProfile?.avatarDataUrl"
+          type="button"
+          class="btn-ghost small"
+          :disabled="saving"
+          @click="handleClearAvatar"
+        >
+          清除头像
+        </button>
+      </div>
+    </div>
+
+    <label class="field">
+      <span>笔名 / 用户名</span>
+      <input
+        v-model="nicknameDraft"
+        type="text"
+        maxlength="32"
+        placeholder="输入笔名或用户名"
+        :data-autofocus="!ui.isMobileViewport ? '' : undefined"
+        @keydown.enter="handleInputKeydown"
+      />
+    </label>
+
+    <label class="field">
+      <span>个人签名（可选）</span>
+      <input
+        v-model="bioDraft"
+        type="text"
+        maxlength="100"
+        placeholder="写点给自己看的话……"
+        @keydown.enter="handleInputKeydown"
+      />
+    </label>
+
+    <template #footer>
+      <button type="button" class="btn-ghost" :disabled="saving" @click="emit('close')">取消</button>
+      <button type="button" class="btn-primary" :disabled="saving" @click="handleSave">
+        {{ saving ? "保存中…" : "保存资料" }}
+      </button>
+    </template>
+  </AppDialogFrame>
 </template>
 
 <style scoped>
 .hidden-input {
   display: none;
-}
-
-.dialog-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 260;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(2px);
-}
-
-.dialog-card {
-  width: min(420px, 100%);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  overflow: hidden;
-}
-
-.dialog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.dialog-head h3 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.icon-close {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.icon-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.dialog-body {
-  padding: 18px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 
 .avatar-editor {
@@ -284,15 +227,6 @@ async function handleSave() {
   font-size: 13.5px;
 }
 
-.dialog-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
-}
-
 .btn-primary,
 .btn-outline,
 .btn-ghost {
@@ -310,30 +244,45 @@ async function handleSave() {
   color: #ffffff;
 }
 
-.btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-}
-
 .btn-outline {
   border: 1px solid var(--border-strong);
   background: var(--bg-subtle);
   color: var(--text-primary);
 }
 
-.btn-outline:hover {
-  background: var(--bg-hover);
-}
-
 .btn-ghost {
   color: var(--text-secondary);
 }
 
-.btn-ghost:hover {
+.btn-primary:active:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.btn-outline:active:not(:disabled),
+.btn-ghost:active:not(:disabled) {
   background: var(--bg-hover);
+}
+
+.btn-primary:disabled,
+.btn-outline:disabled,
+.btn-ghost:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .small {
   padding: 5px 10px;
   font-size: 12px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .btn-outline:hover:not(:disabled),
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
 }
 </style>

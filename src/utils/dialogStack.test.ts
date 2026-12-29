@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getActiveDialogCount,
+  isEditableFocusTarget,
   isTopDialog,
   popDialog,
   pushDialog,
   restoreFocusSafely,
+  subscribeDialogStack,
   trapTabKey,
+  tryCloseTopDialog,
 } from "./dialogStack";
 
 interface FakeElement {
@@ -250,5 +253,71 @@ describe("dialogStack", () => {
     expect(disabled.focus).not.toHaveBeenCalled();
 
     expect(() => restoreFocusSafely(null)).not.toThrow();
+  });
+
+  it("tryCloseTopDialog closes only the top-most closable dialog and consumes blocked top dialogs", () => {
+    createFakeEnvironment();
+    expect(tryCloseTopDialog()).toBe(false);
+
+    const bottomClose = vi.fn();
+    const topClose = vi.fn();
+    const id1 = pushDialog({ getContainer: () => null, canClose: () => true, onClose: bottomClose });
+    const id2 = pushDialog({ getContainer: () => null, canClose: () => false, onClose: topClose });
+    pushedIds.push(id1, id2);
+
+    // Blocked top consumes back press without leaking to bottom
+    expect(tryCloseTopDialog()).toBe(true);
+    expect(topClose).not.toHaveBeenCalled();
+    expect(bottomClose).not.toHaveBeenCalled();
+
+    popDialog(id2);
+    expect(tryCloseTopDialog()).toBe(true);
+    expect(bottomClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("subscribeDialogStack notifies subscribers on push and pop until unsubscribed", () => {
+    createFakeEnvironment();
+    const counts: number[] = [];
+    const unsubscribe = subscribeDialogStack((count) => counts.push(count));
+
+    const id1 = pushDialog({ getContainer: () => null, canClose: () => true, onClose: vi.fn() });
+    const id2 = pushDialog({ getContainer: () => null, canClose: () => true, onClose: vi.fn() });
+    pushedIds.push(id1, id2);
+    popDialog(id2);
+    unsubscribe();
+    popDialog(id1);
+
+    expect(counts).toEqual([0, 1, 2, 1]);
+  });
+
+  it("skips restoring focus to editable targets when skipEditable is enabled", () => {
+    const { makeElement } = createFakeEnvironment();
+    const input = Object.assign(makeElement({ connected: true, disabled: false }), {
+      tagName: "INPUT",
+      isContentEditable: false,
+      closest: () => null,
+    });
+    const editorContent = Object.assign(makeElement({ connected: true, disabled: false }), {
+      tagName: "DIV",
+      isContentEditable: true,
+      closest: (sel: string) => (sel.includes(".cm-content") ? {} : null),
+    });
+    const button = Object.assign(makeElement({ connected: true, disabled: false }), {
+      tagName: "BUTTON",
+      isContentEditable: false,
+      closest: () => null,
+    });
+
+    expect(isEditableFocusTarget(input as unknown as HTMLElement)).toBe(true);
+    expect(isEditableFocusTarget(editorContent as unknown as HTMLElement)).toBe(true);
+    expect(isEditableFocusTarget(button as unknown as HTMLElement)).toBe(false);
+
+    restoreFocusSafely(input as unknown as HTMLElement, { skipEditable: true });
+    restoreFocusSafely(editorContent as unknown as HTMLElement, { skipEditable: true });
+    restoreFocusSafely(button as unknown as HTMLElement, { skipEditable: true });
+
+    expect(input.focus).not.toHaveBeenCalled();
+    expect(editorContent.focus).not.toHaveBeenCalled();
+    expect(button.focus).toHaveBeenCalledTimes(1);
   });
 });

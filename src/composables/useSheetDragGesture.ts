@@ -6,6 +6,7 @@ export const SHEET_CLOSE_OVERSHOOT_PX = 64;
 export const SHEET_FLING_VELOCITY_PX_MS = 0.65;
 export const SHEET_FLING_TOTAL_DY_PX = 90;
 export const SHEET_FLING_FAST_VELOCITY_PX_MS = 1.05;
+export const SHEET_FLING_MAX_IDLE_MS = 90;
 export const SHEET_DRAG_THRESHOLD_PX = 5;
 export const SHEET_MIN_VIEWPORT_PX = 320;
 
@@ -77,6 +78,7 @@ export function useSheetDragGesture(options: UseSheetDragGestureOptions) {
 
   let touchTracking = false;
   let dragStartY = 0;
+  let dragStartHeightVh = panelHeightVh.value;
   let dragStartHeightPx = 0;
   let lastTouchY = 0;
   let lastTouchTime = 0;
@@ -97,6 +99,7 @@ export function useSheetDragGesture(options: UseSheetDragGestureOptions) {
     touchTracking = true;
     isDragging.value = false;
     dragStartY = clientY;
+    dragStartHeightVh = panelHeightVh.value;
     dragStartHeightPx = (panelHeightVh.value / 100) * viewportH;
     lastTouchY = clientY;
     lastTouchTime = now();
@@ -144,10 +147,12 @@ export function useSheetDragGesture(options: UseSheetDragGestureOptions) {
     }
 
     const totalDy = lastTouchY - dragStartY;
+    const idleMs = Math.max(0, now() - lastTouchTime);
+    const effectiveVelocityY = idleMs > SHEET_FLING_MAX_IDLE_MS ? 0 : lastVelocityY;
     const shouldClose = shouldDismissSheet({
       dismissOffsetY: dragDismissOffsetY.value,
       totalDy,
-      velocityY: lastVelocityY,
+      velocityY: effectiveVelocityY,
       closeOvershootPx,
       flingVelocityPxMs,
     });
@@ -165,18 +170,38 @@ export function useSheetDragGesture(options: UseSheetDragGestureOptions) {
     options.onHeightCommit?.(snappedVh);
   }
 
+  function onPointerCancel() {
+    if (!touchTracking && !isDragging.value && dragDismissOffsetY.value === 0) return;
+    touchTracking = false;
+    isDragging.value = false;
+    dragDismissOffsetY.value = 0;
+    lastVelocityY = 0;
+    panelHeightVh.value = clampSheetHeightVh(dragStartHeightVh, minHeightVh, maxHeightVh);
+  }
+
   function onTouchStart(e: TouchEvent) {
-    if (e.touches.length !== 1) return;
+    if (e.touches.length !== 1) {
+      onPointerCancel();
+      return;
+    }
     onPointerStart(e.touches[0].clientY);
   }
 
   function onTouchMove(e: TouchEvent) {
-    if (e.touches.length !== 1) return;
+    if (!touchTracking) return;
+    if (e.touches.length !== 1) {
+      onPointerCancel();
+      return;
+    }
     onPointerMove(e.touches[0].clientY);
   }
 
   function onTouchEnd() {
     onPointerEnd();
+  }
+
+  function onTouchCancel() {
+    onPointerCancel();
   }
 
   return {
@@ -187,8 +212,10 @@ export function useSheetDragGesture(options: UseSheetDragGestureOptions) {
     onPointerStart,
     onPointerMove,
     onPointerEnd,
+    onPointerCancel,
     onTouchStart,
     onTouchMove,
     onTouchEnd,
+    onTouchCancel,
   };
 }

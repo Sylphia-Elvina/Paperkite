@@ -15,6 +15,7 @@ import {
   X,
 } from "@lucide/vue";
 import { api } from "@/api/tauri";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useOperationLockStore } from "@/stores/operationLock";
@@ -142,12 +143,24 @@ function expandAll() {
 }
 
 function clearSearch() {
+  searchSeq += 1;
+  searching.value = false;
   query.value = "";
   lastSearchedQuery.value = "";
   allMatches.value = [];
   searched.value = false;
   collapsedKeys.value = new Set();
   selectedTargetIds.value = new Set();
+}
+
+function handleSearchKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  void runSearch();
+}
+
+function handleReplaceKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  void runReplaceSelected();
 }
 
 function toggleReplaceMode() {
@@ -157,42 +170,45 @@ function toggleReplaceMode() {
   }
 }
 
-async function runSearch() {
+async function runSearch(): Promise<boolean> {
   if (!ws.currentBook || !query.value.trim()) {
     searchSeq += 1;
+    searching.value = false;
     allMatches.value = [];
     searched.value = false;
     lastSearchedQuery.value = "";
     selectedTargetIds.value = new Set();
-    return;
+    return false;
   }
   const seq = ++searchSeq;
   const bookId = ws.currentBook.id;
   const q = query.value;
-  const flushed = await ws.flushPendingSaves();
-  if (seq !== searchSeq || ws.currentBook?.id !== bookId) return;
-  if (!flushed) {
-    ws.setError("当前修改尚未保存成功，请先保存后再搜索");
-    return;
-  }
   searching.value = true;
   try {
+    const flushed = await ws.flushPendingSaves();
+    if (seq !== searchSeq || ws.currentBook?.id !== bookId) return false;
+    if (!flushed) {
+      ws.setError("当前修改尚未保存成功，请先保存后再搜索");
+      return false;
+    }
     const res = await api.searchBook({
       bookId,
       query: q,
       scope: "all",
       caseSensitive: caseSensitive.value,
     });
-    if (seq !== searchSeq || ws.currentBook?.id !== bookId) return;
+    if (seq !== searchSeq || ws.currentBook?.id !== bookId) return false;
     allMatches.value = res;
     lastSearchedQuery.value = q;
     searched.value = true;
     collapsedKeys.value = new Set();
     selectedTargetIds.value = new Set(res.map((m) => m.targetId));
+    return true;
   } catch (err) {
     if (seq === searchSeq) {
       ws.setError(err);
     }
+    return false;
   } finally {
     if (seq === searchSeq) {
       searching.value = false;
@@ -206,8 +222,8 @@ async function runReplaceSelected() {
 
   // Ensure search results reflect current query before selective replacement
   if (!searched.value || lastSearchedQuery.value !== query.value) {
-    await runSearch();
-    if (!ws.currentBook || ws.currentBook.id !== bookId) return;
+    const okSearch = await runSearch();
+    if (!okSearch || !ws.currentBook || ws.currentBook.id !== bookId) return;
     if (allMatches.value.length === 0) return;
   }
 
@@ -344,7 +360,7 @@ async function openMatch(m: SearchMatch) {
   }
 }
 
-function handleOutsideClick(event: MouseEvent) {
+function handleOutsideClick(event: PointerEvent) {
   if (!showFilterPopover.value) return;
   const target = event.target as Node | null;
   if (filterWrapRef.value && target && !filterWrapRef.value.contains(target)) {
@@ -366,11 +382,12 @@ watch(caseSensitive, () => {
 });
 
 onMounted(() => {
-  window.addEventListener("mousedown", handleOutsideClick);
+  document.addEventListener("pointerdown", handleOutsideClick);
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("mousedown", handleOutsideClick);
+  searchSeq += 1;
+  document.removeEventListener("pointerdown", handleOutsideClick);
 });
 </script>
 
@@ -378,20 +395,22 @@ onBeforeUnmount(() => {
   <div class="side-panel">
     <div class="panel-head">
       <span class="panel-title">全书查找</span>
-      <div ref="filterWrapRef" class="filter-wrap">
+      <div ref="filterWrapRef" class="pk-search-filter-wrap">
         <button
-          class="tiny-btn"
+          type="button"
+          class="pk-search-filter-btn"
           :class="{ active: showFilterPopover || caseSensitive }"
           title="查找选项"
+          aria-label="查找选项"
           @click="showFilterPopover = !showFilterPopover"
         >
           <Filter :size="14" />
-          <span v-if="caseSensitive" class="opt-dot" />
+          <span v-if="caseSensitive" class="pk-search-opt-dot" />
         </button>
 
-        <div v-if="showFilterPopover" class="filter-popover">
-          <div class="pop-title">查找选项</div>
-          <label class="pop-check">
+        <div v-if="showFilterPopover" class="pk-search-filter-popover">
+          <div class="pk-search-pop-title">查找选项</div>
+          <label class="pk-search-pop-check">
             <input v-model="caseSensitive" type="checkbox" />
             <span>区分大小写</span>
           </label>
@@ -399,30 +418,34 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="form-area">
+    <div class="pk-search-form">
       <!-- Search Row -->
       <div class="search-row">
-        <div class="input-pill">
-          <Search :size="13" class="i-icon" />
+        <div class="pk-search-pill book-pill">
+          <Search :size="13" class="pk-search-pill-icon" />
           <input
             v-model="query"
             type="text"
             placeholder="输入关键词并回车查找"
-            @keyup.enter="runSearch"
+            @keydown.enter="handleSearchKeydown"
           />
           <button
             v-if="query"
-            class="clear-btn"
+            type="button"
+            class="pk-search-clear-btn"
             title="清空输入"
+            aria-label="清空输入"
             @click="clearSearch"
           >
             <X :size="12" />
           </button>
         </div>
         <button
+          type="button"
           class="mode-btn"
           :class="{ active: replaceMode }"
           :title="replaceMode ? '收起替换栏' : '展开替换栏'"
+          :aria-label="replaceMode ? '收起替换栏' : '展开替换栏'"
           @click="toggleReplaceMode"
         >
           <ArrowLeftRight :size="14" />
@@ -431,14 +454,15 @@ onBeforeUnmount(() => {
 
       <!-- Replace Row (Toggleable) -->
       <div v-if="replaceMode" class="replace-row">
-        <div class="input-pill replace-pill">
+        <div class="pk-search-pill book-pill replace-pill">
           <input
             v-model="replacement"
             type="text"
             placeholder="替换为…"
-            @keyup.enter="runReplaceSelected"
+            @keydown.enter="handleReplaceKeydown"
           />
           <button
+            type="button"
             class="inline-replace-btn"
             :disabled="!query.trim() || replacing || searching"
             @click="runReplaceSelected"
@@ -461,48 +485,75 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Wrapping Scope Filter Tabs (vertical expansion, no horizontal scrolling) -->
-      <div class="scope-tabs">
-        <div
-          v-for="tab in SCOPE_TABS"
-          :key="tab.key"
-          class="scope-chip"
-          :class="{ active: activeScope === tab.key }"
-          @click="activeScope = tab.key"
-        >
-          <input
+      <div class="pk-scope-tabs" role="tablist" aria-label="查找范围">
+        <template v-for="tab in SCOPE_TABS" :key="tab.key">
+          <div
             v-if="replaceMode && searched && matchesForScope(tab.key).length > 0"
-            type="checkbox"
-            class="scope-cb"
-            :checked="scopeCheckState(tab.key) === 'all'"
-            :indeterminate.prop="scopeCheckState(tab.key) === 'some'"
-            @click.stop
-            @change="toggleScopeSelection(tab.key)"
-          />
-          <span>{{ tab.label }}</span>
-          <span v-if="searched" class="scope-cnt">{{ occurrenceCountForScope(tab.key) }}</span>
-        </div>
+            class="pk-scope-chip pk-scope-chip-wrap"
+            :class="{ active: activeScope === tab.key }"
+          >
+            <input
+              type="checkbox"
+              class="scope-cb"
+              :aria-label="`${scopeCheckState(tab.key) === 'all' ? '取消全选' : '全选'}${tab.label}结果`"
+              :checked="scopeCheckState(tab.key) === 'all'"
+              :indeterminate.prop="scopeCheckState(tab.key) === 'some'"
+              @change="toggleScopeSelection(tab.key)"
+            />
+            <button
+              type="button"
+              role="tab"
+              class="pk-scope-tab-btn"
+              :aria-selected="activeScope === tab.key"
+              @click="activeScope = tab.key"
+            >
+              <span>{{ tab.label }}</span>
+              <span class="pk-scope-cnt">{{ occurrenceCountForScope(tab.key) }}</span>
+            </button>
+          </div>
+          <button
+            v-else
+            type="button"
+            role="tab"
+            class="pk-scope-chip"
+            :class="{ active: activeScope === tab.key }"
+            :aria-selected="activeScope === tab.key"
+            @click="activeScope = tab.key"
+          >
+            <span>{{ tab.label }}</span>
+            <span v-if="searched" class="pk-scope-cnt">{{ occurrenceCountForScope(tab.key) }}</span>
+          </button>
+        </template>
       </div>
     </div>
 
     <!-- Collapsible Result List -->
     <div class="result-list">
-      <div v-if="searching" class="muted-empty">正在检索全书内容…</div>
-      <div v-else-if="!searched" class="muted-empty">
-        在当前作品内快速检索正文、大纲、设定与笔记，点击右侧 ⇄ 可切换批量替换。
-      </div>
-      <div v-else-if="filteredMatches.length === 0" class="muted-empty">
-        当前分类下未找到与「{{ lastSearchedQuery }}」匹配的结果。
-      </div>
+      <AppStateNotice v-if="searching" variant="loading" message="正在检索全书内容…" compact />
+      <AppStateNotice
+        v-else-if="!searched"
+        variant="empty"
+        message="在当前作品内快速检索正文、大纲、设定与笔记，点击右侧 ⇄ 可切换批量替换。"
+        compact
+      />
+      <AppStateNotice
+        v-else-if="filteredMatches.length === 0"
+        variant="empty"
+        :message="`当前分类下未找到与「${lastSearchedQuery}」匹配的结果。`"
+        compact
+      />
 
       <div
         v-for="m in filteredMatches"
         :key="docKey(m)"
-        class="doc-card"
+        class="pk-search-card"
       >
-        <div class="doc-head">
+        <div class="pk-search-card-head">
           <button
-            class="fold-btn"
+            type="button"
+            class="pk-search-fold-btn"
             :title="collapsedKeys.has(docKey(m)) ? '展开匹配项' : '折叠匹配项'"
+            :aria-label="collapsedKeys.has(docKey(m)) ? '展开匹配项' : '折叠匹配项'"
             @click.stop="toggleCollapse(m)"
           >
             <PlusSquare v-if="collapsedKeys.has(docKey(m))" :size="13" />
@@ -518,7 +569,7 @@ onBeforeUnmount(() => {
             @change="toggleDocSelection(m.targetId)"
           />
 
-          <button class="doc-head-main" @click="openMatch(m)">
+          <button type="button" class="doc-head-main" @click="openMatch(m)">
             <FileText v-if="m.scope === 'chapters'" :size="13" class="scope-icon" />
             <BookOpen v-else-if="m.scope === 'outlines'" :size="13" class="scope-icon" />
             <Sparkles v-else-if="m.scope === 'entities'" :size="13" class="scope-icon" />
@@ -537,18 +588,19 @@ onBeforeUnmount(() => {
             <button
               v-for="(occ, idx) in m.occurrences"
               :key="idx"
+              type="button"
               class="occ-row"
               @click="openMatch(m)"
             >
               <span v-if="occ.fieldLabel" class="occ-field">{{ occ.fieldLabel }}</span>
               <span class="occ-text">
                 <span>{{ occ.before }}</span>
-                <mark class="occ-hl">{{ occ.matched }}</mark>
+                <mark class="pk-search-hl">{{ occ.matched }}</mark>
                 <span>{{ occ.after }}</span>
               </span>
             </button>
           </template>
-          <button v-else class="occ-row" @click="openMatch(m)">
+          <button v-else type="button" class="occ-row" @click="openMatch(m)">
             <span class="occ-text">{{ m.snippet }}</span>
           </button>
         </div>
@@ -556,16 +608,28 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Bottom Summary & Fold Controls -->
-    <div v-if="searched && filteredMatches.length > 0" class="panel-foot">
-      <div class="foot-actions">
-        <button class="foot-btn" title="全部收起" @click="collapseAll">
+    <div v-if="searched && filteredMatches.length > 0" class="pk-search-foot">
+      <div class="pk-search-foot-actions">
+        <button
+          type="button"
+          class="pk-search-foot-btn"
+          title="全部收起"
+          aria-label="全部收起"
+          @click="collapseAll"
+        >
           <ChevronsDownUp :size="14" />
         </button>
-        <button class="foot-btn" title="全部展开" @click="expandAll">
+        <button
+          type="button"
+          class="pk-search-foot-btn"
+          title="全部展开"
+          aria-label="全部展开"
+          @click="expandAll"
+        >
           <ChevronsUpDown :size="14" />
         </button>
       </div>
-      <span class="foot-summary">
+      <span class="pk-search-foot-summary">
         <template v-if="replaceMode">
           已选 {{ selectedVisibleTargets.length }}/{{ filteredMatches.length }} 项 · 共 {{ totalOccurrenceCount }} 处
         </template>
@@ -577,6 +641,7 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
+<style scoped src="../../styles/searchShared.css"></style>
 <style scoped>
 .side-panel {
   display: flex;
@@ -603,77 +668,6 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
 }
 
-.filter-wrap {
-  position: relative;
-}
-
-.tiny-btn {
-  position: relative;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.tiny-btn:hover,
-.tiny-btn.active {
-  background: var(--bg-hover);
-  color: var(--accent);
-}
-
-.opt-dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.filter-popover {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 40;
-  min-width: 148px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-popover);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pop-title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
-.pop-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.form-area {
-  padding: 10px 10px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
 .search-row,
 .replace-row {
   display: flex;
@@ -681,60 +675,17 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.input-pill {
-  flex: 1;
-  min-width: 0;
+.book-pill {
   height: 32px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
   padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  transition: border-color var(--transition-fast);
 }
 
-.input-pill:focus-within {
-  border-color: var(--accent);
+.book-pill input {
+  font-size: 12.5px;
 }
 
 .replace-pill {
   padding-right: 3px;
-}
-
-.i-icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.input-pill input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  font-size: 12.5px;
-  color: var(--text-primary);
-}
-
-.input-pill input:focus {
-  outline: none;
-}
-
-.clear-btn {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.clear-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .mode-btn {
@@ -749,11 +700,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   transition: all var(--transition-fast);
-}
-
-.mode-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .mode-btn.active {
@@ -773,10 +719,6 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.inline-replace-btn:hover:not(:disabled) {
-  background: var(--accent-hover);
-}
-
 .inline-replace-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -792,37 +734,6 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.scope-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.scope-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  background: var(--bg-subtle);
-  cursor: pointer;
-  user-select: none;
-  transition: background var(--transition-fast), color var(--transition-fast);
-}
-
-.scope-chip:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.scope-chip.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-
 .scope-cb,
 .doc-cb {
   width: 13px;
@@ -833,9 +744,17 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.scope-cnt {
-  font-size: 10.5px;
-  opacity: 0.72;
+.pk-scope-chip-wrap {
+  cursor: default;
+}
+
+.pk-scope-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  color: inherit;
+  font: inherit;
 }
 
 .result-list {
@@ -847,46 +766,6 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.muted-empty {
-  padding: 20px 8px;
-  font-size: 12px;
-  color: var(--text-muted);
-  text-align: center;
-  line-height: 1.55;
-}
-
-.doc-card {
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  overflow: hidden;
-}
-
-.doc-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 8px;
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.fold-btn {
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.fold-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .doc-head-main {
   flex: 1;
   min-width: 0;
@@ -895,10 +774,6 @@ onBeforeUnmount(() => {
   gap: 6px;
   text-align: left;
   padding: 1px 0;
-}
-
-.doc-head-main:hover .doc-title {
-  color: var(--accent);
 }
 
 .scope-icon {
@@ -960,7 +835,7 @@ onBeforeUnmount(() => {
   border-top: none;
 }
 
-.occ-row:hover {
+.occ-row:active {
   background: var(--bg-hover);
 }
 
@@ -977,48 +852,22 @@ onBeforeUnmount(() => {
   word-break: break-all;
 }
 
-.occ-hl {
-  background: rgba(245, 158, 11, 0.28);
-  color: var(--text-primary);
-  font-weight: 600;
-  padding: 0 2px;
-  border-radius: 2px;
-}
+@media (hover: hover) and (pointer: fine) {
+  .mode-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 
-.panel-foot {
-  height: 34px;
-  padding: 0 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
-  flex-shrink: 0;
-}
+  .inline-replace-btn:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 
-.foot-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
+  .doc-head-main:hover .doc-title {
+    color: var(--accent);
+  }
 
-.foot-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.foot-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.foot-summary {
-  font-size: 11.5px;
-  color: var(--text-muted);
+  .occ-row:hover {
+    background: var(--bg-hover);
+  }
 }
 </style>

@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { X } from "@lucide/vue";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import AppDialogFrame from "@/components/common/AppDialogFrame.vue";
 import type { RenumberChangeItem } from "@/utils/numbering";
 
 defineProps<{
@@ -15,104 +14,57 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <Teleport to="body">
-    <AppModalShell
-      class="renumber-mask"
-      aria-label="批量重编号预览"
-      :close-disabled="applying"
-      @close="emit('close')"
-    >
-      <div class="renumber-dialog" @click.stop>
-        <div class="renumber-head">
-          <h3>确认按当前顺序一键重编号</h3>
-          <button class="renumber-close" title="关闭" @click="emit('close')">
-            <X :size="15" />
-          </button>
-        </div>
-        <div class="renumber-sub">
-          共将更新 {{ items.length }} 项标题的序号前缀，副标题与无编号特殊章保持不变：
-        </div>
-        <div class="renumber-list">
-          <div v-for="item in items" :key="`${item.kind}-${item.id}`" class="renumber-row">
-            <span class="rn-badge">{{ item.kind === "volume" ? "分卷" : "章节" }}</span>
-            <span class="rn-old" :title="item.oldTitle">{{ item.oldTitle }}</span>
-            <span class="rn-arrow">→</span>
-            <span class="rn-new" :title="item.newTitle">{{ item.newTitle }}</span>
-          </div>
-        </div>
-        <div class="renumber-foot">
-          <button class="rn-btn-ghost" @click="emit('close')">取消</button>
-          <button class="rn-btn-primary" :disabled="applying" @click="emit('confirm')">
-            {{ applying ? "重编号中…" : "确认重编号" }}
-          </button>
+  <AppDialogFrame
+    title="确认按当前顺序一键重编号"
+    size="lg"
+    body-padding="none"
+    :close-disabled="applying"
+    @close="emit('close')"
+  >
+    <div class="renumber-body">
+      <div class="renumber-sub">
+        共将更新 {{ items.length }} 项标题的序号前缀，副标题与无编号特殊章保持不变：
+      </div>
+      <div class="renumber-list">
+        <div v-for="item in items" :key="`${item.kind}-${item.id}`" class="renumber-row">
+          <span class="rn-badge">{{ item.kind === "volume" ? "分卷" : "章节" }}</span>
+          <span class="rn-old" :title="item.oldTitle">{{ item.oldTitle }}</span>
+          <span class="rn-arrow">→</span>
+          <span class="rn-new" :title="item.newTitle">{{ item.newTitle }}</span>
         </div>
       </div>
-    </AppModalShell>
-  </Teleport>
+    </div>
+
+    <template #footer>
+      <button type="button" class="rn-btn-ghost" :disabled="applying" @click="emit('close')">
+        取消
+      </button>
+      <button type="button" class="rn-btn-primary" :disabled="applying" @click="emit('confirm')">
+        {{ applying ? "重编号中…" : "确认重编号" }}
+      </button>
+    </template>
+  </AppDialogFrame>
 </template>
 
 <style scoped>
-.renumber-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 230;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(15, 23, 42, 0.36);
-  backdrop-filter: blur(2px);
-}
-
-.renumber-dialog {
-  width: min(500px, 100%);
-  max-height: 75vh;
+.renumber-body {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
   overflow: hidden;
 }
 
-.renumber-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.renumber-head h3 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.renumber-close {
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.renumber-close:hover {
-  background: var(--bg-hover);
-}
-
 .renumber-sub {
-  padding: 10px 16px 6px;
+  padding: 12px 16px 6px;
   font-size: 12.5px;
   color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 .renumber-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 6px 16px 14px;
   display: flex;
@@ -162,24 +114,11 @@ const emit = defineEmits<{
   flex: 1;
 }
 
-.renumber-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
-}
-
 .rn-btn-ghost {
   padding: 6px 14px;
   border-radius: var(--radius-sm);
   font-size: 12.5px;
   color: var(--text-secondary);
-}
-
-.rn-btn-ghost:hover {
-  background: var(--bg-hover);
 }
 
 .rn-btn-primary {
@@ -191,12 +130,27 @@ const emit = defineEmits<{
   font-weight: 500;
 }
 
-.rn-btn-primary:hover:not(:disabled) {
+.rn-btn-ghost:active:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.rn-btn-primary:active:not(:disabled) {
   background: var(--accent-hover);
 }
 
+.rn-btn-ghost:disabled,
 .rn-btn-primary:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rn-btn-ghost:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .rn-btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 </style>

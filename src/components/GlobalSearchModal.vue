@@ -1,10 +1,25 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { BookOpen, Search, X } from "@lucide/vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  BookOpen,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FileText,
+  Filter,
+  MinusSquare,
+  PlusSquare,
+  Search,
+  Sparkles,
+  StickyNote,
+  X,
+} from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
+import AppWorkflowShell from "@/components/common/AppWorkflowShell.vue";
+import { useGlobalSearch } from "@/composables/useGlobalSearch";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { SearchScope, WorkspaceSearchMatch } from "@/types/models";
+import { splitHighlightSegments } from "@/utils/searchHighlight";
 
 const emit = defineEmits<{
   (e: "close"): void;
@@ -13,13 +28,42 @@ const emit = defineEmits<{
 
 const ws = useWorkspaceStore();
 const inputRef = ref<HTMLInputElement | null>(null);
-const query = ref("");
-const scope = ref<SearchScope>("all");
-const caseSensitive = ref(false);
-const searching = ref(false);
-const searched = ref(false);
-const matches = ref<WorkspaceSearchMatch[]>([]);
-let searchSeq = 0;
+const filterWrapRef = ref<HTMLElement | null>(null);
+const showFilterPopover = ref(false);
+
+const {
+  query,
+  activeScope,
+  caseSensitive,
+  searching,
+  searched,
+  lastSearchedQuery,
+  lastCaseSensitive,
+  filteredMatches,
+  groupedMatches,
+  collapsedBookIds,
+  totalOccurrenceCount,
+  occurrenceCountForScope,
+  toggleBookCollapse,
+  collapseAll,
+  expandAll,
+  clearSearch: clearSearchState,
+  cancelPending,
+  runSearch,
+} = useGlobalSearch({
+  isRuntimeReady: () => isTauriRuntime(),
+  flushPendingSaves: () => ws.flushPendingSaves(),
+  searchWorkspace: (params) => api.searchWorkspace(params),
+  onError: (err) => ws.setError(err),
+});
+
+const SCOPE_TABS: Array<{ key: SearchScope; label: string }> = [
+  { key: "all", label: "全部" },
+  { key: "chapters", label: "正文" },
+  { key: "outlines", label: "大纲" },
+  { key: "entities", label: "设定" },
+  { key: "notes", label: "笔记" },
+];
 
 const SCOPE_LABELS: Record<SearchScope, string> = {
   all: "全部",
@@ -29,218 +73,265 @@ const SCOPE_LABELS: Record<SearchScope, string> = {
   notes: "笔记",
 };
 
-const groupedMatches = computed(() => {
-  const groups = new Map<
-    string,
-    { bookId: string; bookTitle: string; items: WorkspaceSearchMatch[] }
-  >();
-  for (const m of matches.value) {
-    let g = groups.get(m.bookId);
-    if (!g) {
-      g = { bookId: m.bookId, bookTitle: m.bookTitle, items: [] };
-      groups.set(m.bookId, g);
-    }
-    g.items.push(m);
+function clearSearch() {
+  clearSearchState();
+  inputRef.value?.focus();
+}
+
+function handleSearchKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  void runSearch();
+}
+
+watch(caseSensitive, () => {
+  if (searched.value && query.value.trim()) {
+    void runSearch();
   }
-  return Array.from(groups.values());
 });
 
-async function runSearch() {
-  const q = query.value.trim();
-  if (!q || !isTauriRuntime()) {
-    searchSeq += 1;
-    matches.value = [];
-    searched.value = false;
-    return;
-  }
-  const seq = ++searchSeq;
-  searching.value = true;
-  try {
-    const flushed = await ws.flushPendingSaves();
-    if (seq !== searchSeq) return;
-    if (!flushed) {
-      ws.setError("当前修改尚未保存成功，请先保存后再执行全局搜索");
-      return;
-    }
-    const res = await api.searchWorkspace({
-      query: q,
-      scope: scope.value,
-      caseSensitive: caseSensitive.value,
-    });
-    if (seq !== searchSeq) return;
-    matches.value = res;
-    searched.value = true;
-  } catch (err) {
-    if (seq === searchSeq) {
-      ws.setError(err);
-    }
-  } finally {
-    if (seq === searchSeq) {
-      searching.value = false;
-    }
+function handleOutsideClick(event: MouseEvent) {
+  if (
+    showFilterPopover.value &&
+    filterWrapRef.value &&
+    !filterWrapRef.value.contains(event.target as Node)
+  ) {
+    showFilterPopover.value = false;
   }
 }
 
 onMounted(() => {
+  document.addEventListener("pointerdown", handleOutsideClick);
   inputRef.value?.focus();
+});
+
+onBeforeUnmount(() => {
+  cancelPending();
+  document.removeEventListener("pointerdown", handleOutsideClick);
 });
 </script>
 
 <template>
-  <AppModalShell
-    class="modal-mask"
-    aria-label="全局检索与替换"
+  <AppWorkflowShell
+    title="全库查找"
+    aria-label="全库查找"
+    size="md"
+    height="tall"
+    :auto-focus="false"
     @close="emit('close')"
   >
-    <div class="modal-card">
-      <header class="modal-head">
-        <div class="search-input-wrap">
-          <Search :size="16" class="search-icon" />
+    <template #icon>
+      <Search :size="16" />
+    </template>
+
+    <template #header-actions>
+      <div ref="filterWrapRef" class="pk-search-filter-wrap">
+        <button
+          type="button"
+          class="pk-search-filter-btn"
+          :class="{ active: showFilterPopover || caseSensitive }"
+          title="查找选项"
+          aria-label="查找选项"
+          @click="showFilterPopover = !showFilterPopover"
+        >
+          <Filter :size="15" />
+          <span v-if="caseSensitive" class="pk-search-opt-dot" />
+        </button>
+
+        <div v-if="showFilterPopover" class="pk-search-filter-popover">
+          <div class="pk-search-pop-title">查找选项</div>
+          <label class="pk-search-pop-check">
+            <input v-model="caseSensitive" type="checkbox" />
+            <span>区分大小写</span>
+          </label>
+        </div>
+      </div>
+    </template>
+
+    <div class="pk-search-form global-search-form">
+      <div class="search-row">
+        <div class="pk-search-pill">
+          <Search :size="14" class="pk-search-pill-icon" />
           <input
             ref="inputRef"
             v-model="query"
-            class="search-input"
+            data-autofocus
             type="text"
-            placeholder="跨全书库搜索章节正文、大纲、设定卡或笔记……"
-            @keyup.enter="runSearch"
+            placeholder="输入关键词并回车，检索全书库内容"
+            @keydown.enter="handleSearchKeydown"
           />
-          <button class="search-go-btn" :disabled="searching || !query.trim()" @click="runSearch">
-            {{ searching ? "搜索中…" : "搜索" }}
-          </button>
-        </div>
-        <button class="icon-close" title="关闭 (Esc)" @click="emit('close')">
-          <X :size="16" />
-        </button>
-      </header>
-
-      <div class="filter-bar">
-        <div class="scope-pills">
           <button
-            v-for="(label, key) in SCOPE_LABELS"
-            :key="key"
-            class="scope-pill"
-            :class="{ active: scope === key }"
-            @click="
-              scope = key as SearchScope;
-              if (query.trim()) runSearch();
-            "
+            v-if="query"
+            type="button"
+            class="pk-search-clear-btn"
+            title="清空输入"
+            aria-label="清空输入"
+            @click="clearSearch"
           >
-            {{ label }}
+            <X :size="12" />
           </button>
         </div>
-        <label class="case-toggle">
-          <input
-            v-model="caseSensitive"
-            type="checkbox"
-            @change="if (query.trim()) runSearch();"
-          />
-          <span>区分大小写</span>
-        </label>
+        <button
+          type="button"
+          class="search-go-btn"
+          :disabled="searching || !query.trim()"
+          @click="runSearch"
+        >
+          {{ searching ? "查找中…" : "查找" }}
+        </button>
       </div>
 
-      <div class="results-body">
-        <div v-if="!searched" class="empty-tip">
-          输入关键词并回车，检索全部书籍的正文、大纲、设定与笔记。
-        </div>
-        <div v-else-if="matches.length === 0" class="empty-tip">
-          未在任何作品中找到与「{{ query }}」匹配的内容。
-        </div>
-        <div v-else class="group-list">
-          <div v-for="group in groupedMatches" :key="group.bookId" class="book-group">
-            <div class="group-title">
-              <BookOpen :size="13" />
-              <span>{{ group.bookTitle }}</span>
-              <span class="group-count">{{ group.items.length }} 处文档</span>
-            </div>
+      <div class="pk-scope-tabs" role="tablist" aria-label="查找范围">
+        <button
+          v-for="tab in SCOPE_TABS"
+          :key="tab.key"
+          type="button"
+          role="tab"
+          class="pk-scope-chip"
+          :class="{ active: activeScope === tab.key }"
+          :aria-selected="activeScope === tab.key"
+          @click="activeScope = tab.key"
+        >
+          <span>{{ tab.label }}</span>
+          <span v-if="searched" class="pk-scope-cnt">{{ occurrenceCountForScope(tab.key) }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="results-body">
+      <AppStateNotice
+        v-if="searching"
+        variant="loading"
+        message="正在检索全库内容…"
+      />
+      <AppStateNotice
+        v-else-if="!searched"
+        variant="empty"
+        message="输入关键词并回车，跨全部作品检索正文、大纲、设定与笔记。"
+      />
+      <AppStateNotice
+        v-else-if="filteredMatches.length === 0"
+        variant="empty"
+        :message="`当前分类下未找到与「${lastSearchedQuery}」匹配的内容。`"
+      />
+
+      <div v-else class="group-list">
+        <div v-for="group in groupedMatches" :key="group.bookId" class="pk-search-card">
+          <div class="pk-search-card-head">
+            <button
+              type="button"
+              class="pk-search-fold-btn"
+              :title="collapsedBookIds.has(group.bookId) ? '展开本书结果' : '折叠本书结果'"
+              @click="toggleBookCollapse(group.bookId)"
+            >
+              <PlusSquare v-if="collapsedBookIds.has(group.bookId)" :size="13" />
+              <MinusSquare v-else :size="13" />
+            </button>
+
+            <button
+              type="button"
+              class="book-head-main"
+              @click="toggleBookCollapse(group.bookId)"
+            >
+              <BookOpen :size="13" class="book-icon" />
+              <span class="book-title">{{ group.bookTitle }}</span>
+              <span class="book-count">{{ group.items.length }} 项 · {{ group.totalMatches }} 处</span>
+            </button>
+          </div>
+
+          <div v-if="!collapsedBookIds.has(group.bookId)" class="doc-list">
             <button
               v-for="item in group.items"
               :key="`${item.bookId}-${item.scope}-${item.targetId}`"
+              type="button"
               class="result-row"
               @click="emit('navigate', item)"
             >
               <div class="row-top">
+                <FileText v-if="item.scope === 'chapters'" :size="13" class="scope-icon" />
+                <BookOpen v-else-if="item.scope === 'outlines'" :size="13" class="scope-icon" />
+                <Sparkles v-else-if="item.scope === 'entities'" :size="13" class="scope-icon" />
+                <StickyNote v-else :size="13" class="scope-icon" />
+
                 <span class="row-badge">{{ SCOPE_LABELS[item.scope] ?? item.scope }}</span>
                 <span class="row-title">{{ item.title }}</span>
                 <span class="row-meta">第 {{ item.line }} 行 · {{ item.matchCount }} 处</span>
               </div>
-              <div class="row-snippet">{{ item.snippet }}</div>
+              <div class="row-snippet">
+                <template
+                  v-for="(seg, idx) in splitHighlightSegments(
+                    item.snippet,
+                    lastSearchedQuery,
+                    lastCaseSensitive,
+                  )"
+                  :key="idx"
+                >
+                  <mark v-if="seg.highlight" class="pk-search-hl">{{ seg.text }}</mark>
+                  <span v-else>{{ seg.text }}</span>
+                </template>
+              </div>
             </button>
           </div>
         </div>
       </div>
     </div>
-  </AppModalShell>
+
+    <template #footer>
+      <div v-if="searched && filteredMatches.length > 0" class="global-search-foot">
+        <div class="pk-search-foot-actions">
+          <button
+            type="button"
+            class="pk-search-foot-btn"
+            title="全部收起"
+            aria-label="全部收起"
+            @click="collapseAll"
+          >
+            <ChevronsDownUp :size="14" />
+          </button>
+          <button
+            type="button"
+            class="pk-search-foot-btn"
+            title="全部展开"
+            aria-label="全部展开"
+            @click="expandAll"
+          >
+            <ChevronsUpDown :size="14" />
+          </button>
+        </div>
+        <span class="pk-search-foot-summary">
+          共 {{ groupedMatches.length }} 部作品 · {{ totalOccurrenceCount }} 处结果
+        </span>
+      </div>
+    </template>
+  </AppWorkflowShell>
 </template>
 
+<style scoped src="../styles/searchShared.css"></style>
 <style scoped>
-.modal-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 68px 20px 24px;
-  background: rgba(15, 23, 42, 0.36);
-  backdrop-filter: blur(2px);
+.global-search-form {
+  padding: 10px 14px 9px;
+  background: var(--bg-sidebar);
 }
 
-.modal-card {
-  width: min(680px, 100%);
-  max-height: calc(100vh - 110px);
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  overflow: hidden;
-}
-
-.modal-head {
+.search-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.search-input-wrap {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: var(--radius-md);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
-}
-
-.search-icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.search-input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  font-size: 14px;
-  color: var(--text-primary);
-}
-
-.search-input:focus {
-  outline: none;
 }
 
 .search-go-btn {
-  padding: 4px 12px;
-  border-radius: var(--radius-sm);
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: #ffffff;
   font-size: 12.5px;
   font-weight: 500;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.search-go-btn:active:not(:disabled) {
+  background: var(--accent-hover);
 }
 
 .search-go-btn:disabled {
@@ -248,129 +339,87 @@ onMounted(() => {
   cursor: not-allowed;
 }
 
-.icon-close {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.icon-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 10px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
-}
-
-.scope-pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-
-.scope-pill {
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.scope-pill:hover {
-  background: var(--bg-hover);
-}
-
-.scope-pill.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.case-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
 .results-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px;
-}
-
-.empty-tip {
-  padding: 36px 12px;
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 13px;
+  padding: 10px 14px 18px;
 }
 
 .group-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
-.book-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.group-title {
+.book-head-main {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  padding: 0 4px;
+  text-align: left;
+  padding: 1px 0;
 }
 
-.group-count {
-  margin-left: auto;
-  font-weight: 400;
+.book-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.book-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.book-count {
+  font-size: 11px;
   color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.doc-list {
+  display: flex;
+  flex-direction: column;
 }
 
 .result-row {
   text-align: left;
   padding: 9px 11px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
-  transition: border-color var(--transition-fast), background var(--transition-fast);
+  transition: background var(--transition-fast);
 }
 
-.result-row:hover {
-  border-color: var(--accent);
+.result-row:first-child {
+  border-top: none;
+}
+
+.result-row:active {
   background: var(--bg-hover);
 }
 
 .row-top {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin-bottom: 4px;
+  min-width: 0;
+}
+
+.scope-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .row-badge {
-  font-size: 11px;
+  font-size: 10.5px;
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--accent-soft);
@@ -379,6 +428,8 @@ onMounted(() => {
 }
 
 .row-title {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
@@ -388,8 +439,7 @@ onMounted(() => {
 }
 
 .row-meta {
-  margin-left: auto;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -397,7 +447,9 @@ onMounted(() => {
 .row-snippet {
   font-size: 12.5px;
   color: var(--text-secondary);
-  line-height: 1.5;
+  line-height: 1.55;
+  padding-left: 19px;
+  word-break: break-word;
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
@@ -405,23 +457,34 @@ onMounted(() => {
   -webkit-box-orient: vertical;
 }
 
+.global-search-foot {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .search-go-btn:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .book-head-main:hover .book-title {
+    color: var(--accent);
+  }
+
+  .result-row:hover {
+    background: var(--bg-hover);
+  }
+}
+
 @media (max-width: 767px) {
-  .modal-mask {
-    padding: 0;
-    align-items: stretch;
+  .global-search-form {
+    padding: 10px 12px 8px;
   }
 
-  .modal-card {
-    width: 100%;
-    height: 100%;
-    max-height: 100%;
-    border-radius: 0;
-    border: none;
-  }
-
-  .filter-bar {
-    flex-wrap: wrap;
-    gap: 8px;
+  .results-body {
+    padding: 10px 12px 24px;
   }
 }
 </style>

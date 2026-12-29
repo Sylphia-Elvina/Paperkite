@@ -44,6 +44,7 @@
   --z-operation-lock: 315;
   --z-popover-select: 320;
   --z-confirm: 330;
+  --z-toast: 340;
 }
 
 /* 1. Minimalist Pure White (default daytime theme) */

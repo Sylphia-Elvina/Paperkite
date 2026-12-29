@@ -17,8 +17,16 @@ const FOCUSABLE_SELECTOR = [
 ].join(",");
 
 const stack: DialogStackEntry[] = [];
+const listeners = new Set<(count: number) => void>();
 let nextDialogId = 1;
 let listenerAttached = false;
+
+function notifyStackListeners(): void {
+  const count = stack.length;
+  for (const listener of listeners) {
+    listener(count);
+  }
+}
 
 function isElementVisible(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
@@ -57,9 +65,27 @@ export function focusInitialElement(container: HTMLElement | null): void {
   container.focus();
 }
 
-export function restoreFocusSafely(el: HTMLElement | null): void {
+export function isEditableFocusTarget(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") {
+    return true;
+  }
+  if (el.isContentEditable) return true;
+  const attr = typeof el.getAttribute === "function" ? el.getAttribute("contenteditable") : null;
+  if (attr !== null && attr !== "false") return true;
+  if (typeof el.closest === "function") {
+    return Boolean(el.closest(".cm-editor, .cm-content, [contenteditable='true']"));
+  }
+  return false;
+}
+
+export function restoreFocusSafely(
+  el: HTMLElement | null,
+  options?: { skipEditable?: boolean },
+): void {
   if (!el || !el.isConnected) return;
   if ("disabled" in el && (el as HTMLButtonElement).disabled) return;
+  if (options?.skipEditable && isEditableFocusTarget(el)) return;
   try {
     el.focus({ preventScroll: true });
   } catch {
@@ -100,9 +126,7 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
 
   if (event.key === "Escape") {
     event.preventDefault();
-    if (top.canClose()) {
-      top.onClose();
-    }
+    tryCloseTopDialog();
     return;
   }
 
@@ -112,6 +136,24 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
       trapTabKey(event, container);
     }
   }
+}
+
+export function tryCloseTopDialog(): boolean {
+  if (stack.length === 0) return false;
+  const top = stack[stack.length - 1];
+  if (!top) return false;
+  if (top.canClose()) {
+    top.onClose();
+  }
+  return true;
+}
+
+export function subscribeDialogStack(listener: (count: number) => void): () => void {
+  listeners.add(listener);
+  listener(stack.length);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 function syncGlobalListener(): void {
@@ -129,6 +171,7 @@ export function pushDialog(entry: Omit<DialogStackEntry, "id">): number {
   const id = nextDialogId++;
   stack.push({ id, ...entry });
   syncGlobalListener();
+  notifyStackListeners();
   return id;
 }
 
@@ -137,6 +180,7 @@ export function popDialog(id: number): void {
   if (idx >= 0) {
     stack.splice(idx, 1);
     syncGlobalListener();
+    notifyStackListeners();
   }
 }
 

@@ -19,12 +19,11 @@ import {
   ScrollText,
   Search,
   Sparkles,
-  Trash2,
   Upload,
   Users,
-  X,
 } from "@lucide/vue";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
+import BookEditModal from "@/components/lobby/BookEditModal.vue";
 import CatalogSidebar from "@/components/CatalogSidebar.vue";
 import EntityListSidebar from "@/components/workspace/EntityListSidebar.vue";
 import NoteListSidebar from "@/components/workspace/NoteListSidebar.vue";
@@ -36,7 +35,6 @@ import { compressImageFileToDataUrl } from "@/utils/imageCompress";
 import { getSyncStatusTooltip } from "@/utils/syncStatusTooltip";
 
 const emit = defineEmits<{
-  (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
   (e: "trigger-sync"): void;
 }>();
@@ -95,16 +93,15 @@ function openEditBookDialog() {
   showEditDialog.value = true;
 }
 
-async function handleSaveBookEdit() {
+async function handleSaveBookEdit(payload: { title: string; summary: string }) {
   if (!ws.currentBook || savingEdit.value) return;
-  const trimmed = editTitle.value.trim();
-  if (!trimmed) return;
+  if (!payload.title) return;
   savingEdit.value = true;
   try {
     await ws.updateBookMeta({
       bookId: ws.currentBook.id,
-      title: trimmed,
-      summary: editSummary.value,
+      title: payload.title,
+      summary: payload.summary,
     });
     showEditDialog.value = false;
   } catch (err) {
@@ -132,11 +129,6 @@ async function handleCoverChange(event: Event) {
   }
 }
 
-function handleOpenTrash() {
-  showMoreMenu.value = false;
-  emit("open-trash");
-}
-
 function runMenuAction(fn: () => void) {
   showMoreMenu.value = false;
   fn();
@@ -144,7 +136,9 @@ function runMenuAction(fn: () => void) {
 
 function handleCloseInternalOverlay(): boolean {
   if (showEditDialog.value) {
-    showEditDialog.value = false;
+    if (!savingEdit.value) {
+      showEditDialog.value = false;
+    }
     return true;
   }
   if (showMoreMenu.value) {
@@ -325,12 +319,6 @@ defineExpose({
                   <span>调整顺序</span>
                 </button>
               </template>
-
-              <div class="menu-divider" />
-              <button class="menu-row" @click="handleOpenTrash">
-                <Trash2 :size="14" />
-                <span>回收站</span>
-              </button>
             </div>
           </Transition>
         </div>
@@ -435,53 +423,17 @@ defineExpose({
     </nav>
 
     <!-- Edit Book Info Modal -->
-    <Transition name="pk-modal">
-      <AppModalShell
+    <AppDialogPortal>
+      <BookEditModal
         v-if="showEditDialog"
-        class="dialog-mask"
-        aria-label="编辑作品信息"
-        :close-disabled="savingEdit"
+        mode="edit"
+        :initial-title="editTitle"
+        :initial-summary="editSummary"
+        :submitting="savingEdit"
         @close="showEditDialog = false"
-      >
-        <div class="dialog-card">
-          <div class="dialog-head">
-            <h3>编辑书籍信息</h3>
-            <button class="icon-close" title="关闭" @click="showEditDialog = false">
-              <X :size="16" />
-            </button>
-          </div>
-          <div class="dialog-body">
-            <label class="field">
-              <span>书名</span>
-              <input
-                v-model="editTitle"
-                type="text"
-                placeholder="输入书名"
-                @keyup.enter="handleSaveBookEdit"
-              />
-            </label>
-            <label class="field">
-              <span>简介</span>
-              <textarea
-                v-model="editSummary"
-                rows="4"
-                placeholder="输入作品简介……"
-              />
-            </label>
-          </div>
-          <div class="dialog-foot">
-            <button class="btn-ghost" @click="showEditDialog = false">取消</button>
-            <button
-              class="btn-primary"
-              :disabled="!editTitle.trim() || savingEdit"
-              @click="handleSaveBookEdit"
-            >
-              {{ savingEdit ? "保存中…" : "保存修改" }}
-            </button>
-          </div>
-        </div>
-      </AppModalShell>
-    </Transition>
+        @submit="handleSaveBookEdit"
+      />
+    </AppDialogPortal>
   </div>
 </template>
 
@@ -865,105 +817,5 @@ defineExpose({
 
 .spin {
   animation: pk-spin 1s linear infinite;
-}
-
-/* Edit Book Dialog */
-.dialog-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 95;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 18px;
-  background: rgba(15, 23, 42, 0.42);
-}
-
-.dialog-card {
-  width: min(420px, 100%);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  overflow: hidden;
-}
-
-.dialog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.dialog-head h3 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.icon-close {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.dialog-body {
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.field input,
-.field textarea {
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-size: 14px;
-  resize: vertical;
-}
-
-.dialog-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 10px 16px 14px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.btn-ghost {
-  padding: 7px 14px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.btn-primary {
-  padding: 7px 16px;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.btn-primary:disabled {
-  opacity: 0.45;
 }
 </style>

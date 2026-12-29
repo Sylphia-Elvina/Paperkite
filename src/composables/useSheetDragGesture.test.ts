@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   clampSheetHeightVh,
+  SHEET_FLING_MAX_IDLE_MS,
   SHEET_MAX_HEIGHT_VH,
   SHEET_MIN_HEIGHT_VH,
   shouldDismissSheet,
@@ -164,6 +165,63 @@ describe("useSheetDragGesture state machine", () => {
     time = 80;
     gesture.onPointerMove(420);
     expect(gesture.dragDismissOffsetY.value).toBe(0);
+    gesture.onPointerEnd();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores pre-drag height and clears dismiss offset on touchcancel without closing", () => {
+    let time = 0;
+    const onClose = vi.fn();
+    const onHeightCommit = vi.fn();
+    const gesture = useSheetDragGesture({
+      initialHeightVh: 50,
+      getViewportHeight: () => 1000,
+      now: () => time,
+      onClose,
+      onHeightCommit,
+    });
+
+    gesture.onPointerStart(500);
+    time = 50;
+    gesture.onPointerMove(760);
+    expect(gesture.isDragging.value).toBe(true);
+    expect(gesture.dragDismissOffsetY.value).toBeGreaterThan(64);
+
+    gesture.onTouchCancel();
+    expect(gesture.isDragging.value).toBe(false);
+    expect(gesture.dragDismissOffsetY.value).toBe(0);
+    expect(gesture.panelHeightVh.value).toBe(50);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onHeightCommit).not.toHaveBeenCalled();
+  });
+
+  it("ignores stale fling velocity when pointer pauses longer than SHEET_FLING_MAX_IDLE_MS", () => {
+    let time = 0;
+    const onClose = vi.fn();
+    const onHeightCommit = vi.fn();
+    const gesture = useSheetDragGesture({
+      initialHeightVh: 35,
+      getViewportHeight: () => 1000,
+      now: () => time,
+      onClose,
+      onHeightCommit,
+    });
+
+    // Fast fling (30px in 20ms => 1.5 px/ms, overshoot 20px), then pause > 90ms
+    gesture.onPointerStart(650);
+    time = 20;
+    gesture.onPointerMove(680);
+    expect(gesture.dragDismissOffsetY.value).toBe(20);
+    time = 20 + SHEET_FLING_MAX_IDLE_MS + 20;
+    gesture.onPointerEnd();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onHeightCommit).toHaveBeenCalledWith(SHEET_MIN_HEIGHT_VH);
+
+    // Dragging past full overshoot threshold still dismisses even after pause
+    gesture.onPointerStart(660);
+    time = 300;
+    gesture.onPointerMove(740);
+    time = 300 + SHEET_FLING_MAX_IDLE_MS + 40;
     gesture.onPointerEnd();
     expect(onClose).toHaveBeenCalledTimes(1);
   });

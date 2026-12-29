@@ -17,7 +17,6 @@ defineProps<{
 
 const emit = defineEmits<{
   (e: "open-conflicts"): void;
-  (e: "open-trash"): void;
   (e: "open-global-search"): void;
   (e: "trigger-sync"): void;
 }>();
@@ -157,7 +156,6 @@ function handleTriggerSync() {
           key="me"
           :app-info="appInfo"
           @open-conflicts="emit('open-conflicts')"
-          @open-trash="emit('open-trash')"
         />
       </Transition>
     </main>

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Plus, Tag, X } from "@lucide/vue";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import { Plus, Tag } from "@lucide/vue";
+import AppDialogFrame from "@/components/common/AppDialogFrame.vue";
 import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
+import { useUiStore } from "@/stores/ui";
 
 export type BatchTagMode = "add" | "remove" | "replace";
 
@@ -17,6 +18,7 @@ const emit = defineEmits<{
   (e: "close"): void;
 }>();
 
+const ui = useUiStore();
 const mode = ref<BatchTagMode>("add");
 const pickedTags = ref<string[]>([]);
 const customTagInput = ref("");
@@ -43,6 +45,11 @@ function toggleTag(tag: string) {
   }
 }
 
+function handleCustomTagKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  addCustomTag();
+}
+
 function addCustomTag() {
   const trimmed = customTagInput.value.trim();
   if (!trimmed) return;
@@ -67,141 +74,68 @@ function handleConfirm() {
 </script>
 
 <template>
-  <Teleport to="body">
-    <AppModalShell
-      class="bt-mask"
-      aria-label="批量设置标签"
-      @close="emit('close')"
-    >
-      <div class="bt-card" @click.stop>
-        <div class="bt-head">
-          <div class="bt-title">
-            <Tag :size="15" class="bt-ico" />
-            <span>批量修改标签</span>
-          </div>
-          <button class="bt-close" title="关闭" @click="emit('close')">
-            <X :size="15" />
-          </button>
-        </div>
+  <AppDialogFrame
+    title="批量修改标签"
+    size="md"
+    @close="emit('close')"
+  >
+    <template #header-extra>
+      <Tag :size="15" />
+    </template>
 
-        <div class="bt-body">
-          <p class="bt-desc">
-            将作用于已选的 {{ selectedCount }} 条{{ itemLabel || "条目" }}：
-          </p>
+    <p class="bt-desc">
+      将作用于已选的 {{ selectedCount }} 条{{ itemLabel || "条目" }}：
+    </p>
 
-          <div class="bt-field">
-            <span class="bt-label">修改方式</span>
-            <AppSelect v-model="mode" :options="modeOptions" />
-          </div>
+    <div class="bt-field">
+      <span class="bt-label">修改方式</span>
+      <AppSelect v-model="mode" :options="modeOptions" />
+    </div>
 
-          <div class="bt-field">
-            <span class="bt-label">选择标签</span>
-            <div v-if="allCandidateTags.length > 0" class="bt-tags">
-              <button
-                v-for="tag in allCandidateTags"
-                :key="tag"
-                class="bt-tag-pill"
-                :class="{ active: pickedTags.includes(tag) }"
-                @click="toggleTag(tag)"
-              >
-                {{ tag }}
-              </button>
-            </div>
-            <p v-else class="bt-empty-hint">暂无已有标签，可在下方输入新标签</p>
-          </div>
-
-          <div v-if="mode !== 'remove'" class="bt-add-row">
-            <input
-              v-model="customTagInput"
-              type="text"
-              class="bt-input"
-              placeholder="输入新标签名后回车添加"
-              @keyup.enter="addCustomTag"
-            />
-            <button class="bt-add-btn" :disabled="!customTagInput.trim()" @click="addCustomTag">
-              <Plus :size="14" />
-              <span>添加</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="bt-foot">
-          <button class="bt-btn-ghost" @click="emit('close')">取消</button>
-          <button class="bt-btn-primary" :disabled="!canConfirm" @click="handleConfirm">
-            确认应用
-          </button>
-        </div>
+    <div class="bt-field">
+      <span class="bt-label">选择标签</span>
+      <div v-if="allCandidateTags.length > 0" class="bt-tags">
+        <button
+          v-for="tag in allCandidateTags"
+          :key="tag"
+          type="button"
+          class="bt-tag-pill"
+          :class="{ active: pickedTags.includes(tag) }"
+          @click="toggleTag(tag)"
+        >
+          {{ tag }}
+        </button>
       </div>
-    </AppModalShell>
-  </Teleport>
+      <p v-else class="bt-empty-hint">暂无已有标签，可在下方输入新标签</p>
+    </div>
+
+    <div v-if="mode !== 'remove'" class="bt-add-row">
+      <input
+        v-model="customTagInput"
+        type="text"
+        class="bt-input"
+        placeholder="输入新标签名后回车添加"
+        :data-autofocus="!ui.isMobileViewport ? '' : undefined"
+        @keydown.enter="handleCustomTagKeydown"
+      />
+      <button type="button" class="bt-add-btn" :disabled="!customTagInput.trim()" @click="addCustomTag">
+        <Plus :size="14" />
+        <span>添加</span>
+      </button>
+    </div>
+
+    <template #footer>
+      <button type="button" class="bt-btn-ghost" @click="emit('close')">取消</button>
+      <button type="button" class="bt-btn-primary" :disabled="!canConfirm" @click="handleConfirm">
+        确认应用
+      </button>
+    </template>
+  </AppDialogFrame>
 </template>
 
 <style scoped>
-.bt-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 220;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(2px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.bt-card {
-  width: min(420px, 100%);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  overflow: hidden;
-}
-
-.bt-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.bt-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.bt-ico {
-  color: var(--accent);
-}
-
-.bt-close {
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-}
-
-.bt-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.bt-body {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
 .bt-desc {
+  margin: 0;
   font-size: 12.5px;
   color: var(--text-secondary);
 }
@@ -234,6 +168,10 @@ function handleConfirm() {
   font-size: 12px;
 }
 
+.bt-tag-pill:active {
+  background: var(--bg-hover);
+}
+
 .bt-tag-pill.active {
   border-color: var(--accent);
   background: var(--accent-soft);
@@ -242,6 +180,7 @@ function handleConfirm() {
 }
 
 .bt-empty-hint {
+  margin: 0;
   font-size: 12px;
   color: var(--text-muted);
 }
@@ -253,6 +192,7 @@ function handleConfirm() {
 
 .bt-input {
   flex: 1;
+  min-width: 0;
   padding: 7px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
@@ -278,21 +218,9 @@ function handleConfirm() {
   font-size: 12px;
 }
 
-.bt-add-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
 .bt-add-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.bt-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 11px 16px;
-  border-top: 1px solid var(--border-subtle);
 }
 
 .bt-btn-ghost,
@@ -307,22 +235,35 @@ function handleConfirm() {
   color: var(--text-secondary);
 }
 
-.bt-btn-ghost:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .bt-btn-primary {
   background: var(--accent);
   color: #fff;
 }
 
-.bt-btn-primary:hover:not(:disabled) {
+.bt-add-btn:active:not(:disabled),
+.bt-btn-ghost:active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.bt-btn-primary:active:not(:disabled) {
   background: var(--accent-hover);
 }
 
 .bt-btn-primary:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bt-add-btn:hover:not(:disabled),
+  .bt-btn-ghost:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .bt-btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 </style>

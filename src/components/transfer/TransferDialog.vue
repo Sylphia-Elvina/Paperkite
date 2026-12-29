@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { Download, FileText, Upload, X } from "@lucide/vue";
+import { Download, FileText, Upload } from "@lucide/vue";
 import { api, isTauriRuntime } from "@/api/tauri";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
+import AppWorkflowShell from "@/components/common/AppWorkflowShell.vue";
 import type { AppSelectOption } from "@/components/common/AppSelect.vue";
 import TransferExportPanel from "@/components/transfer/TransferExportPanel.vue";
 import TransferImportPanel from "@/components/transfer/TransferImportPanel.vue";
@@ -81,6 +82,7 @@ const importVolumeId = ref("");
 const importStrategy = ref<ImportConflictStrategy>("keepBoth");
 const importing = ref(false);
 const previewing = ref(false);
+let previewSeq = 0;
 const errorMsg = ref<string | null>(null);
 const isBusy = computed(() => exporting.value || importing.value || previewing.value);
 
@@ -152,6 +154,8 @@ watch(
     importPattern.value = "";
     importVolumeId.value = req.mode === "import-chapters" ? req.defaultVolumeId ?? "" : "";
     importStrategy.value = "keepBoth";
+    previewSeq += 1;
+    previewing.value = false;
     chapterPreviews.value = [];
     entityPreviews.value = [];
     outlinePreviews.value = [];
@@ -186,6 +190,8 @@ function cleanupStagedBundle() {
 }
 
 function clearBundleSelection() {
+  previewSeq += 1;
+  previewing.value = false;
   cleanupStagedBundle();
   zipBase64.value = null;
   zipFilePath.value = null;
@@ -197,18 +203,31 @@ function clearBundleSelection() {
 
 async function handlePickNativeBundle() {
   if (props.request.mode !== "import-book" || !isTauriRuntime() || isBusy.value) return;
+  const seq = ++previewSeq;
   errorMsg.value = null;
   previewing.value = true;
   let pickedPath: string | null = null;
   let pickedIsStaged = false;
   try {
     const picked = await api.pickImportFile("bundle");
+    if (seq !== previewSeq) {
+      if (picked.picked && picked.path && picked.isStaged) {
+        void api.discardStagedImportFile(picked.path).catch(() => {});
+      }
+      return;
+    }
     if (picked.cancelled || !picked.picked || !picked.path) {
       return;
     }
     pickedPath = picked.path;
     pickedIsStaged = picked.isStaged;
     const preview = await api.previewImportBookBundlePath(picked.path);
+    if (seq !== previewSeq) {
+      if (pickedPath && pickedIsStaged) {
+        void api.discardStagedImportFile(pickedPath).catch(() => {});
+      }
+      return;
+    }
     cleanupStagedBundle();
     zipBase64.value = null;
     zipFilePath.value = picked.path;
@@ -228,13 +247,18 @@ async function handlePickNativeBundle() {
     if (pickedPath && pickedIsStaged) {
       void api.discardStagedImportFile(pickedPath).catch(() => {});
     }
-    errorMsg.value = formatErrorMessage(err);
+    if (seq === previewSeq) {
+      errorMsg.value = formatErrorMessage(err);
+    }
   } finally {
-    previewing.value = false;
+    if (seq === previewSeq) {
+      previewing.value = false;
+    }
   }
 }
 
 onBeforeUnmount(() => {
+  previewSeq += 1;
   cleanupStagedBundle();
 });
 
@@ -253,11 +277,14 @@ async function handleFilePicked(event: Event) {
       errorMsg.value = "请点击「选择书包文件 (.zip)」按钮导入整书压缩包";
       return;
     }
+    const seq = ++previewSeq;
     previewing.value = true;
     try {
       const buf = await first.arrayBuffer();
+      if (seq !== previewSeq) return;
       const b64 = arrayBufferToBase64(buf);
       const preview = await api.previewImportBookBundle(b64);
+      if (seq !== previewSeq) return;
       zipBase64.value = b64;
       zipFilename.value = first.name;
       bundlePreview.value = preview;
@@ -269,26 +296,34 @@ async function handleFilePicked(event: Event) {
       bundleIncludeNotes.value = preview.noteCount > 0;
       bundleIncludeCover.value = preview.hasCover;
     } catch (err) {
-      clearBundleSelection();
-      errorMsg.value = formatErrorMessage(err);
+      if (seq === previewSeq) {
+        clearBundleSelection();
+        errorMsg.value = formatErrorMessage(err);
+      }
     } finally {
-      previewing.value = false;
+      if (seq === previewSeq) {
+        previewing.value = false;
+      }
     }
     return;
   }
 
   clearBundleSelection();
+  const seq = ++previewSeq;
 
   if (files.length === 1) {
+    const text = await first.text();
+    if (seq !== previewSeq) return;
     importFilename.value = first.name;
     if (props.request.mode === "import-book" && !importTitle.value.trim()) {
       importTitle.value = stripTextExtension(first.name);
     }
-    importRawText.value = await first.text();
+    importRawText.value = text;
   } else {
     const fileContents = await Promise.all(
       files.map(async (file) => ({ name: file.name, content: await file.text() })),
     );
+    if (seq !== previewSeq) return;
     importFilename.value = files[0].name;
     importRawText.value = mergeStructuredImportFiles(props.request.mode, fileContents);
   }
@@ -297,50 +332,68 @@ async function handleFilePicked(event: Event) {
 }
 
 async function runPreview() {
+  const seq = ++previewSeq;
   errorMsg.value = null;
   if (!importRawText.value.trim()) {
     chapterPreviews.value = [];
     entityPreviews.value = [];
     outlinePreviews.value = [];
     notePreviews.value = [];
+    previewing.value = false;
     return;
   }
   previewing.value = true;
   try {
     switch (props.request.mode) {
       case "import-book":
-      case "import-chapters":
-        chapterPreviews.value = await api.previewImportTxt(
+      case "import-chapters": {
+        const res = await api.previewImportTxt(
           importRawText.value,
           importPattern.value.trim() || null,
         );
+        if (seq !== previewSeq) return;
+        chapterPreviews.value = res;
         break;
-      case "import-entities":
-        entityPreviews.value = await api.previewImportEntities({
+      }
+      case "import-entities": {
+        const res = await api.previewImportEntities({
           bookId: props.request.bookId,
           rawText: importRawText.value,
           filename: importFilename.value,
         });
+        if (seq !== previewSeq) return;
+        entityPreviews.value = res;
         break;
-      case "import-outlines":
-        outlinePreviews.value = await api.previewImportOutlines({
+      }
+      case "import-outlines": {
+        const res = await api.previewImportOutlines({
           bookId: props.request.bookId,
           rawText: importRawText.value,
           filename: importFilename.value,
         });
+        if (seq !== previewSeq) return;
+        outlinePreviews.value = res;
         break;
-      case "import-notes":
-        notePreviews.value = await api.previewImportNotes({
+      }
+      case "import-notes": {
+        const res = await api.previewImportNotes({
           bookId: props.request.bookId,
           rawText: importRawText.value,
           filename: importFilename.value,
         });
+        if (seq !== previewSeq) return;
+        notePreviews.value = res;
         break;
+      }
     }
   } catch (err) {
-    errorMsg.value = formatErrorMessage(err);
+    if (seq === previewSeq) {
+      errorMsg.value = formatErrorMessage(err);
+    }
   } finally {
-    previewing.value = false;
+    if (seq === previewSeq) {
+      previewing.value = false;
+    }
   }
 }
 
@@ -537,171 +590,102 @@ async function handleImportSubmit() {
 </script>
 
 <template>
-  <AppModalShell
-    class="td-mask"
+  <AppWorkflowShell
+    :title="dialogTitle"
     aria-label="导入与导出"
+    size="md"
+    height="auto"
+    :z-index-offset="5"
     :close-disabled="isBusy"
     @close="handleClose"
   >
-    <div class="td-card">
-      <div class="td-head">
-        <div class="td-title-wrap">
-          <Upload v-if="isExportMode" :size="16" class="td-head-ico" />
-          <Download v-else :size="16" class="td-head-ico" />
-          <h3>{{ dialogTitle }}</h3>
-        </div>
-        <button class="td-close-btn" title="关闭" :disabled="isBusy" @click="handleClose">
-          <X :size="16" />
-        </button>
+    <template #icon>
+      <Upload v-if="isExportMode" :size="16" />
+      <Download v-else :size="16" />
+    </template>
+
+    <div class="td-body">
+      <div v-if="targetBookSummary" class="td-target-banner">
+        <FileText :size="14" />
+        <span>{{ targetBookSummary }}</span>
       </div>
 
-      <div class="td-body">
-        <div v-if="targetBookSummary" class="td-target-banner">
-          <FileText :size="14" />
-          <span>{{ targetBookSummary }}</span>
-        </div>
+      <TransferExportPanel
+        v-if="isExportMode"
+        v-model:export-format="exportFormat"
+        v-model:include-titles="includeTitles"
+        v-model:indent-paragraphs="indentParagraphs"
+        v-model:blank-line-between-paragraphs="blankLineBetweenParagraphs"
+        v-model:include-entities="includeEntities"
+        v-model:include-outlines="includeOutlines"
+        v-model:include-notes="includeNotes"
+        :mode="request.mode"
+        :export-format-options="exportFormatOptions"
+        :show-typography-options="showTypographyOptions"
+      />
 
-        <TransferExportPanel
-          v-if="isExportMode"
-          v-model:export-format="exportFormat"
-          v-model:include-titles="includeTitles"
-          v-model:indent-paragraphs="indentParagraphs"
-          v-model:blank-line-between-paragraphs="blankLineBetweenParagraphs"
-          v-model:include-entities="includeEntities"
-          v-model:include-outlines="includeOutlines"
-          v-model:include-notes="includeNotes"
-          :mode="request.mode"
-          :export-format-options="exportFormatOptions"
-          :show-typography-options="showTypographyOptions"
-        />
+      <TransferImportPanel
+        v-else
+        v-model:bundle-include-entities="bundleIncludeEntities"
+        v-model:bundle-include-outlines="bundleIncludeOutlines"
+        v-model:bundle-include-notes="bundleIncludeNotes"
+        v-model:bundle-include-cover="bundleIncludeCover"
+        v-model:import-title="importTitle"
+        v-model:import-volume-id="importVolumeId"
+        v-model:import-strategy="importStrategy"
+        v-model:import-pattern="importPattern"
+        v-model:import-raw-text="importRawText"
+        :mode="request.mode"
+        :file-accept="fileAccept"
+        :supports-native-bundle-picker="supportsNativeBundlePicker"
+        :is-bundle-selected="isBundleSelected"
+        :zip-filename="zipFilename"
+        :import-filename="importFilename"
+        :bundle-preview="bundlePreview"
+        :volume-options="volumeOptions"
+        :previewing="previewing"
+        :chapter-previews="chapterPreviews"
+        :entity-previews="entityPreviews"
+        :outline-previews="outlinePreviews"
+        :note-previews="notePreviews"
+        @file-picked="handleFilePicked"
+        @pick-native-bundle="handlePickNativeBundle"
+        @clear-bundle="clearBundleSelection"
+        @run-preview="runPreview"
+      />
 
-        <TransferImportPanel
-          v-else
-          v-model:bundle-include-entities="bundleIncludeEntities"
-          v-model:bundle-include-outlines="bundleIncludeOutlines"
-          v-model:bundle-include-notes="bundleIncludeNotes"
-          v-model:bundle-include-cover="bundleIncludeCover"
-          v-model:import-title="importTitle"
-          v-model:import-volume-id="importVolumeId"
-          v-model:import-strategy="importStrategy"
-          v-model:import-pattern="importPattern"
-          v-model:import-raw-text="importRawText"
-          :mode="request.mode"
-          :file-accept="fileAccept"
-          :supports-native-bundle-picker="supportsNativeBundlePicker"
-          :is-bundle-selected="isBundleSelected"
-          :zip-filename="zipFilename"
-          :import-filename="importFilename"
-          :bundle-preview="bundlePreview"
-          :volume-options="volumeOptions"
-          :previewing="previewing"
-          :chapter-previews="chapterPreviews"
-          :entity-previews="entityPreviews"
-          :outline-previews="outlinePreviews"
-          :note-previews="notePreviews"
-          @file-picked="handleFilePicked"
-          @pick-native-bundle="handlePickNativeBundle"
-          @clear-bundle="clearBundleSelection"
-          @run-preview="runPreview"
-        />
-
-        <p v-if="errorMsg" class="td-error">{{ errorMsg }}</p>
-      </div>
-
-      <div class="td-foot">
-        <button class="td-btn-ghost" :disabled="isBusy" @click="handleClose">取消</button>
-        <button
-          v-if="isExportMode"
-          class="td-btn-primary"
-          :disabled="exporting"
-          @click="handleExport"
-        >
-          {{ exporting ? "正在导出…" : "选择路径并导出" }}
-        </button>
-        <button
-          v-else
-          class="td-btn-primary"
-          :disabled="!canSubmitImport"
-          @click="handleImportSubmit"
-        >
-          {{
-            importing
-              ? "正在导入…"
-              : request.mode === "import-book"
-                ? "导入并打开书籍"
-                : "确认导入"
-          }}
-        </button>
-      </div>
+      <AppStateNotice v-if="errorMsg" variant="error" :message="errorMsg" compact />
     </div>
-  </AppModalShell>
+
+    <template #footer>
+      <button class="td-btn-ghost" :disabled="isBusy" @click="handleClose">取消</button>
+      <button
+        v-if="isExportMode"
+        class="td-btn-primary"
+        :disabled="exporting"
+        @click="handleExport"
+      >
+        {{ exporting ? "正在导出…" : "选择路径并导出" }}
+      </button>
+      <button
+        v-else
+        class="td-btn-primary"
+        :disabled="!canSubmitImport"
+        @click="handleImportSubmit"
+      >
+        {{
+          importing
+            ? "正在导入…"
+            : request.mode === "import-book"
+              ? "导入并打开书籍"
+              : "确认导入"
+        }}
+      </button>
+    </template>
+  </AppWorkflowShell>
 </template>
 
 <style scoped>
-.td-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 105;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(2px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.td-card {
-  width: min(600px, 100%);
-  max-height: 86vh;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.td-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.td-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.td-head-ico {
-  color: var(--accent);
-}
-
-.td-head h3 {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.td-close-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-}
-
-.td-close-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .td-body {
   flex: 1;
   min-height: 0;
@@ -718,27 +702,11 @@ async function handleImportSubmit() {
   gap: 8px;
   padding: 9px 12px;
   border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
-}
-
-.td-error {
-  font-size: 12.5px;
-  color: var(--status-danger);
-  line-height: 1.5;
-}
-
-.td-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 18px;
-  border-top: 1px solid var(--border-subtle);
-  flex-shrink: 0;
 }
 
 .td-btn-primary,
@@ -759,7 +727,7 @@ async function handleImportSubmit() {
   color: #fff;
 }
 
-.td-btn-primary:hover:not(:disabled) {
+.td-btn-primary:active:not(:disabled) {
   background: var(--accent-hover);
 }
 
@@ -772,26 +740,25 @@ async function handleImportSubmit() {
   color: var(--text-secondary);
 }
 
-.td-btn-ghost:hover {
+.td-btn-ghost:active:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-@media (max-width: 767px) {
-  .td-mask {
-    padding: 0;
-    align-items: stretch;
+@media (hover: hover) and (pointer: fine) {
+  .td-btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
   }
 
-  .td-card {
-    width: 100%;
-    max-width: 100%;
-    height: 100%;
-    max-height: 100%;
-    border-radius: 0;
-    border: none;
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+  .td-btn-ghost:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+}
+
+@media (max-width: 767px) {
+  .td-body {
+    padding: 14px 14px 20px;
   }
 }
 </style>

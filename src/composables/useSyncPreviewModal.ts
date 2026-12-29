@@ -389,15 +389,23 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
     }
   }
 
+  let cancelConfirmOpen = false;
+
   async function handleCancel() {
-    if (actionBusy.value) return;
-    const ok = await dialog.confirm({
-      title: "取消本次同步并切换为手动同步",
-      message:
-        "本次云端变更不会写入本地工作区，本地所有稿件保持原样。\n\n为避免后台自动同步再次弹出确认窗口，取消后将自动关闭 WebDAV 自动同步、切换为手动同步（保留服务器配置，随时可在同步设置中重新开启）。确认取消吗？",
-      confirmText: "确认取消同步",
-      danger: true,
-    });
+    if (actionBusy.value || cancelConfirmOpen) return;
+    cancelConfirmOpen = true;
+    let ok = false;
+    try {
+      ok = await dialog.confirm({
+        title: "取消本次同步并切换为手动同步",
+        message:
+          "本次云端变更不会写入本地工作区，本地所有稿件保持原样。\n\n为避免后台自动同步再次弹出确认窗口，取消后将自动关闭 WebDAV 自动同步、切换为手动同步（保留服务器配置，随时可在同步设置中重新开启）。确认取消吗？",
+        confirmText: "确认取消同步",
+        danger: true,
+      });
+    } finally {
+      cancelConfirmOpen = false;
+    }
     if (!ok) return;
 
     actionBusy.value = true;

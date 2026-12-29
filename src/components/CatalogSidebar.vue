@@ -28,6 +28,7 @@ import {
   Trash2,
   Upload,
 } from "@lucide/vue";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
 import CatalogNumberingPopover from "@/components/catalog/CatalogNumberingPopover.vue";
 import CatalogRenumberModal from "@/components/catalog/CatalogRenumberModal.vue";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
@@ -1066,32 +1067,38 @@ defineExpose({
       @exit="selection.exit()"
     />
 
-    <MoveToVolumeModal
-      v-if="moveTargetChapter"
-      :chapter-title="moveTargetChapter.title"
-      :current-volume-id="moveTargetChapter.volumeId"
-      :volumes="ws.orderedVolumes"
-      @close="moveTargetChapter = null"
-      @select="handleSelectTargetVolume"
-    />
+    <AppDialogPortal>
+      <MoveToVolumeModal
+        v-if="moveTargetChapter"
+        :chapter-title="moveTargetChapter.title"
+        :current-volume-id="moveTargetChapter.volumeId"
+        :volumes="ws.orderedVolumes"
+        @close="moveTargetChapter = null"
+        @select="handleSelectTargetVolume"
+      />
+    </AppDialogPortal>
 
-    <BatchMoveVolumeModal
-      v-if="showBatchMoveModal"
-      :volumes="ws.orderedVolumes"
-      :selected-count="selection.selectedCount.value"
-      @confirm="handleBatchMoveConfirm"
-      @close="showBatchMoveModal = false"
-    />
+    <AppDialogPortal>
+      <BatchMoveVolumeModal
+        v-if="showBatchMoveModal"
+        :volumes="ws.orderedVolumes"
+        :selected-count="selection.selectedCount.value"
+        @confirm="handleBatchMoveConfirm"
+        @close="showBatchMoveModal = false"
+      />
+    </AppDialogPortal>
 
     <!-- Standalone Create Volume / Chapter Modal -->
-    <CreateItemModal
-      v-if="createModalState"
-      :kind="createModalState.kind"
-      :default-volume-id="createModalState.defaultVolumeId"
-      allow-catalog-kind-switch
-      @close="createModalState = null"
-      @submit="handleCreateModalSubmit"
-    />
+    <AppDialogPortal>
+      <CreateItemModal
+        v-if="createModalState"
+        :kind="createModalState.kind"
+        :default-volume-id="createModalState.defaultVolumeId"
+        allow-catalog-kind-switch
+        @close="createModalState = null"
+        @submit="handleCreateModalSubmit"
+      />
+    </AppDialogPortal>
 
     <!-- Floating Drag Ghost Pill -->
     <Teleport to="body">
@@ -1107,13 +1114,15 @@ defineExpose({
     </Teleport>
 
     <!-- Renumber Preview Confirmation Modal -->
-    <CatalogRenumberModal
-      v-if="renumberPreviewItems"
-      :items="renumberPreviewItems"
-      :applying="applyingRenumber"
-      @confirm="handleConfirmRenumber"
-      @close="renumberPreviewItems = null"
-    />
+    <AppDialogPortal>
+      <CatalogRenumberModal
+        v-if="renumberPreviewItems"
+        :items="renumberPreviewItems"
+        :applying="applyingRenumber"
+        @confirm="handleConfirmRenumber"
+        @close="renumberPreviewItems = null"
+      />
+    </AppDialogPortal>
   </div>
 </template>
 

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { ArrowLeft, Camera, ChevronRight, History, RotateCcw, Trash2, X } from "@lucide/vue";
+import { Camera, ChevronRight, History, RotateCcw, Trash2 } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import { useDialogStore } from "@/stores/dialog";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import AppWorkflowShell from "@/components/common/AppWorkflowShell.vue";
 import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import type { SnapshotMeta, SnapshotModalRequest, SnapshotRecord } from "@/types/models";
 import { formatShortDateTime } from "@/utils/dateFormat";
@@ -337,32 +337,66 @@ onMounted(() => {
 </script>
 
 <template>
-  <AppModalShell
-    class="modal-mask"
+  <AppWorkflowShell
+    :title="`${modalTitlePrefix} · ${request.title}`"
     aria-label="历史快照"
+    size="wide"
+    height="tall"
+    :z-index-offset="20"
     :close-disabled="isBusy"
+    :custom-back="ui.isMobileViewport && mobileDetailOpen"
+    :back-title="ui.isMobileViewport && mobileDetailOpen ? '返回快照列表' : '返回'"
     @close="handleClose"
+    @back="mobileDetailOpen = false"
   >
-    <div class="modal-card wide" :class="{ mobile: ui.isMobileViewport }">
-      <!-- List View Header (Desktop always / Mobile list layer) -->
-      <div class="modal-head">
-        <div class="head-title">
-          <History :size="16" class="head-icon" />
-          <span class="head-title-text">{{ modalTitlePrefix }} · {{ request.title }}</span>
-        </div>
-        <div class="head-actions">
-          <button class="secondary-btn" :disabled="acting" @click="handleManualSnapshot">
-            <Camera :size="13" />
-            <span>立即留档</span>
-          </button>
-          <button class="close-btn" title="关闭" :disabled="isBusy" @click="handleClose">
-            <X :size="16" />
-          </button>
-        </div>
-      </div>
+    <template #icon>
+      <History :size="16" />
+    </template>
 
-      <!-- Desktop Split Layout / Mobile Two-Level Stacked Layout -->
-      <div class="modal-body" :class="{ split: !ui.isMobileViewport, 'mobile-stack': ui.isMobileViewport }">
+    <template #title>
+      <template v-if="ui.isMobileViewport && mobileDetailOpen">
+        <div class="detail-reason">
+          {{ selectedRecord ? reasonLabel(selectedRecord.reason) : "快照详情" }}
+        </div>
+        <div v-if="selectedRecord" class="detail-time">
+          {{ formatTime(selectedRecord.createdAt) }} · {{ selectedRecord.wordCount }} 字
+        </div>
+      </template>
+      <div v-else class="modal-head-title">{{ modalTitlePrefix }} · {{ request.title }}</div>
+    </template>
+
+    <template #header-actions>
+      <div v-if="ui.isMobileViewport && mobileDetailOpen" class="detail-head-actions">
+        <button
+          v-if="selectedRecord"
+          type="button"
+          class="detail-icon-btn danger"
+          title="删除快照"
+          aria-label="删除快照"
+          :disabled="acting"
+          @click="handleDeleteSnapshot(selectedRecord)"
+        >
+          <Trash2 :size="16" />
+        </button>
+        <button
+          v-if="selectedRecord"
+          type="button"
+          class="primary-btn compact"
+          :disabled="acting"
+          @click="handleRestore"
+        >
+          <RotateCcw :size="13" />
+          <span>恢复</span>
+        </button>
+      </div>
+      <button v-else type="button" class="secondary-btn" :disabled="acting" @click="handleManualSnapshot">
+        <Camera :size="13" />
+        <span>立即留档</span>
+      </button>
+    </template>
+
+    <!-- Desktop Split Layout / Mobile Two-Level Stacked Layout -->
+    <div class="modal-body" :class="{ split: !ui.isMobileViewport, 'mobile-stack': ui.isMobileViewport }">
         <!-- Snapshot List Pane -->
         <div class="snap-list-pane">
           <div class="filter-bar" role="tablist" aria-label="快照来源筛选">
@@ -524,48 +558,6 @@ onMounted(() => {
         <!-- Mobile Slide-Over Detail Subpage -->
         <Transition v-if="ui.isMobileViewport" name="pk-drawer-detail">
           <div v-if="mobileDetailOpen" class="mobile-detail-layer">
-            <div class="mobile-detail-head">
-              <button
-                type="button"
-                class="detail-back-btn"
-                title="返回快照列表"
-                :disabled="acting"
-                @click="mobileDetailOpen = false"
-              >
-                <ArrowLeft :size="18" />
-              </button>
-              <div class="detail-head-meta">
-                <span class="detail-reason">
-                  {{ selectedRecord ? reasonLabel(selectedRecord.reason) : "快照详情" }}
-                </span>
-                <span v-if="selectedRecord" class="detail-time">
-                  {{ formatTime(selectedRecord.createdAt) }} · {{ selectedRecord.wordCount }} 字
-                </span>
-              </div>
-              <div class="detail-head-actions">
-                <button
-                  v-if="selectedRecord"
-                  type="button"
-                  class="detail-icon-btn danger"
-                  title="删除快照"
-                  :disabled="acting"
-                  @click="handleDeleteSnapshot(selectedRecord)"
-                >
-                  <Trash2 :size="16" />
-                </button>
-                <button
-                  v-if="selectedRecord"
-                  type="button"
-                  class="primary-btn compact"
-                  :disabled="acting"
-                  @click="handleRestore"
-                >
-                  <RotateCcw :size="13" />
-                  <span>恢复</span>
-                </button>
-              </div>
-            </div>
-
             <div class="mobile-detail-bar">
               <div class="seg full">
                 <button
@@ -620,71 +612,18 @@ onMounted(() => {
           </div>
         </Transition>
       </div>
-    </div>
-  </AppModalShell>
+  </AppWorkflowShell>
 </template>
 
 <style scoped>
-.modal-mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.42);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 120;
-  padding: 20px;
-}
-
-.modal-card {
-  width: min(960px, 100%);
-  height: min(640px, 88vh);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.modal-head {
-  height: 50px;
-  padding: 0 16px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.head-title {
-  flex: 1;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+.modal-head-title {
+  font-size: 14.5px;
   font-weight: 600;
-  font-size: 14px;
-}
-
-.head-icon {
-  flex-shrink: 0;
-}
-
-.head-title-text {
-  min-width: 0;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  line-height: 1.3;
 }
 
 .secondary-btn {
@@ -700,27 +639,12 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.secondary-btn:hover:not(:disabled) {
+.secondary-btn:active:not(:disabled) {
   background: var(--bg-hover);
 }
 
 .secondary-btn:disabled {
   opacity: 0.5;
-}
-
-.close-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-  flex-shrink: 0;
-}
-
-.close-btn:hover {
-  background: var(--bg-hover);
 }
 
 .modal-body {
@@ -773,7 +697,7 @@ onMounted(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.filter-tab:hover {
+.filter-tab:active {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -819,7 +743,7 @@ onMounted(() => {
   cursor: pointer;
 }
 
-.snap-item:hover {
+.snap-item:active {
   background: var(--bg-hover);
 }
 
@@ -871,7 +795,7 @@ onMounted(() => {
   transition: background var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
 }
 
-.snap-del-btn:hover:not(:disabled) {
+.snap-del-btn:active:not(:disabled) {
   background: rgba(220, 38, 38, 0.12);
   color: var(--status-danger);
   opacity: 1;
@@ -958,7 +882,7 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.danger-ghost-btn:hover:not(:disabled) {
+.danger-ghost-btn:active:not(:disabled) {
   background: rgba(220, 38, 38, 0.1);
 }
 
@@ -973,6 +897,10 @@ onMounted(() => {
   font-size: 12.5px;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.primary-btn:active:not(:disabled) {
+  background: var(--accent-hover);
 }
 
 .primary-btn.compact {
@@ -1072,18 +1000,6 @@ onMounted(() => {
   min-height: 0;
 }
 
-.mobile-detail-head {
-  height: 50px;
-  padding: 0 10px 0 6px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-chrome);
-  flex-shrink: 0;
-}
-
-.detail-back-btn,
 .detail-icon-btn {
   width: 34px;
   height: 34px;
@@ -1095,16 +1011,12 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.detail-icon-btn.danger {
-  color: var(--status-danger);
+.detail-icon-btn:active:not(:disabled) {
+  background: var(--bg-hover);
 }
 
-.detail-head-meta {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+.detail-icon-btn.danger {
+  color: var(--status-danger);
 }
 
 .detail-reason {
@@ -1138,24 +1050,43 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .secondary-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .filter-tab:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .snap-item:hover {
+    background: var(--bg-hover);
+  }
+
+  .snap-del-btn:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.12);
+    color: var(--status-danger);
+    opacity: 1;
+  }
+
+  .danger-ghost-btn:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.1);
+  }
+
+  .primary-btn:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .detail-icon-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+}
+
 @media (max-width: 767px) {
-  .modal-mask {
-    padding: 0;
-  }
-
-  .modal-card {
-    width: 100%;
-    height: 100%;
-    max-height: 100%;
-    border-radius: 0;
-    border: none;
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-
-  .modal-head {
-    height: auto;
-    min-height: calc(50px + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) 12px 0;
+  .modal-head-title {
+    font-size: 16px;
+    font-weight: 700;
   }
 
   .snap-list-pane {

@@ -23,8 +23,7 @@ export type QuickToolId =
   | "focus"
   | "search"
   | "format"
-  | "theme"
-  | "trash";
+  | "theme";
 
 export const DEFAULT_QUICK_TOOL_ORDER: QuickToolId[] = [
   "copy",
@@ -36,7 +35,6 @@ export const DEFAULT_QUICK_TOOL_ORDER: QuickToolId[] = [
   "search",
   "format",
   "theme",
-  "trash",
 ];
 
 const VALID_QUICK_TOOLS = new Set<QuickToolId>(DEFAULT_QUICK_TOOL_ORDER);

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { AlertTriangle, Check, GitMerge, Trash2, X } from "@lucide/vue";
+import { AlertTriangle, Check, GitMerge, Trash2 } from "@lucide/vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import AppWorkflowShell from "@/components/common/AppWorkflowShell.vue";
 import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import type { ConflictItem } from "@/types/models";
 import { formatShortDateTime } from "@/utils/dateFormat";
@@ -240,9 +240,19 @@ function formatTime(iso: string): string {
   return formatShortDateTime(iso);
 }
 
-defineExpose({
-  isResolving: () => resolving.value,
-});
+async function handleRequestClose() {
+  if (resolving.value) return;
+  if (manualEdited.value) {
+    const ok = await dialog.confirm({
+      title: "放弃未保存的合并内容",
+      message: "当前手动编辑的合并结果尚未保存，关闭后将丢失修改，确定放弃并关闭吗？",
+      confirmText: "放弃并关闭",
+      danger: true,
+    });
+    if (!ok || resolving.value) return;
+  }
+  emit("close");
+}
 
 onMounted(async () => {
   sync.pauseAutoSync();
@@ -261,29 +271,25 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <AppModalShell
-    class="modal-mask"
+  <AppWorkflowShell
+    :title="`冲突副本对比与合并 (${sync.conflicts.length})`"
     aria-label="合并冲突"
+    size="wide"
+    height="tall"
+    :z-index-offset="10"
     :close-disabled="resolving"
-    @close="emit('close')"
+    @close="handleRequestClose"
   >
-    <div class="modal-card">
-      <div class="modal-head">
-        <div class="head-title">
-          <GitMerge :size="16" class="warn-icon" />
-          <span>冲突副本对比与合并 ({{ sync.conflicts.length }})</span>
-        </div>
-        <button class="close-btn" title="关闭" :disabled="resolving" @click="emit('close')">
-          <X :size="16" />
-        </button>
-      </div>
+    <template #icon>
+      <GitMerge :size="16" class="warn-icon" />
+    </template>
 
-      <div v-if="sync.conflicts.length === 0" class="empty-all">
-        <p>当前没有任何未解决的同步冲突，所有稿件均已保持一致。</p>
-        <button class="secondary-btn" @click="emit('close')">关闭</button>
-      </div>
+    <div v-if="sync.conflicts.length === 0" class="empty-all">
+      <p>当前没有任何未解决的同步冲突，所有稿件均已保持一致。</p>
+      <button class="secondary-btn" @click="emit('close')">关闭</button>
+    </div>
 
-      <div v-else class="modal-body">
+    <div v-else class="modal-body">
         <aside class="conflict-list">
           <button
             v-for="item in sync.conflicts"
@@ -482,68 +488,12 @@ onUnmounted(() => {
           </div>
         </section>
       </div>
-    </div>
-  </AppModalShell>
+  </AppWorkflowShell>
 </template>
 
 <style scoped>
-.modal-mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 110;
-  padding: 18px;
-}
-
-.modal-card {
-  width: min(1080px, 100%);
-  height: min(720px, 90vh);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.modal-head {
-  height: 50px;
-  padding: 0 18px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.head-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  font-size: 14px;
-}
-
 .warn-icon {
   color: var(--status-danger);
-}
-
-.close-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.close-btn:hover {
-  background: var(--bg-hover);
 }
 
 .empty-all {
@@ -584,7 +534,7 @@ onUnmounted(() => {
   gap: 4px;
 }
 
-.conflict-item:hover {
+.conflict-item:active:not(:disabled) {
   background: var(--bg-hover);
 }
 
@@ -856,7 +806,7 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
-.danger-ghost-btn:hover:not(:disabled) {
+.danger-ghost-btn:active:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--status-danger);
 }
@@ -874,7 +824,7 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
-.secondary-btn:hover {
+.secondary-btn:active:not(:disabled) {
   background: var(--bg-hover);
 }
 
@@ -890,7 +840,7 @@ onUnmounted(() => {
   font-weight: 500;
 }
 
-.primary-btn:hover:not(:disabled) {
+.primary-btn:active:not(:disabled) {
   background: var(--accent-hover);
 }
 
@@ -899,26 +849,26 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
-@media (max-width: 780px) {
-  .modal-mask {
-    padding: 0;
+@media (hover: hover) and (pointer: fine) {
+  .conflict-item:hover {
+    background: var(--bg-hover);
   }
 
-  .modal-card {
-    width: 100%;
-    height: 100%;
-    max-height: 100%;
-    border-radius: 0;
-    border: none;
-    padding-bottom: env(safe-area-inset-bottom);
+  .danger-ghost-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--status-danger);
   }
 
-  .modal-head {
-    height: auto;
-    min-height: calc(50px + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) 14px 0;
+  .secondary-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
   }
 
+  .primary-btn:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+}
+
+@media (max-width: 767px) {
   .modal-body {
     grid-template-columns: 1fr;
   }

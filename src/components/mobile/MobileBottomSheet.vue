@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   LayoutGrid,
   Moon,
@@ -8,8 +8,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Trash2,
 } from "@lucide/vue";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
 import AssistAppearanceSection from "@/components/workspace/AssistAppearanceSection.vue";
 import PrivacyModePanel from "@/components/workspace/PrivacyModePanel.vue";
 import QuickToolsConfigModal from "@/components/workspace/QuickToolsConfigModal.vue";
@@ -17,6 +17,7 @@ import { useAssistPanelModel } from "@/composables/useAssistPanelModel";
 import { useSheetDragGesture } from "@/composables/useSheetDragGesture";
 import { useUiStore, type BookRightTab } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { popDialog, pushDialog, restoreFocusSafely } from "@/utils/dialogStack";
 
 const props = withDefaults(
   defineProps<{
@@ -40,7 +41,6 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "open-snapshots"): void;
-  (e: "open-trash"): void;
   (e: "format-doc"): void;
   (e: "copy-doc"): void;
 }>();
@@ -61,11 +61,6 @@ function openSnapshots() {
   emit("open-snapshots");
 }
 
-function openTrash() {
-  emit("close");
-  emit("open-trash");
-}
-
 function handleFormatDoc() {
   emit("format-doc");
   emit("close");
@@ -75,7 +70,10 @@ function previewEntity(entityId: string, name: string) {
   ui.openMobileEntityPreview({ entityId, term: name });
 }
 
+let skipFocusRestore = false;
+
 function editEntity(entityId: string) {
+  skipFocusRestore = true;
   ui.openMobileLeftDetail({ kind: "entity", id: entityId });
 }
 
@@ -110,12 +108,6 @@ const {
       icon: Moon,
       displayIcon: ui.isDark ? Sun : Moon,
       onClick: () => ui.toggleTheme(),
-    },
-    trash: {
-      id: "trash",
-      label: "回收站",
-      icon: Trash2,
-      onClick: () => openTrash(),
     },
   }),
 });
@@ -154,12 +146,17 @@ watch(
 );
 
 // Unified resizable height + drag-below-minimum-to-dismiss gesture
+const maskRef = ref<HTMLElement | null>(null);
+let dialogId: number | null = null;
+let previousFocus: HTMLElement | null = null;
+
 const {
   isDragging: isDraggingSheet,
   panelStyle: sheetPanelStyle,
   onTouchStart: onResizeTouchStart,
   onTouchMove: onResizeTouchMove,
   onTouchEnd: onResizeTouchEnd,
+  onTouchCancel: onResizeTouchCancel,
 } = useSheetDragGesture({
   initialHeightVh: ui.mobileBottomSheetHeightVh,
   onHeightCommit: (snappedVh) => {
@@ -167,31 +164,66 @@ const {
   },
   onClose: () => emit("close"),
 });
+
+function handleCloseOrBack() {
+  if (isPrivacySubpage.value) {
+    ui.mobileBottomSheetSubpage = "root";
+    return;
+  }
+  emit("close");
+}
+
+onMounted(() => {
+  previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  dialogId = pushDialog({
+    getContainer: () => maskRef.value,
+    canClose: () => true,
+    onClose: handleCloseOrBack,
+  });
+});
+
+onBeforeUnmount(() => {
+  const container = maskRef.value;
+  const activeInside =
+    container && document.activeElement instanceof HTMLElement
+      ? container.contains(document.activeElement)
+      : false;
+  if (dialogId !== null) {
+    popDialog(dialogId);
+    dialogId = null;
+  }
+  if (activeInside && !skipFocusRestore) {
+    restoreFocusSafely(previousFocus, { skipEditable: ui.isMobileViewport });
+  }
+  previousFocus = null;
+});
 </script>
 
 <template>
   <div
+    ref="maskRef"
     role="dialog"
     aria-modal="true"
     aria-label="工具抽屉"
-    class="sheet-mask"
+    tabindex="-1"
+    class="pk-sheet-mask"
     :class="{ 'preview-clear': isPrivacySubpage }"
-    v-backdrop-close="() => emit('close')"
+    v-backdrop-close="handleCloseOrBack"
   >
     <div
-      class="sheet-panel"
+      class="pk-sheet-panel"
       :class="{ dragging: isDraggingSheet, 'preview-elevated': isPrivacySubpage }"
       :style="sheetPanelStyle"
     >
       <!-- Persistent drag handle strip for height resizing & pull-down dismiss -->
       <div
-        class="sheet-handle-bar"
+        class="pk-sheet-handle-bar"
         @touchstart="onResizeTouchStart"
         @touchmove="onResizeTouchMove"
         @touchend="onResizeTouchEnd"
-        @touchcancel="onResizeTouchEnd"
+        @touchcancel="onResizeTouchCancel"
       >
-        <div class="sheet-handle" />
+        <div class="pk-sheet-handle" />
       </div>
 
       <div class="sheet-view-stage">
@@ -207,11 +239,11 @@ const {
           <!-- Root: 3-tab drawer with sliding indicator & directional tab transitions -->
           <div v-else key="root" class="sheet-view-pane">
             <div
-              class="sheet-head"
+              class="pk-sheet-head"
               @touchstart="onResizeTouchStart"
               @touchmove="onResizeTouchMove"
               @touchend="onResizeTouchEnd"
-              @touchcancel="onResizeTouchEnd"
+              @touchcancel="onResizeTouchCancel"
             >
               <div class="sheet-tabs" role="tablist">
                 <div
@@ -243,7 +275,7 @@ const {
             <div class="sheet-body-stage">
               <Transition :name="tabTransitionName">
                 <!-- Tab 1: General (Stats + Tools) -->
-                <div v-if="ui.bookRightTab === 'general'" key="general" class="sheet-body">
+                <div v-if="ui.bookRightTab === 'general'" key="general" class="pk-sheet-body">
                   <div class="stats-2x2">
                     <div class="mini-stat">
                       <div class="ms-val">
@@ -309,7 +341,7 @@ const {
                 <div
                   v-else-if="ui.bookRightTab === 'appearances'"
                   key="appearances"
-                  class="sheet-body"
+                  class="pk-sheet-body"
                 >
                   <div v-if="docKind === 'chapter' && !ws.currentChapter" class="muted-note">
                     当前未打开章节正文。
@@ -350,7 +382,7 @@ const {
                 </div>
 
                 <!-- Tab 3: Appearance & Typography -->
-                <div v-else key="appearance" class="sheet-body">
+                <div v-else key="appearance" class="pk-sheet-body">
                   <AssistAppearanceSection :doc-kind="docKind" />
                 </div>
               </Transition>
@@ -360,59 +392,33 @@ const {
       </div>
     </div>
 
-    <QuickToolsConfigModal
-      v-if="showToolsConfig"
-      :tools="toolMetas"
-      @close="showToolsConfig = false"
-    />
+    <AppDialogPortal>
+      <QuickToolsConfigModal
+        v-if="showToolsConfig"
+        :tools="toolMetas"
+        @close="showToolsConfig = false"
+      />
+    </AppDialogPortal>
   </div>
 </template>
 
+<style scoped src="../../styles/mobileSheetShared.css"></style>
 <style scoped>
-.sheet-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  background: rgba(15, 23, 42, 0.42);
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  touch-action: manipulation;
-  transition: background-color 220ms ease;
-}
-
-.sheet-mask.preview-clear {
+.pk-sheet-mask.preview-clear {
   background: rgba(15, 23, 42, 0);
 }
 
-.sheet-panel {
-  width: 100%;
+.pk-sheet-panel {
   min-height: 34vh;
   max-height: 80vh;
-  background: var(--bg-elevated);
-  border-radius: 16px 16px 0 0;
-  border-top: 1px solid var(--border-subtle);
-  box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.16);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding-bottom: env(safe-area-inset-bottom);
-  transition:
-    height 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 200ms ease;
 }
 
-.sheet-panel.preview-elevated {
+.pk-sheet-panel.preview-elevated {
   border-top-color: var(--border-strong);
   box-shadow: 0 -12px 34px rgba(15, 23, 42, 0.2);
 }
 
-.sheet-panel.dragging {
-  transition: none;
-}
-
-.sheet-handle-bar {
+.pk-sheet-handle-bar {
   padding: 10px 0 6px;
   display: flex;
   align-items: center;
@@ -420,13 +426,6 @@ const {
   flex-shrink: 0;
   touch-action: none;
   cursor: ns-resize;
-}
-
-.sheet-handle {
-  width: 40px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--border-strong);
 }
 
 .sheet-view-stage {
@@ -445,14 +444,9 @@ const {
   overflow: hidden;
 }
 
-.sheet-head {
+.pk-sheet-head {
   padding: 4px 14px 10px;
-  border-bottom: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
   align-items: center;
-  flex-shrink: 0;
-  touch-action: none;
 }
 
 .sheet-tabs {
@@ -513,7 +507,7 @@ const {
   overflow: hidden;
 }
 
-.sheet-body {
+.pk-sheet-body {
   height: 100%;
   overflow-y: auto;
   padding: 14px 16px 20px;

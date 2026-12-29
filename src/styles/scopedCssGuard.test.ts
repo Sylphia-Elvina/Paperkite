@@ -1,7 +1,6 @@
 import { compileStyle, parse } from "vue/compiler-sfc";
 import { describe, expect, it } from "vitest";
 import baseCss from "./base.css?raw";
-import sidebarListCss from "./sidebarList.css?raw";
 import tokensCss from "./tokens.css?raw";
 import appearanceSettingsTs from "../stores/ui/useAppearanceSettings.ts?raw";
 
@@ -10,6 +9,42 @@ const vueSources = import.meta.glob("../**/*.vue", {
   import: "default",
   eager: true,
 }) as Record<string, string>;
+
+const cssSources = import.meta.glob("../**/*.css", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
+function normalizeRelToSrc(relFromStylesDir: string): string {
+  const parts = ["src", "styles", ...relFromStylesDir.replace(/\\/g, "/").split("/")];
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") stack.pop();
+    else stack.push(part);
+  }
+  return stack.join("/");
+}
+
+const cssBySrcPath = new Map<string, string>(
+  Object.entries(cssSources).map(([key, content]) => [normalizeRelToSrc(key), content]),
+);
+
+function resolveStyleSrcContent(vueRelPath: string, srcAttr: string): string | null {
+  if (srcAttr.startsWith("@/")) {
+    return cssBySrcPath.get(`src/${srcAttr.slice(2)}`) ?? null;
+  }
+  const vueSrcPath = normalizeRelToSrc(vueRelPath);
+  const vueDirParts = vueSrcPath.split("/").slice(0, -1);
+  const stack = [...vueDirParts];
+  for (const part of srcAttr.replace(/\\/g, "/").split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") stack.pop();
+    else stack.push(part);
+  }
+  return cssBySrcPath.get(stack.join("/")) ?? null;
+}
 
 function extractRuntimeCssVarDefinitions(source: string): Set<string> {
   const defs = new Set<string>();
@@ -57,15 +92,27 @@ describe("Vue SFC scoped CSS regression guard", () => {
       for (const [idx, style] of descriptor.styles.entries()) {
         if (!style.scoped) continue;
 
-        const stripped = style.content.replace(/\/\*[\s\S]*?\*\//g, "");
+        let styleContent = style.content;
+        let styleLabel = `${relPath} (style[${idx}])`;
+        if (style.src) {
+          const resolvedContent = resolveStyleSrcContent(relPath, style.src);
+          if (resolvedContent === null) {
+            violations.push(`${relPath} (style[${idx}]): unresolved scoped style src="${style.src}"`);
+            continue;
+          }
+          styleContent = resolvedContent;
+          styleLabel = `${relPath} (style[${idx}] src=${style.src})`;
+        }
+
+        const stripped = styleContent.replace(/\/\*[\s\S]*?\*\//g, "");
         if (/(?:::v-global|:global)\s*\(/.test(stripped)) {
           violations.push(
-            `${relPath} (style[${idx}]): found :global()/::v-global() inside <style scoped>`,
+            `${styleLabel}: found :global()/::v-global() inside <style scoped>`,
           );
         }
 
         const compiled = compileStyle({
-          source: style.content,
+          source: styleContent,
           filename: relPath,
           id: `data-v-test-${idx}`,
           scoped: true,
@@ -73,10 +120,10 @@ describe("Vue SFC scoped CSS regression guard", () => {
         expect(compiled.errors).toEqual([]);
 
         if (/html\[data-paperkite-ime-(?:open|visible)=["']?1["']?\]\s*[,{]/.test(compiled.code)) {
-          violations.push(`${relPath} (style[${idx}]): compiled bare html[data-paperkite-ime-*] rule`);
+          violations.push(`${styleLabel}: compiled bare html[data-paperkite-ime-*] rule`);
         }
         if (/(?:^|[},])\s*\[data-theme=["']?dark["']?\]\s*\{/.test(compiled.code)) {
-          violations.push(`${relPath} (style[${idx}]): compiled bare [data-theme="dark"] rule`);
+          violations.push(`${styleLabel}: compiled bare [data-theme="dark"] rule`);
         }
       }
     }
@@ -113,11 +160,8 @@ describe("Vue SFC scoped CSS regression guard", () => {
   });
 
   it("never references undefined CSS custom properties in stylesheets or Vue SFC styles", () => {
-    const styleSheets: Array<[string, string]> = [
-      ["src/styles/tokens.css", tokensCss],
-      ["src/styles/base.css", baseCss],
-      ["src/styles/sidebarList.css", sidebarListCss],
-    ];
+    const styleSheets = Object.entries(cssSources).sort(([a], [b]) => a.localeCompare(b));
+    expect(styleSheets.length).toBeGreaterThanOrEqual(6);
 
     const globalDefined = extractRuntimeCssVarDefinitions(appearanceSettingsTs);
     for (const [, css] of styleSheets) {
@@ -141,7 +185,17 @@ describe("Vue SFC scoped CSS regression guard", () => {
       const { descriptor } = parse(source, { filename: relPath });
       const localDefined = extractCssVarDefinitions(source);
       for (const [idx, style] of descriptor.styles.entries()) {
-        for (const refName of extractCssVarReferences(style.content)) {
+        let styleContent = style.content;
+        if (style.src) {
+          const resolvedContent = resolveStyleSrcContent(relPath, style.src);
+          if (resolvedContent !== null) {
+            styleContent = resolvedContent;
+            for (const name of extractCssVarDefinitions(styleContent)) {
+              localDefined.add(name);
+            }
+          }
+        }
+        for (const refName of extractCssVarReferences(styleContent)) {
           if (!globalDefined.has(refName) && !localDefined.has(refName)) {
             violations.push(`${relPath} (style[${idx}]): undefined CSS variable ${refName}`);
           }

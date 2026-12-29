@@ -76,6 +76,22 @@ describe("useSidebarViewState meSubpage navigation", () => {
     expect(state.meSubpageDirection.value).toBe("forward");
   });
 
+  it("steps back from trash subpage to root and honors back lock", () => {
+    const state = useSidebarViewState();
+    state.navigateMeSubpage("trash");
+    expect(state.meSubpage.value).toBe("trash");
+    expect(state.meSubpageDirection.value).toBe("forward");
+
+    state.meSubpageBackLocked.value = true;
+    expect(state.goBackMeSubpage()).toBe(true);
+    expect(state.meSubpage.value).toBe("trash");
+
+    state.meSubpageBackLocked.value = false;
+    expect(state.goBackMeSubpage()).toBe(true);
+    expect(state.meSubpage.value).toBe("root");
+    expect(state.meSubpageDirection.value).toBe("back");
+  });
+
   it("resets meSubpage to root when leaving the me lobby tab", async () => {
     const state = useSidebarViewState();
     state.lobbyTab.value = "me";

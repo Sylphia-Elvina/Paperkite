@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ArrowUpRight } from "@lucide/vue";
+import { useDrawerSwipeGesture } from "@/composables/useDrawerSwipeGesture";
+import { useUiStore } from "@/stores/ui";
 import type { EntityCard } from "@/types/models";
+import { popDialog, pushDialog, restoreFocusSafely } from "@/utils/dialogStack";
 import { resolveEntityIcon } from "@/utils/entityIcons";
 import { handleSafeMarkdownLinkClick, renderSafeMarkdown } from "@/utils/markdown";
 
@@ -15,56 +18,82 @@ const emit = defineEmits<{
   (e: "edit", entityId: string): void;
 }>();
 
+const ui = useUiStore();
 const renderedDetailHtml = computed(() => renderSafeMarkdown(props.card.detailMarkdown));
+const maskRef = ref<HTMLElement | null>(null);
+let dialogId: number | null = null;
+let previousFocus: HTMLElement | null = null;
+let skipFocusRestore = false;
 
-const dragOffsetY = ref(0);
-let dragStartY = 0;
-let isDragging = false;
-
-function onHeadTouchStart(e: TouchEvent) {
-  if (e.touches.length !== 1) return;
-  dragStartY = e.touches[0].clientY;
-  dragOffsetY.value = 0;
-  isDragging = true;
+function handleEdit() {
+  skipFocusRestore = true;
+  emit("edit", props.card.id);
 }
 
-function onHeadTouchMove(e: TouchEvent) {
-  if (!isDragging || e.touches.length !== 1) return;
-  const dy = e.touches[0].clientY - dragStartY;
-  if (dy > 0) dragOffsetY.value = dy;
-}
+const {
+  isDragging,
+  panelStyle,
+  reset: resetSwipe,
+  onTouchStart: onHeadTouchStart,
+  onTouchMove: onHeadTouchMove,
+  onTouchEnd: onHeadTouchEnd,
+  onTouchCancel: onHeadTouchCancel,
+} = useDrawerSwipeGesture({
+  direction: "down",
+  dismissDistancePx: 64,
+  onClose: () => emit("close"),
+});
 
-function onHeadTouchEnd() {
-  if (!isDragging) return;
-  isDragging = false;
-  if (dragOffsetY.value > 64) {
-    dragOffsetY.value = 0;
-    emit("close");
-  } else {
-    dragOffsetY.value = 0;
+onMounted(() => {
+  previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  dialogId = pushDialog({
+    getContainer: () => maskRef.value,
+    canClose: () => true,
+    onClose: () => emit("close"),
+  });
+});
+
+onBeforeUnmount(() => {
+  resetSwipe();
+  const container = maskRef.value;
+  const activeInside =
+    container && document.activeElement instanceof HTMLElement
+      ? container.contains(document.activeElement)
+      : false;
+  if (dialogId !== null) {
+    popDialog(dialogId);
+    dialogId = null;
   }
-}
+  if (activeInside && !skipFocusRestore) {
+    restoreFocusSafely(previousFocus, { skipEditable: ui.isMobileViewport });
+  }
+  previousFocus = null;
+});
 </script>
 
 <template>
   <div
+    ref="maskRef"
     role="dialog"
     aria-modal="true"
     aria-label="设定详情"
-    class="sheet-mask"
+    tabindex="-1"
+    class="pk-sheet-mask preview-sheet-mask"
     v-backdrop-close="() => emit('close')"
   >
     <div
-      class="sheet-panel"
-      :style="dragOffsetY > 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined"
+      class="pk-sheet-panel preview-sheet-panel"
+      :class="{ dragging: isDragging }"
+      :style="panelStyle"
     >
       <div
-        class="sheet-head"
+        class="pk-sheet-head preview-sheet-head"
         @touchstart="onHeadTouchStart"
         @touchmove="onHeadTouchMove"
         @touchend="onHeadTouchEnd"
+        @touchcancel="onHeadTouchCancel"
       >
-        <div class="sheet-handle" />
+        <div class="pk-sheet-handle" />
         <div class="entity-title-row">
           <div class="title-left">
             <span class="icon-badge pk-entity-tone" :class="`tone-${card.colorToken || 'character'}`">
@@ -72,7 +101,7 @@ function onHeadTouchEnd() {
             </span>
             <h3>{{ card.name }}</h3>
           </div>
-          <button class="edit-btn" @click="emit('edit', card.id)">
+          <button class="edit-btn" @click="handleEdit">
             <span>编辑</span>
             <ArrowUpRight :size="14" />
           </button>
@@ -96,7 +125,7 @@ function onHeadTouchEnd() {
         </div>
       </div>
 
-      <div class="sheet-body">
+      <div class="pk-sheet-body">
         <div v-if="card.summaryFields.length > 0" class="summary-grid">
           <div v-for="(field, idx) in card.summaryFields" :key="idx" class="summary-item">
             <span class="sf-label">{{ field.label || "摘要" }}</span>
@@ -116,46 +145,19 @@ function onHeadTouchEnd() {
   </div>
 </template>
 
+<style scoped src="../../styles/mobileSheetShared.css"></style>
 <style scoped>
-.sheet-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 82;
-  background: rgba(15, 23, 42, 0.42);
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
+.preview-sheet-mask {
+  z-index: var(--z-sheet-preview);
 }
 
-.sheet-panel {
-  width: 100%;
+.preview-sheet-panel {
   max-height: 70vh;
-  background: var(--bg-elevated);
-  border-radius: 16px 16px 0 0;
-  border-top: 1px solid var(--border-subtle);
-  box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.16);
-  display: flex;
-  flex-direction: column;
-  padding-bottom: env(safe-area-inset-bottom);
-  transition: transform 140ms ease;
 }
 
-.sheet-head {
+.preview-sheet-head {
   padding: 10px 16px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
   gap: 8px;
-  flex-shrink: 0;
-  touch-action: none;
-}
-
-.sheet-handle {
-  width: 38px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--border-strong);
-  margin: 0 auto;
 }
 
 .entity-title-row {
@@ -240,7 +242,7 @@ function onHeadTouchEnd() {
   font-weight: 600;
 }
 
-.sheet-body {
+.pk-sheet-body {
   flex: 1;
   overflow-y: auto;
   padding: 14px 16px 22px;

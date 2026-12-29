@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, type Component } from "vue";
-import { ArrowDown, ArrowUp, GripVertical, RotateCcw, SlidersHorizontal, X } from "@lucide/vue";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import { ArrowDown, ArrowUp, GripVertical, RotateCcw, SlidersHorizontal } from "@lucide/vue";
+import AppDialogFrame from "@/components/common/AppDialogFrame.vue";
 import { useListDragReorder } from "@/composables/useListDragReorder";
 import { useUiStore, type QuickToolId } from "@/stores/ui";
 
@@ -53,91 +53,86 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
 </script>
 
 <template>
-  <Teleport to="body">
-    <AppModalShell
-      class="dialog-mask"
-      aria-label="快捷工具配置"
-      @close="emit('close')"
-    >
-      <div class="dialog-card">
-        <div class="dialog-head">
-          <div class="head-left">
-            <SlidersHorizontal :size="15" />
-            <h3>自定义常用功能</h3>
-          </div>
-          <button class="icon-close" title="关闭" @click="emit('close')">
-            <X :size="15" />
-          </button>
-        </div>
+  <AppDialogFrame
+    title="自定义常用功能"
+    size="sm"
+    footer-align="between"
+    @close="emit('close')"
+  >
+    <template #header-extra>
+      <SlidersHorizontal :size="15" />
+    </template>
 
-        <div ref="bodyRef" class="dialog-body">
-          <div class="hint-text">勾选控制显示或隐藏，拖动条目或使用右侧按钮调整排列顺序。</div>
+    <div ref="bodyRef" class="qt-body-inner">
+      <div class="hint-text">勾选控制显示或隐藏，拖动条目或使用右侧按钮调整排列顺序。</div>
 
-          <div class="tool-list">
-            <div
-              v-for="(tool, idx) in orderedTools"
-              :key="tool.id"
-              class="tool-row"
-              :class="{
-                dragging: isDragging(tool.id),
-                'drop-before': isDropState(tool.id, 'before'),
-                'drop-after': isDropState(tool.id, 'after'),
-              }"
-              :data-drag-item-id="tool.id"
-              @pointerdown="startPointerTrack($event, tool.id, tool.label)"
+      <div class="tool-list">
+        <div
+          v-for="(tool, idx) in orderedTools"
+          :key="tool.id"
+          class="tool-row"
+          :class="{
+            dragging: isDragging(tool.id),
+            'drop-before': isDropState(tool.id, 'before'),
+            'drop-after': isDropState(tool.id, 'after'),
+          }"
+          :data-drag-item-id="tool.id"
+          @pointerdown="startPointerTrack($event, tool.id, tool.label)"
+        >
+          <span
+            class="drag-handle"
+            title="拖动排序"
+            @pointerdown.stop="
+              startPointerTrack($event, tool.id, tool.label, { fromHandle: true })
+            "
+          >
+            <GripVertical :size="14" />
+          </span>
+          <label class="tool-check">
+            <input
+              type="checkbox"
+              :checked="isVisible(tool.id)"
+              @change="ui.toggleQuickToolVisibility(tool.id)"
+            />
+            <component :is="tool.icon" :size="15" class="tool-icon" />
+            <span class="tool-name" :class="{ muted: !isVisible(tool.id) }">
+              {{ tool.label }}
+            </span>
+          </label>
+
+          <div class="tool-actions">
+            <button
+              type="button"
+              class="mini-btn"
+              :disabled="idx === 0"
+              title="上移"
+              @click="ui.moveQuickTool(tool.id, -1, availableIds)"
             >
-              <span
-                class="drag-handle"
-                title="拖动排序"
-                @pointerdown.stop="
-                  startPointerTrack($event, tool.id, tool.label, { fromHandle: true })
-                "
-              >
-                <GripVertical :size="14" />
-              </span>
-              <label class="tool-check">
-                <input
-                  type="checkbox"
-                  :checked="isVisible(tool.id)"
-                  @change="ui.toggleQuickToolVisibility(tool.id)"
-                />
-                <component :is="tool.icon" :size="15" class="tool-icon" />
-                <span class="tool-name" :class="{ muted: !isVisible(tool.id) }">
-                  {{ tool.label }}
-                </span>
-              </label>
-
-              <div class="tool-actions">
-                <button
-                  class="mini-btn"
-                  :disabled="idx === 0"
-                  title="上移"
-                  @click="ui.moveQuickTool(tool.id, -1, availableIds)"
-                >
-                  <ArrowUp :size="13" />
-                </button>
-                <button
-                  class="mini-btn"
-                  :disabled="idx === orderedTools.length - 1"
-                  title="下移"
-                  @click="ui.moveQuickTool(tool.id, 1, availableIds)"
-                >
-                  <ArrowDown :size="13" />
-                </button>
-              </div>
-            </div>
+              <ArrowUp :size="13" />
+            </button>
+            <button
+              type="button"
+              class="mini-btn"
+              :disabled="idx === orderedTools.length - 1"
+              title="下移"
+              @click="ui.moveQuickTool(tool.id, 1, availableIds)"
+            >
+              <ArrowDown :size="13" />
+            </button>
           </div>
-        </div>
-
-        <div class="dialog-foot">
-          <button class="btn-reset" @click="ui.resetQuickTools()">
-            <RotateCcw :size="13" />
-            <span>恢复默认</span>
-          </button>
-          <button class="btn-primary" @click="emit('close')">完成</button>
         </div>
       </div>
+    </div>
 
+    <template #footer>
+      <button type="button" class="btn-reset" @click="ui.resetQuickTools()">
+        <RotateCcw :size="13" />
+        <span>恢复默认</span>
+      </button>
+      <button type="button" class="btn-primary" @click="emit('close')">完成</button>
+    </template>
+
+    <Teleport to="body">
       <div
         v-if="dragSession?.active"
         class="list-drag-ghost"
@@ -146,75 +141,12 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
         <GripVertical :size="13" />
         <span>{{ dragSession.label }}</span>
       </div>
-    </AppModalShell>
-  </Teleport>
+    </Teleport>
+  </AppDialogFrame>
 </template>
 
 <style scoped>
-.dialog-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 260;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(2px);
-}
-
-.dialog-card {
-  width: min(400px, 100%);
-  max-height: 78vh;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.dialog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.head-left {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--text-primary);
-}
-
-.dialog-head h3 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 600;
-}
-
-.icon-close {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-}
-
-.icon-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.dialog-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 14px 16px;
+.qt-body-inner {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -281,17 +213,13 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
   flex-shrink: 0;
 }
 
-.drag-handle:hover {
-  color: var(--text-primary);
-}
-
 .drag-handle:active {
   cursor: grabbing;
 }
 
 .list-drag-ghost {
   position: fixed;
-  z-index: 300;
+  z-index: var(--z-context-menu);
   pointer-events: none;
   display: inline-flex;
   align-items: center;
@@ -358,23 +286,19 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
   color: var(--text-secondary);
 }
 
-.mini-btn:hover:not(:disabled) {
+.mini-btn:active:not(:disabled),
+.btn-reset:active {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.btn-primary:active {
+  background: var(--accent-hover);
 }
 
 .mini-btn:disabled {
   opacity: 0.3;
   cursor: not-allowed;
-}
-
-.dialog-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 11px 16px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
 }
 
 .btn-reset {
@@ -387,11 +311,6 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
   color: var(--text-secondary);
 }
 
-.btn-reset:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .btn-primary {
   padding: 6px 16px;
   border-radius: var(--radius-sm);
@@ -401,7 +320,19 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
   font-weight: 500;
 }
 
-.btn-primary:hover {
-  background: var(--accent-hover);
+@media (hover: hover) and (pointer: fine) {
+  .drag-handle:hover {
+    color: var(--text-primary);
+  }
+
+  .mini-btn:hover:not(:disabled),
+  .btn-reset:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .btn-primary:hover {
+    background: var(--accent-hover);
+  }
 }
 </style>

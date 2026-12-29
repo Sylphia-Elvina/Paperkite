@@ -17,7 +17,8 @@ watch(
   },
 );
 
-function submitPrompt() {
+function submitPrompt(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
   const confirmId = dialog.active?.prompt?.confirmId;
   if (confirmId) {
     dialog.resolveCurrent(confirmId);
@@ -37,7 +38,7 @@ function submitPrompt() {
         <div class="pk-confirm-card">
           <div class="pk-confirm-head">
             <h3>{{ dialog.active.title }}</h3>
-            <button class="pk-confirm-close" title="关闭" @click="dialog.cancel()">
+            <button type="button" class="pk-confirm-close" title="关闭" @click="dialog.cancel()">
               <X :size="15" />
             </button>
           </div>
@@ -52,7 +53,7 @@ function submitPrompt() {
               type="text"
               :placeholder="dialog.active.prompt.placeholder"
               :maxlength="dialog.active.prompt.maxLength"
-              @keyup.enter="submitPrompt"
+              @keydown.enter="submitPrompt"
             />
           </div>
 
@@ -63,6 +64,7 @@ function submitPrompt() {
             <button
               v-for="act in dialog.active.actions"
               :key="act.id"
+              type="button"
               class="pk-btn"
               :class="`variant-${act.variant ?? 'outline'}`"
               @click="dialog.resolveCurrent(act.id)"

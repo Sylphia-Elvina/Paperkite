@@ -8,7 +8,6 @@ import MobileBookWorkspace from "@/views/mobile/MobileBookWorkspace.vue";
 
 const emit = defineEmits<{
   (e: "open-snapshots", request?: SnapshotModalRequest): void;
-  (e: "open-trash"): void;
   (e: "open-conflict", chapterId: string): void;
   (e: "trigger-sync"): void;
   (e: "entity-hover", payload: EntityHoverPayload | null): void;
@@ -32,7 +31,6 @@ defineExpose({
     v-if="ui.isMobileViewport"
     ref="mobileRef"
     @open-snapshots="(req) => emit('open-snapshots', req)"
-    @open-trash="emit('open-trash')"
     @open-conflict="(chId) => emit('open-conflict', chId)"
     @trigger-sync="emit('trigger-sync')"
     @entity-cursor-hit="(p) => emit('entity-cursor-hit', p)"
@@ -40,7 +38,6 @@ defineExpose({
   <DesktopBookWorkspace
     v-else
     @open-snapshots="(req) => emit('open-snapshots', req)"
-    @open-trash="emit('open-trash')"
     @open-conflict="(chId) => emit('open-conflict', chId)"
     @entity-hover="(p) => emit('entity-hover', p)"
     @entity-cursor-hit="(p) => emit('entity-cursor-hit', p)"

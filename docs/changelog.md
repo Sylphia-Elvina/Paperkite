@@ -5,7 +5,21 @@
 
 ---
 
-## 2026-12-29 — 未发布变更（基础设施升级、设置页下拉行、多级页过渡、双端本机自定义字体与 WebDAV 体验升级）
+## 2026-12-29 — 未发布变更（双端 UI 三层形态规范落地、设置页升级、本机自定义字体与 WebDAV 体验升级）
+
+### 新增与优化（包 3 & 包 4）
+- **三层界面形态规范落地：回收站单一形态化、全库查找重构与五大跨上下文工具页统一（包 3）**（`src/components/lobby/settings/SettingsTrashPage.vue`, `src/components/common/AppWorkflowShell.vue`, `src/styles/searchShared.css`, `src/utils/searchHighlight.ts`, `src/composables/useGlobalSearch.ts`, `src/components/{GlobalSearchModal,SyncPreviewModal,SnapshotModal,ConflictMergeModal}.vue`, `src/components/transfer/TransferDialog.vue`, `src/components/workspace/BookSearchSidebar.vue`, `src/stores/ui/{useSidebarViewState,useEditorPreferences}.ts`, `src/App.vue`, `src/views/**`）：
+  - 将回收站迁入【我的】→【回收站】原生子页面（复用 `SettingsSelectRow`、`AppStateNotice` 与多级过渡动画，操作执行期联动 `meSubpageBackLocked` 锁返回），移除书内重复回收站入口并兼容过滤老版本 `localStorage` 中残留的 `"trash"` 快捷工具 ID。
+  - 新增跨上下文工具页外壳 `AppWorkflowShell` 与共享搜索样式 `searchShared.css`：将全库查找、导入导出、云端变更预览、历史快照、冲突合并 5 类大工具页统一为桌面居中大浮层 + 移动端 48px 顶栏/`--pk-safe-top/bottom` 安全区/右进右出滑入子页（`pk-workflow-page`）。
+  - 重构 `GlobalSearchModal` 与 `useGlobalSearch`：双端样式全面对齐书内查找（胶囊搜索框、查找选项滤镜、带命中计数的可换行范围芯片、可折叠按书分组卡片、纯文本安全 `<mark>` 高亮切片与底栏全部展开/收起汇总），保留递增 `searchSeq` 并发守卫与保存前刷盘校验。
+- **标准弹窗视觉骨架与移动端三手势弹层收敛（包 4）**（`src/components/common/AppDialogFrame.vue`, `src/components/lobby/BookEditModal.vue`, `src/styles/mobileSheetShared.css`, `src/composables/{useDrawerSwipeGesture,useSheetDragGesture}.ts`, `src/components/mobile/{MobileBottomSheet,MobileEntityPreviewSheet,MobileLeftDrawer,MobilePunctuationBar}.vue`, `src/components/lobby/{AuthorProfileModal,BookshelfPanel}.vue`, `src/components/workspace/{CreateItemModal,QuickToolsConfigModal,TagManagerModal,BatchMoveVolumeModal,BatchTagModal}.vue`, `src/components/catalog/{CatalogRenumberModal,MoveToVolumeModal}.vue`, `src/views/mobile/MobileBookHubView.vue`, `src/styles/{modalA11yGuard,scopedCssGuard}.test.ts`）：
+  - 在 `AppModalShell` 之上新增标准视觉壳 `AppDialogFrame`（统一 `--z-dialog`、`pk-modal` 过渡动效、`aria-labelledby` 关联与触屏 `:hover` 守卫），合并 `BookshelfPanel` 与 `MobileBookHubView` 两处重复书籍编辑弹窗为独立 `BookEditModal`，将全部 11 处标准短表单弹窗收口至 `AppDialogFrame`（`CreateItemModal` 通过 `getCardEl()` 保留 FLIP 高度动画）。
+  - 抽离移动端通用滑出关闭手势 `useDrawerSwipeGesture` 与 `mobileSheetShared.css`，为 `useSheetDragGesture` 补齐 `onTouchCancel` 高度回弹保护；将 `MobileBottomSheet`、`MobileEntityPreviewSheet`、`MobileLeftDrawer` 全部接入 `dialogStack`（焦点/`Esc` 管理且不误弹软键盘）与 `@touchcancel` 复位，层级统一切换至 `--z-drawer`/`--z-sheet`/`--z-sheet-preview`。
+  - 升级 `modalA11yGuard.test.ts` 与 `scopedCssGuard.test.ts`：覆盖三类浮层壳、三手势弹层 `dialogStack`/`@touchcancel` 约束及 `searchShared.css`/`mobileSheetShared.css` CSS 变量全量校验。
+- **缺陷修复（包 3 & 包 4 审查收口，详见 `docs/fix2.md`）**：
+  - 将硬件 `Escape` 与 Android 物理返回键统一收口至 `dialogStack`（`tryCloseTopDialog` + `subscribeDialogStack` + `AppModalShell.escapeAsBack`），消除 `App.vue` 捕获阶段双重触发、专注模式误退及 Android 返回键绕过二级标准弹窗问题；新增 `--z-toast`（`340`）防止报错/提示横幅被弹窗遮罩压住。
+  - 新增 `AppDialogPortal` 配合单根 `AppDialogFrame` 恢复全部标准弹窗离场过渡动画，修复空插槽底栏、安全区/`dvh`、拖拽幽灵传送与 `CreateItemModal` FLIP 时机；消除 `SnapshotModal` 移动端双层 48px 顶栏、清理 4 处工具页残留裸 `:hover`、为 `BookEditModal` 增加异步回填脏标记保护与返回锁双保险、补齐全站 `@keydown.enter` IME 合成态守卫与 `BookSearchSidebar`/`TransferDialog`/`ConflictMergeModal` 并发及未保存保护。
+  - 加固移动端手势陈旧 fling 过滤（90ms）、左抽屉可编辑/横滚起点屏蔽、离场不瞬跳及移动端焦点回弹跳过可编辑节点（防误弹软键盘），统一 `pk-sheet-*` 共享类名前缀与横向安全区；将静态守卫升级为全量 glob + Vue SFC AST 校验，并新增 `AppDialogFrame` / `AppWorkflowShell` / `SettingsTrashPage` 挂载级运行时单测（55 文件 / 337 用例）。
 
 ### 新增与优化（包 1 & 包 2）
 - **双端本机自定义字体（零 CSP 放宽、先校验再落盘）**（`src-tauri/src/storage/font.rs`, `src-tauri/src/commands/font.rs`, `src-tauri/src/{storage/mod,commands/mod,lib}.rs`, `src/stores/ui/{useCustomFont,useAppearanceSettings}.ts`, `src/components/lobby/settings/SettingsEditorPage.vue`, `src/components/lobby/SettingsMePanel.vue`, `src/components/workspace/AssistAppearanceSection.vue`, `src/App.vue`）：
@@ -34,6 +48,7 @@
   - 同步完成提示统一为方向汇总（`同步完成：拉取 N、推送 M`，仅显非零项）；电脑端右上角新增带状态色、旋转动画与冲突/待确认圆点的同步按钮。
 
 ### 变更与废弃原因
+- **移除 `src/components/TrashModal.vue` 及书内重复回收站入口**（`App.vue`, `LobbyView.vue`, `BookWorkspaceView.vue`, `DesktopBookWorkspace.vue`, `MobileBookWorkspace.vue`, `MobileBookHubView.vue`, `MobileChapterEditorView.vue`, `MobileBottomSheet.vue`, `useEditorPreferences.ts`）：原因——回收站属于固定导航目的地而非写作高频动作，统一迁入【我的】→【回收站】原生子页以贯彻三层界面形态规范并消除桌面/移动双形态与书内入口冗余（读取本地快捷工具配置时自动过滤历史 `"trash"` ID 确保升级无报错）。
 - **移除 `src/components/SyncSettingsModal.vue` 悬浮窗**（`App.vue`, `LobbyView.vue`, `SettingsMePanel.vue`, `modalA11yGuard.test.ts`）：原因——原 1,194 行单弹窗承载过多服务器/策略/维护表单，桌面与移动端均过重；迁为原生多级设置页后与现有「设置 / 关于」体验一致且更利于维护。
 - **全站「仅手动同步」统一更名为「手动同步」**（`SettingsSyncPolicyPage.vue`, `useSyncPreviewModal.ts`）：原因——与「自动同步」对仗更简洁直白。
 

@@ -400,7 +400,7 @@ function getInputValue(event: Event): string {
   color: var(--text-primary);
 }
 
-.td-btn-outline:hover:not(:disabled) {
+.td-btn-outline:active:not(:disabled) {
   background: var(--bg-hover);
 }
 
@@ -416,6 +416,12 @@ function getInputValue(event: Event): string {
 
 .hidden-input {
   display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .td-btn-outline:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
 }
 
 @media (max-width: 767px) {

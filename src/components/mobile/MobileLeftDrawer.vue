@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   ArrowLeft,
   ExternalLink,
@@ -17,6 +17,7 @@ import {
 } from "@lucide/vue";
 import CatalogSidebar from "@/components/CatalogSidebar.vue";
 import MoveToVolumeModal from "@/components/catalog/MoveToVolumeModal.vue";
+import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
 import MobileDrawerChapterPreview from "@/components/mobile/MobileDrawerChapterPreview.vue";
 import BookSearchSidebar from "@/components/workspace/BookSearchSidebar.vue";
 import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
@@ -26,12 +27,14 @@ import NoteListSidebar from "@/components/workspace/NoteListSidebar.vue";
 import NoteTabEditor from "@/components/workspace/NoteTabEditor.vue";
 import OutlineListSidebar from "@/components/workspace/OutlineListSidebar.vue";
 import OutlineTabEditor from "@/components/workspace/OutlineTabEditor.vue";
+import { useDrawerSwipeGesture } from "@/composables/useDrawerSwipeGesture";
 import { useContextMenuStore, type ContextMenuEntry } from "@/stores/contextMenu";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore, type BookLeftTool } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { ChapterMeta, SnapshotModalRequest } from "@/types/models";
+import { popDialog, pushDialog, restoreFocusSafely } from "@/utils/dialogStack";
 import { formatErrorMessage } from "@/utils/error";
 
 const emit = defineEmits<{
@@ -127,12 +130,15 @@ async function handleBackFromDrawerDetail() {
   });
 }
 
-async function handleCloseDrawer() {
+async function handleCloseDrawer(): Promise<boolean> {
+  let closed = false;
   await runDrawerNavLocked(async () => {
     const ok = await flushCurrentDrawerDetail();
     if (!ok) return;
     ui.closeMobileLeftDrawer();
+    closed = true;
   });
+  return closed;
 }
 
 const leftTools: Array<{ id: BookLeftTool; label: string; icon: typeof FileText }> = [
@@ -348,37 +354,102 @@ function handleDrawerOpenAppearanceChapter(chapterId: string) {
   ui.openMobileLeftDetail({ kind: "chapter", chapterId });
 }
 
-// Left drawer swipe left to close
-let drawerTouchActive = false;
-let drawerStartX = 0;
-let drawerStartY = 0;
+// Left drawer swipe left to close + dialogStack focus/Escape integration
+const DRAWER_SWIPE_IGNORE_SELECTOR =
+  "input, textarea, select, [contenteditable='true'], .cm-editor, [data-drag-item-id], [role='slider']";
 
-function onDrawerTouchStart(e: TouchEvent) {
-  if (e.touches.length !== 1) return;
-  const t = e.touches[0];
-  drawerTouchActive = true;
-  drawerStartX = t.clientX;
-  drawerStartY = t.clientY;
-}
+const drawerMaskRef = ref<HTMLElement | null>(null);
+const drawerPanelRef = ref<HTMLElement | null>(null);
+let dialogId: number | null = null;
+let previousFocus: HTMLElement | null = null;
 
-function onDrawerTouchMove(e: TouchEvent) {
-  if (!drawerTouchActive || e.touches.length !== 1) return;
-  const t = e.touches[0];
-  const dx = t.clientX - drawerStartX;
-  const dy = t.clientY - drawerStartY;
-  if (Math.abs(dy) > 20 && Math.abs(dy) > Math.abs(dx)) {
-    drawerTouchActive = false;
-    return;
+function hasHorizontalScrollableAncestor(
+  target: HTMLElement | null,
+  boundary: HTMLElement | null,
+): boolean {
+  let el: HTMLElement | null = target;
+  while (el && el !== boundary) {
+    if (el.scrollWidth > el.clientWidth + 1 && el.scrollLeft > 0) {
+      return true;
+    }
+    el = el.parentElement;
   }
-  if (dx < -54 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-    drawerTouchActive = false;
-    void handleCloseDrawer();
-  }
+  return false;
 }
 
-function onDrawerTouchEnd() {
-  drawerTouchActive = false;
+function shouldIgnoreDrawerSwipeStart(event: TouchEvent): boolean {
+  if (ui.mobileLeftDetail) return true;
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (!target) return false;
+  if (target.closest(DRAWER_SWIPE_IGNORE_SELECTOR)) return true;
+  return hasHorizontalScrollableAncestor(target, drawerPanelRef.value);
 }
+
+const {
+  isDragging: isDraggingDrawer,
+  panelStyle: drawerPanelStyle,
+  reset: resetDrawerSwipe,
+  onTouchStart: onDrawerTouchStart,
+  onTouchMove: onDrawerTouchMove,
+  onTouchEnd: onDrawerTouchEnd,
+  onTouchCancel: onDrawerTouchCancel,
+} = useDrawerSwipeGesture({
+  direction: "left",
+  dismissDistancePx: 54,
+  axisRatio: 1.5,
+  shouldIgnoreStart: shouldIgnoreDrawerSwipeStart,
+  onClose: () => {
+    void handleCloseDrawer().then((closed) => {
+      if (!closed) resetDrawerSwipe();
+    });
+  },
+});
+
+function releaseDrawerDialog() {
+  const container = drawerMaskRef.value;
+  const activeInside =
+    container && document.activeElement instanceof HTMLElement
+      ? container.contains(document.activeElement)
+      : false;
+  if (dialogId !== null) {
+    popDialog(dialogId);
+    dialogId = null;
+  }
+  if (activeInside) {
+    restoreFocusSafely(previousFocus, { skipEditable: ui.isMobileViewport });
+  }
+  previousFocus = null;
+}
+
+watch(
+  () => ui.mobileLeftDrawerOpen,
+  (open) => {
+    if (open) {
+      resetDrawerSwipe();
+      if (dialogId !== null) return;
+      previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      dialogId = pushDialog({
+        getContainer: () => drawerMaskRef.value,
+        canClose: () => true,
+        onClose: () => {
+          if (ui.mobileLeftDetail) {
+            void handleBackFromDrawerDetail();
+          } else {
+            void handleCloseDrawer();
+          }
+        },
+      });
+    } else {
+      releaseDrawerDialog();
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  resetDrawerSwipe();
+  releaseDrawerDialog();
+});
 
 async function handleMobileLeftToolClick(tool: BookLeftTool) {
   await runDrawerNavLocked(async () => {
@@ -401,20 +472,26 @@ defineExpose({
 </script>
 
 <template>
-  <Transition name="pk-drawer-left">
+  <Transition name="pk-drawer-left" @after-leave="resetDrawerSwipe">
     <div
       v-if="ui.mobileLeftDrawerOpen"
+      ref="drawerMaskRef"
       role="dialog"
       aria-modal="true"
       aria-label="导航抽屉"
+      tabindex="-1"
       class="mobile-drawer-mask"
       v-backdrop-close="() => void handleCloseDrawer()"
     >
       <aside
+        ref="drawerPanelRef"
         class="mobile-left-drawer"
+        :class="{ dragging: isDraggingDrawer }"
+        :style="drawerPanelStyle"
         @touchstart="onDrawerTouchStart"
         @touchmove="onDrawerTouchMove"
         @touchend="onDrawerTouchEnd"
+        @touchcancel="onDrawerTouchCancel"
       >
         <div class="drawer-stack">
           <!-- Primary List Layer (Always mounted to eliminate blank flicker) -->
@@ -520,21 +597,23 @@ defineExpose({
     </div>
   </Transition>
 
-  <MoveToVolumeModal
-    v-if="moveVolumeChapter"
-    :chapter-title="moveVolumeChapter.title"
-    :current-volume-id="moveVolumeChapter.volumeId"
-    :volumes="ws.orderedVolumes"
-    @close="moveVolumeChapter = null"
-    @select="handleSelectTargetVolume"
-  />
+  <AppDialogPortal>
+    <MoveToVolumeModal
+      v-if="moveVolumeChapter"
+      :chapter-title="moveVolumeChapter.title"
+      :current-volume-id="moveVolumeChapter.volumeId"
+      :volumes="ws.orderedVolumes"
+      @close="moveVolumeChapter = null"
+      @select="handleSelectTargetVolume"
+    />
+  </AppDialogPortal>
 </template>
 
 <style scoped>
 .mobile-drawer-mask {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--z-drawer);
   background: rgba(15, 23, 42, 0.42);
   display: flex;
 }
@@ -548,8 +627,19 @@ defineExpose({
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
+  padding-top: var(--pk-safe-top);
+  padding-bottom: var(--pk-safe-bottom);
+  padding-left: var(--pk-safe-left);
+  touch-action: pan-y;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mobile-left-drawer.dragging {
+  transition: none;
+}
+
+.mobile-drawer-mask.pk-drawer-left-leave-to .mobile-left-drawer {
+  transform: translate3d(-100%, 0, 0) !important;
 }
 
 .drawer-stack {

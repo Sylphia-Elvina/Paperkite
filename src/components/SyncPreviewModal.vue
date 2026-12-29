@@ -12,9 +12,9 @@ import {
   Image,
   Info,
   RefreshCw,
-  X,
 } from "@lucide/vue";
-import AppModalShell from "@/components/common/AppModalShell.vue";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
+import AppWorkflowShell from "@/components/common/AppWorkflowShell.vue";
 import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import {
   actionLabel,
@@ -115,61 +115,42 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <AppModalShell
-    class="preview-mask"
+  <AppWorkflowShell
     aria-label="云端同步变更预览"
+    size="lg"
+    height="tall"
+    :z-index-offset="8"
     :close-disabled="actionBusy"
+    :show-desktop-back="isDetailView"
+    :custom-back="isDetailView"
+    :back-title="isDetailView ? '返回变更列表' : '取消同步'"
+    close-title="取消同步"
     @close="handleHeaderClose"
+    @back="backToList"
   >
-    <div class="preview-card">
-      <!-- Header -->
-      <div class="preview-head">
-        <div class="head-left">
-          <button
-            v-if="isDetailView"
-            type="button"
-            class="icon-back-btn"
-            :disabled="actionBusy"
-            title="返回变更列表"
-            aria-label="返回变更列表"
-            @click="backToList"
-          >
-            <ArrowLeft :size="16" />
-          </button>
-          <CloudDownload v-else :size="17" class="head-icon" />
+    <template #icon>
+      <CloudDownload :size="17" />
+    </template>
 
-          <div class="head-titles">
-            <template v-if="isDetailView && selectedItem">
-              <div class="head-main-title">
-                <span class="action-badge" :class="`action-${displayActionKind(selectedItem.action)}`">
-                  {{ actionLabel(selectedItem.action) }}
-                </span>
-                <span class="title-ellipsis">{{ selectedItem.title }}</span>
-              </div>
-              <div v-if="selectedItem.bookTitle" class="head-sub">
-                {{ selectedItem.bookTitle }} · {{ selectedItem.subtitle ?? selectedItem.relPath }}
-              </div>
-            </template>
-            <template v-else>
-              <div class="head-main-title">云端变更预览确认</div>
-              <div v-if="summary" class="head-sub">
-                共 {{ summary.items.length }} 项云端变更待写入本地（清单版本 rev {{ summary.remoteRev }}）
-              </div>
-            </template>
-          </div>
+    <template #title>
+      <template v-if="isDetailView && selectedItem">
+        <div class="head-main-title">
+          <span class="action-badge" :class="`action-${displayActionKind(selectedItem.action)}`">
+            {{ actionLabel(selectedItem.action) }}
+          </span>
+          <span class="title-ellipsis">{{ selectedItem.title }}</span>
         </div>
-
-        <button
-          type="button"
-          class="close-btn"
-          title="取消同步"
-          aria-label="取消同步"
-          :disabled="actionBusy"
-          @click="handleHeaderClose"
-        >
-          <X :size="16" />
-        </button>
-      </div>
+        <div v-if="selectedItem.bookTitle" class="head-sub">
+          {{ selectedItem.bookTitle }} · {{ selectedItem.subtitle ?? selectedItem.relPath }}
+        </div>
+      </template>
+      <template v-else>
+        <div class="head-main-title">云端变更预览确认</div>
+        <div v-if="summary" class="head-sub">
+          共 {{ summary.items.length }} 项云端变更待写入本地（清单版本 rev {{ summary.remoteRev }}）
+        </div>
+      </template>
+    </template>
 
       <!-- List View -->
       <template v-if="!isDetailView && summary">
@@ -368,121 +349,48 @@ onUnmounted(() => {
       </template>
 
       <!-- Error Banner -->
-      <div v-if="actionError" class="action-error">
-        <AlertCircle :size="14" />
-        <span>{{ actionError }}</span>
+      <div v-if="actionError" class="action-error-wrap">
+        <AppStateNotice variant="error" :message="actionError" compact />
       </div>
 
       <!-- Footer -->
-      <div class="preview-foot">
-        <button
-          type="button"
-          class="secondary-btn"
-          :disabled="actionBusy"
-          @click="handleCancel"
-        >
-          取消
-        </button>
-
-        <div class="foot-right">
+      <template #footer>
+        <div class="preview-foot-bar">
           <button
             type="button"
             class="secondary-btn"
-            :disabled="actionBusy || !summary"
-            @click="handleExportZip"
+            :disabled="actionBusy"
+            @click="handleCancel"
           >
-            <Archive :size="13" />
-            <span>另存云端变更 (.zip)</span>
+            取消
           </button>
-          <button
-            type="button"
-            class="primary-btn"
-            :disabled="actionBusy || !summary"
-            @click="handleApply"
-          >
-            <Check :size="14" />
-            <span>{{ actionBusy ? "处理中…" : "确认应用" }}</span>
-          </button>
+
+          <div class="foot-right">
+            <button
+              type="button"
+              class="secondary-btn"
+              :disabled="actionBusy || !summary"
+              @click="handleExportZip"
+            >
+              <Archive :size="13" />
+              <span>另存云端变更 (.zip)</span>
+            </button>
+            <button
+              type="button"
+              class="primary-btn"
+              :disabled="actionBusy || !summary"
+              @click="handleApply"
+            >
+              <Check :size="14" />
+              <span>{{ actionBusy ? "处理中…" : "确认应用" }}</span>
+            </button>
+          </div>
         </div>
-      </div>
-    </div>
-  </AppModalShell>
+      </template>
+  </AppWorkflowShell>
 </template>
 
 <style scoped>
-.preview-mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 108;
-  padding: 20px;
-}
-
-.preview-card {
-  width: min(760px, 100%);
-  height: min(680px, 90vh);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.preview-head {
-  min-height: 54px;
-  padding: 10px 16px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-chrome);
-  flex-shrink: 0;
-}
-
-.head-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1;
-}
-
-.head-icon {
-  color: var(--accent);
-  flex-shrink: 0;
-}
-
-.icon-back-btn,
-.close-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-  flex-shrink: 0;
-}
-
-.icon-back-btn:hover:not(:disabled),
-.close-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.head-titles {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .head-main-title {
   display: flex;
   align-items: center;
@@ -542,7 +450,7 @@ onUnmounted(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.category-tab:hover {
+.category-tab:active {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -652,7 +560,7 @@ onUnmounted(() => {
   transition: background var(--transition-fast), border-color var(--transition-fast);
 }
 
-.change-row:hover:not(:disabled) {
+.change-row:active:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--border-subtle);
 }
@@ -755,7 +663,7 @@ onUnmounted(() => {
   color: var(--text-primary);
 }
 
-.back-list-btn:hover:not(:disabled) {
+.back-list-btn:active:not(:disabled) {
   background: var(--bg-hover);
 }
 
@@ -884,11 +792,6 @@ onUnmounted(() => {
   transition: background var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
 }
 
-.diff-fold:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .diff-fold:active {
   opacity: 0.85;
 }
@@ -942,27 +845,19 @@ onUnmounted(() => {
   margin-bottom: 0;
 }
 
-.action-error {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 16px;
-  background: rgba(220, 38, 38, 0.1);
-  border-top: 1px solid rgba(220, 38, 38, 0.2);
-  color: var(--status-danger);
-  font-size: 12.5px;
+.action-error-wrap {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
-.preview-foot {
-  padding: 12px 16px;
+.preview-foot-bar {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-chrome);
-  flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .foot-right {
@@ -991,7 +886,7 @@ onUnmounted(() => {
   color: var(--text-primary);
 }
 
-.secondary-btn:hover:not(:disabled) {
+.secondary-btn:active:not(:disabled) {
   background: var(--bg-hover);
 }
 
@@ -1000,7 +895,7 @@ onUnmounted(() => {
   color: #ffffff;
 }
 
-.primary-btn:hover:not(:disabled) {
+.primary-btn:active:not(:disabled) {
   background: var(--accent-hover);
 }
 
@@ -1014,34 +909,42 @@ onUnmounted(() => {
   animation: pk-spin 1s linear infinite;
 }
 
-@media (max-width: 640px) {
-  .preview-mask {
-    padding: 0;
+@media (hover: hover) and (pointer: fine) {
+  .category-tab:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
   }
 
-  .preview-card {
-    width: 100%;
-    height: 100%;
-    max-height: 100%;
-    border-radius: 0;
-    border: none;
+  .change-row:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-subtle);
   }
 
-  .preview-head {
-    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  .back-list-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
   }
 
+  .diff-fold:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .secondary-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .primary-btn:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+}
+
+@media (max-width: 767px) {
   .category-tabs {
     padding: 8px 12px;
   }
 
   .summary-strip {
     padding: 8px 12px;
-  }
-
-  .preview-foot {
-    flex-wrap: wrap;
-    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
   }
 
   .foot-right {
