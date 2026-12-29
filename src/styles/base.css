@@ -259,6 +259,55 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
   transform: scale(0.95) translateY(8px);
 }
 
+/* 4B. Cross-Context Workflow Overlay (Desktop Modal Fade / Mobile Right-In Slide) */
+.pk-workflow-page-enter-active,
+.pk-workflow-page-leave-active {
+  transition: opacity 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-workflow-page-enter-active > *,
+.pk-workflow-page-leave-active > * {
+  will-change: transform, opacity;
+  transition:
+    transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pk-workflow-page-enter-from,
+.pk-workflow-page-leave-to {
+  opacity: 0;
+}
+
+.pk-workflow-page-enter-from > *,
+.pk-workflow-page-leave-to > * {
+  opacity: 0;
+  transform: scale(0.96) translateY(8px);
+}
+
+@media (max-width: 767px) {
+  .pk-workflow-page-enter-active,
+  .pk-workflow-page-leave-active {
+    transition: background-color 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .pk-workflow-page-enter-active > *,
+  .pk-workflow-page-leave-active > * {
+    will-change: transform;
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .pk-workflow-page-enter-from,
+  .pk-workflow-page-leave-to {
+    background-color: rgba(15, 23, 42, 0) !important;
+  }
+
+  .pk-workflow-page-enter-from > *,
+  .pk-workflow-page-leave-to > * {
+    opacity: 1;
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
 /* 5. Bottom Tab & Inline Switch Fade (85ms crisp) */
 .pk-tab-fade-enter-active {
   transition:
@@ -267,6 +316,7 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
 }
 
 .pk-tab-fade-leave-active {
+  pointer-events: none;
   transition: opacity 60ms ease;
 }
 
@@ -483,6 +533,20 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
   text-overflow: ellipsis;
 }
 
+/* ==================== Shared Spinner Utility ==================== */
+@keyframes pk-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.pk-spin {
+  animation: pk-spin 1s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pk-page-forward-enter-active,
   .pk-page-forward-leave-active,
@@ -490,20 +554,41 @@ html[data-paperkite-ime-visible="1"] .pk-ime-hide-bar {
   .pk-page-back-leave-active,
   .pk-drawer-left-enter-active,
   .pk-drawer-left-leave-active,
+  .pk-drawer-left-enter-active .mobile-left-drawer,
+  .pk-drawer-left-leave-active .mobile-left-drawer,
   .pk-sheet-up-enter-active,
   .pk-sheet-up-leave-active,
+  .pk-sheet-up-enter-active .sheet-panel,
+  .pk-sheet-up-leave-active .sheet-panel,
   .pk-modal-enter-active,
   .pk-modal-leave-active,
+  .pk-modal-enter-active > *,
+  .pk-modal-leave-active > *,
+  .pk-workflow-page-enter-active,
+  .pk-workflow-page-leave-active,
+  .pk-workflow-page-enter-active > *,
+  .pk-workflow-page-leave-active > *,
   .pk-tab-fade-enter-active,
   .pk-tab-fade-leave-active,
+  .pk-pop-up-enter-active,
+  .pk-pop-up-leave-active,
   .pk-subslide-enter-active,
   .pk-subslide-leave-active,
   .pk-subslide-back-enter-active,
   .pk-subslide-back-leave-active,
+  .pk-drawer-detail-enter-active,
+  .pk-drawer-detail-leave-active,
+  .pk-collapse-enter-active,
+  .pk-collapse-leave-active,
   .pk-sheet-tab-left-enter-active,
   .pk-sheet-tab-left-leave-active,
   .pk-sheet-tab-right-enter-active,
   .pk-sheet-tab-right-leave-active {
     transition-duration: 1ms !important;
+  }
+
+  .pk-spin,
+  .spin {
+    animation-duration: 12s !important;
   }
 }

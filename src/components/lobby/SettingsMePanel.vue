@@ -75,6 +75,7 @@ const fontOptions: Array<{ value: FontPreset; label: string }> = [
   { value: "sans", label: "系统黑体" },
   { value: "serif", label: "思源宋体" },
   { value: "kai", label: "霞鹜文楷" },
+  { value: "custom", label: "自定义字体" },
 ];
 
 const currentThemeLabel = computed(() => {
@@ -83,9 +84,12 @@ const currentThemeLabel = computed(() => {
   return "极简纯白";
 });
 
-const currentFontLabel = computed(
-  () => fontOptions.find((f) => f.value === ui.typography.fontPreset)?.label ?? "系统黑体",
-);
+const currentFontLabel = computed(() => {
+  if (ui.typography.fontPreset === "custom") {
+    return ui.customFontInfo?.displayName || "自定义字体";
+  }
+  return fontOptions.find((f) => f.value === ui.typography.fontPreset)?.label ?? "系统黑体";
+});
 
 const syncStatusSummary = computed(() => {
   if (!sync.isConfigured) return "尚未配置";
@@ -127,6 +131,11 @@ const subpageTitle = computed(() => {
   }
 });
 
+const meTransitionName = computed(() => {
+  if (!ui.isMobileViewport) return "pk-tab-fade";
+  return ui.meSubpageDirection === "back" ? "pk-page-back" : "pk-page-forward";
+});
+
 function handleBackClick() {
   if (syncSubpageBusy.value || operationLock.isLocked) return;
   ui.goBackMeSubpage();
@@ -162,9 +171,12 @@ async function handleManualSync() {
       <h2>{{ subpageTitle }}</h2>
     </div>
 
-    <div class="me-scroll" :class="{ 'wide-scroll': ui.meSubpage === 'settings-editor' }">
-      <!-- Level 1: Root "Me" View -->
-      <template v-if="ui.meSubpage === 'root'">
+    <div class="me-stage">
+      <Transition :name="meTransitionName">
+        <div :key="ui.meSubpage" class="me-pane">
+          <div class="me-scroll" :class="{ 'wide-scroll': ui.meSubpage === 'settings-editor' }">
+            <!-- Level 1: Root "Me" View -->
+            <template v-if="ui.meSubpage === 'root'">
         <!-- Author Display Card -->
         <section class="card profile-display-card">
           <div class="profile-display-left">
@@ -190,7 +202,14 @@ async function handleManualSync() {
 
         <!-- High-Frequency Entry List -->
         <section class="menu-card">
-          <div class="entry-row clickable" @click="ui.meSubpage = 'sync'">
+          <div
+            class="entry-row clickable"
+            role="button"
+            tabindex="0"
+            @click="ui.navigateMeSubpage('sync')"
+            @keydown.enter.prevent="ui.navigateMeSubpage('sync')"
+            @keydown.space.prevent="ui.navigateMeSubpage('sync')"
+          >
             <div class="entry-icon tint-blue">
               <Cloud :size="17" />
             </div>
@@ -252,7 +271,7 @@ async function handleManualSync() {
 
         <!-- Settings & About Main Entries -->
         <section class="menu-card">
-          <button class="entry-row" @click="ui.meSubpage = 'settings'">
+          <button class="entry-row" @click="ui.navigateMeSubpage('settings')">
             <div class="entry-icon tint-indigo">
               <Settings :size="17" />
             </div>
@@ -265,7 +284,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="ui.meSubpage = 'about'">
+          <button class="entry-row" @click="ui.navigateMeSubpage('about')">
             <div class="entry-icon tint-slate">
               <Info :size="17" />
             </div>
@@ -281,7 +300,7 @@ async function handleManualSync() {
       <!-- Level 2: Settings Category List -->
       <template v-else-if="ui.meSubpage === 'settings'">
         <section class="menu-card">
-          <button class="entry-row" @click="ui.meSubpage = 'settings-appearance'">
+          <button class="entry-row" @click="ui.navigateMeSubpage('settings-appearance')">
             <div class="entry-icon tint-indigo">
               <Palette :size="17" />
             </div>
@@ -294,7 +313,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="ui.meSubpage = 'settings-editor'">
+          <button class="entry-row" @click="ui.navigateMeSubpage('settings-editor')">
             <div class="entry-icon tint-blue">
               <Type :size="17" />
             </div>
@@ -311,7 +330,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="ui.meSubpage = 'settings-numbering'">
+          <button class="entry-row" @click="ui.navigateMeSubpage('settings-numbering')">
             <div class="entry-icon tint-amber">
               <Hash :size="17" />
             </div>
@@ -327,7 +346,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="ui.meSubpage = 'settings-storage'">
+          <button class="entry-row" @click="ui.navigateMeSubpage('settings-storage')">
             <div class="entry-icon tint-slate">
               <HardDrive :size="17" />
             </div>
@@ -344,7 +363,10 @@ async function handleManualSync() {
       <SettingsAppearancePage v-else-if="ui.meSubpage === 'settings-appearance'" />
 
       <!-- Level 3B: Editor & Typography -->
-      <SettingsEditorPage v-else-if="ui.meSubpage === 'settings-editor'" />
+      <SettingsEditorPage
+        v-else-if="ui.meSubpage === 'settings-editor'"
+        @busy-change="syncSubpageBusy = $event"
+      />
 
       <!-- Level 3C: Catalog Auto-Numbering -->
       <SettingsNumberingPage v-else-if="ui.meSubpage === 'settings-numbering'" />
@@ -373,8 +395,11 @@ async function handleManualSync() {
         @busy-change="syncSubpageBusy = $event"
       />
 
-      <!-- Level 2B: About -->
-      <SettingsAboutPage v-else-if="ui.meSubpage === 'about'" :app-info="props.appInfo" />
+            <!-- Level 2B: About -->
+            <SettingsAboutPage v-else-if="ui.meSubpage === 'about'" :app-info="props.appInfo" />
+          </div>
+        </div>
+      </Transition>
     </div>
 
     <AuthorProfileModal v-if="showProfileModal" @close="showProfileModal = false" />
@@ -411,10 +436,6 @@ async function handleManualSync() {
   color: var(--text-primary);
 }
 
-.back-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
 .back-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -427,9 +448,21 @@ async function handleManualSync() {
   color: var(--text-primary);
 }
 
-.me-scroll {
+.me-stage {
+  position: relative;
   flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.me-pane {
+  position: absolute;
+  inset: 0;
   overflow-y: auto;
+  background: var(--bg-canvas);
+}
+
+.me-scroll {
   padding: 6px 28px 40px;
   display: flex;
   flex-direction: column;
@@ -529,9 +562,20 @@ async function handleManualSync() {
   background: var(--bg-subtle);
 }
 
-.mini-icon-btn:hover:not(:disabled) {
+.mini-icon-btn:active:not(:disabled) {
   background: var(--bg-active);
   color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .back-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .mini-icon-btn:hover:not(:disabled) {
+    background: var(--bg-active);
+    color: var(--accent);
+  }
 }
 
 @media (max-width: 767px) {

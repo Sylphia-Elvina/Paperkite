@@ -403,8 +403,14 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 
-.danger-btn:hover:not(:disabled) {
+.danger-btn:active:not(:disabled) {
   opacity: 0.92;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .danger-btn:hover:not(:disabled) {
+    opacity: 0.92;
+  }
 }
 
 .danger-btn:disabled {

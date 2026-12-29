@@ -167,7 +167,13 @@ pub fn run() {
             commands::write_client_log,
             commands::get_log_info,
             commands::clear_logs,
-            commands::open_logs_folder
+            commands::open_logs_folder,
+            commands::get_custom_font_info,
+            commands::pick_custom_font_candidate,
+            commands::read_custom_font_bytes,
+            commands::commit_custom_font_import,
+            commands::discard_custom_font_import,
+            commands::clear_custom_font
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperkite application");

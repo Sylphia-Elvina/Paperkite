@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import { Check, ChevronDown } from "@lucide/vue";
+import { computeSelectMenuStyle } from "./appSelectPosition";
 
 export interface AppSelectOption {
   value: string;
   label: string;
   hint?: string;
+  description?: string;
 }
 
 const props = withDefaults(
@@ -14,10 +16,14 @@ const props = withDefaults(
     options: AppSelectOption[];
     placeholder?: string;
     disabled?: boolean;
+    ariaLabel?: string;
+    ariaLabelledby?: string;
   }>(),
   {
     placeholder: "请选择",
     disabled: false,
+    ariaLabel: undefined,
+    ariaLabelledby: undefined,
   },
 );
 
@@ -27,7 +33,7 @@ const emit = defineEmits<{
 
 const open = ref(false);
 const highlightedIndex = ref(-1);
-const listboxId = `app-select-listbox-${Math.random().toString(36).slice(2, 9)}`;
+const listboxId = `app-select-listbox-${useId()}`;
 const triggerRef = ref<HTMLButtonElement | null>(null);
 const menuRef = ref<HTMLElement | null>(null);
 const menuStyle = ref<Record<string, string>>({});
@@ -49,29 +55,38 @@ function scrollHighlightedIntoView() {
   optEl?.scrollIntoView({ block: "nearest" });
 }
 
+const hasDescriptions = computed(() => props.options.some((opt) => Boolean(opt.description)));
+
 function updatePosition() {
   const el = triggerRef.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();
-  const margin = 8;
-  const gap = 4;
-  const spaceBelow = window.innerHeight - rect.bottom - margin;
-  const spaceAbove = rect.top - margin;
-  const maxAllowed = 260;
-  const openUpward = spaceBelow < 160 && spaceAbove > spaceBelow;
-  const available = Math.max(120, Math.min(maxAllowed, (openUpward ? spaceAbove : spaceBelow) - gap));
+  menuStyle.value = computeSelectMenuStyle({
+    rect,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    hasDescription: hasDescriptions.value,
+  });
+}
 
-  const style: Record<string, string> = {
-    left: `${Math.max(margin, Math.min(rect.left, window.innerWidth - rect.width - margin))}px`,
-    width: `${rect.width}px`,
-    maxHeight: `${available}px`,
-  };
-  if (openUpward) {
-    style.bottom = `${window.innerHeight - rect.top + gap}px`;
-  } else {
-    style.top = `${rect.bottom + gap}px`;
-  }
-  menuStyle.value = style;
+let listenersAttached = false;
+
+function attachWindowListeners() {
+  if (listenersAttached) return;
+  listenersAttached = true;
+  window.addEventListener("pointerdown", onOutsidePointerDown, true);
+  window.addEventListener("keydown", onKeydown, true);
+  window.addEventListener("resize", closeMenu);
+  window.addEventListener("scroll", updatePosition, true);
+}
+
+function detachWindowListeners() {
+  if (!listenersAttached) return;
+  listenersAttached = false;
+  window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+  window.removeEventListener("keydown", onKeydown, true);
+  window.removeEventListener("resize", closeMenu);
+  window.removeEventListener("scroll", updatePosition, true);
 }
 
 async function openMenu() {
@@ -80,23 +95,27 @@ async function openMenu() {
   const selectedIdx = props.options.findIndex((opt) => opt.value === props.modelValue);
   highlightedIndex.value = selectedIdx >= 0 ? selectedIdx : props.options.length > 0 ? 0 : -1;
   updatePosition();
+  attachWindowListeners();
   await nextTick();
+  if (!open.value) return;
   scrollHighlightedIntoView();
-  window.addEventListener("pointerdown", onOutsidePointerDown, true);
-  window.addEventListener("keydown", onKeydown, true);
-  window.addEventListener("resize", closeMenu);
-  window.addEventListener("scroll", updatePosition, true);
 }
 
 function closeMenu() {
+  detachWindowListeners();
   if (!open.value) return;
   open.value = false;
   highlightedIndex.value = -1;
-  window.removeEventListener("pointerdown", onOutsidePointerDown, true);
-  window.removeEventListener("keydown", onKeydown, true);
-  window.removeEventListener("resize", closeMenu);
-  window.removeEventListener("scroll", updatePosition, true);
 }
+
+watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) {
+      closeMenu();
+    }
+  },
+);
 
 function toggleMenu() {
   if (open.value) {
@@ -107,6 +126,7 @@ function toggleMenu() {
 }
 
 function selectValue(val: string, restoreFocus = false) {
+  if (props.disabled) return;
   emit("update:modelValue", val);
   closeMenu();
   if (restoreFocus) {
@@ -137,6 +157,10 @@ function onKeydown(event: KeyboardEvent) {
     event.stopPropagation();
     closeMenu();
     triggerRef.value?.focus();
+    return;
+  }
+  if (event.key === "Tab") {
+    closeMenu();
     return;
   }
   const len = props.options.length;
@@ -180,9 +204,12 @@ onBeforeUnmount(() => {
   <button
     ref="triggerRef"
     type="button"
+    role="combobox"
     class="app-select-trigger"
     :class="{ open, disabled }"
     :disabled="disabled"
+    :aria-label="ariaLabel"
+    :aria-labelledby="ariaLabelledby"
     :aria-expanded="open"
     :aria-controls="open ? listboxId : undefined"
     :aria-activedescendant="activeDescendantId"
@@ -213,12 +240,19 @@ onBeforeUnmount(() => {
         type="button"
         role="option"
         class="app-select-opt"
-        :class="{ active: opt.value === modelValue, highlighted: idx === highlightedIndex }"
+        :class="{
+          active: opt.value === modelValue,
+          highlighted: idx === highlightedIndex,
+          'has-desc': Boolean(opt.description),
+        }"
         :aria-selected="opt.value === modelValue"
         @mouseenter="highlightedIndex = idx"
         @click="selectValue(opt.value, true)"
       >
-        <span class="opt-label">{{ opt.label }}</span>
+        <span class="opt-main">
+          <span class="opt-label">{{ opt.label }}</span>
+          <span v-if="opt.description" class="opt-desc">{{ opt.description }}</span>
+        </span>
         <span v-if="opt.hint" class="opt-hint">{{ opt.hint }}</span>
         <Check v-if="opt.value === modelValue" :size="14" class="opt-check" />
       </button>
@@ -244,8 +278,10 @@ onBeforeUnmount(() => {
   transition: border-color var(--transition-fast), background var(--transition-fast);
 }
 
-.app-select-trigger:hover:not(:disabled) {
-  border-color: var(--text-muted);
+@media (hover: hover) and (pointer: fine) {
+  .app-select-trigger:hover:not(:disabled) {
+    border-color: var(--text-muted);
+  }
 }
 
 .app-select-trigger.open,
@@ -286,7 +322,7 @@ onBeforeUnmount(() => {
 <style>
 .app-select-dropdown {
   position: fixed;
-  z-index: 320;
+  z-index: var(--z-popover-select);
   overflow-y: auto;
   padding: 4px;
   border-radius: var(--radius-md);
@@ -313,9 +349,18 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.app-select-opt:hover,
+.app-select-opt.has-desc {
+  padding: 8px 10px;
+}
+
 .app-select-opt.highlighted {
   background: var(--bg-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .app-select-opt:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .app-select-opt.active {
@@ -324,12 +369,35 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-.app-select-opt .opt-label {
+.app-select-opt .opt-main {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.app-select-opt .opt-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.app-select-opt.has-desc .opt-label {
+  font-weight: 500;
+}
+
+.app-select-opt .opt-desc {
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--text-muted);
+  white-space: normal;
+  word-break: break-word;
+}
+
+.app-select-opt.active .opt-desc {
+  color: var(--text-secondary);
 }
 
 .app-select-opt .opt-hint {

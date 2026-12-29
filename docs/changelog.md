@@ -5,9 +5,20 @@
 
 ---
 
-## 2026-12-29 — 未发布变更（WebDAV 多级设置页、云端清空修复、预览页重构与细节收口）
+## 2026-12-29 — 未发布变更（基础设施升级、设置页下拉行、多级页过渡、双端本机自定义字体与 WebDAV 体验升级）
 
-### 缺陷修复
+### 新增与优化（包 1 & 包 2）
+- **双端本机自定义字体（零 CSP 放宽、先校验再落盘）**（`src-tauri/src/storage/font.rs`, `src-tauri/src/commands/font.rs`, `src-tauri/src/{storage/mod,commands/mod,lib}.rs`, `src/stores/ui/{useCustomFont,useAppearanceSettings}.ts`, `src/components/lobby/settings/SettingsEditorPage.vue`, `src/components/lobby/SettingsMePanel.vue`, `src/components/workspace/AssistAppearanceSection.vue`, `src/App.vue`）：
+  - 新增 6 个自定义字体 IPC（IPC 总数增至 102，废弃中间态直写命令 `import_custom_font`）：`get_custom_font_info`、`pick_custom_font_candidate`、`read_custom_font_bytes`（支持按 `token` 读取内存候选或已落盘字体，走 `tauri::ipc::Response` 原始二进制直传）、`commit_custom_font_import`、`discard_custom_font_import`、`clear_custom_font`；字体存放于 `<appDataDir>/fonts/`，严格隔离于工作区与 WebDAV 同步，启动后台清扫顺带回收其超时 `.tmp`。
+  - 后端强制校验 `.ttf`/`.otf`/`.woff2` 魔术字节、SFNT/WOFF2 表头结构与 `32 MiB` 上限；采用「内存候选 + 前端 `FontFace.load()` 验证通过后再提交」与版本化文件名 `custom-font-<ulid>.<ext>` 两阶段原子落盘（写新文件 → 原子提交 `meta.json` → 删旧文件），无需备份回滚即可确保损坏字体或写入异常绝不破坏已生效旧字体；Android 复用 SAF 暂存（补全 `font/sfnt` 等 MIME）并经 RAII 守卫在任意路径下立即清理。
+  - 前端将自定义字体状态独立拆出为 `useCustomFont.ts`（带 `seq` 竞态防回写与运行期缺失自愈）；排版设置页在正文字体下方常驻「导入本机字体」行（已导入时提供「更换字体」与「删除」），仅导入成功后才在正文字体下拉框与写作快捷外观栏显示「自定义字体」。
+- **全站安全区与层级 Token、通用展示原语、7 项设置下拉升级与【我的】多级过渡动画**（`src/styles/{tokens,base}.css`, `src/components/common/{AppSelect,appSelectPosition,AppStateNotice,AppConfirmDialog}.vue/.ts`, `src/components/lobby/{StatsOverviewPanel,SettingsMePanel}.vue`, `src/components/lobby/settings/{settingsShared.css,SettingsSelectRow,SettingsSwitchRow,SettingsSyncPage,SettingsSyncPolicyPage,SettingsSyncServerPage,SettingsSyncMaintenancePage,SettingsAppearancePage,SettingsEditorPage,SettingsNumberingPage}.vue`, `src/stores/ui/useSidebarViewState.ts`）：
+  - 补全 `--pk-safe-top/bottom`、统一 `--z-*` 浮层层级表（`AppConfirmDialog` 同步切至 `--z-confirm` 避免与 `--z-popover-select` 同级冲突）、共享 `@keyframes pk-spin`（清理 8 处重复定义）与 `.pk-workflow-page-*` / `prefers-reduced-motion` 规则。
+  - 新增 `AppStateNotice`、`SettingsSelectRow`、`SettingsSwitchRow`；增强 `AppSelect` 支持 `description` 两行排布、窄屏右对齐展开钳制（≤260px）、`combobox` 无障碍关联、同步监听器防泄漏及 `Tab` / `disabled` 自动关闭。
+  - 将 7 项指定设置（同步模式、正文字体、作用文档、段落空行、分卷/章节/跨分卷编号）统一升级为「左主副标题 + 右下拉框」并保留动态规则/预览说明；为【我的】多级子页接入 `navigateMeSubpage`、`meSubpageDirection` 与双端过渡动画（移动端视差左右滑动 / 桌面端 85ms 淡入）。
+- **缺陷修复（包 1 & 包 2 审查收口，详见 `docs/fix1.md`）**：移除「数据」页冗余刷新按钮并区分加载态与空态；全量收敛设置域与确认弹窗 `:hover` 至 `@media (hover: hover) and (pointer: fine)`，根除 Android 触屏高亮粘滞；修复移动端 `.pk-workflow-page-*` 过渡时长倒挂与减弱动态效果漏覆盖问题。
+
+### 缺陷修复（WebDAV 与工作区收口）
 - **修复 WebDAV「清空云端数据」在坚果云报 403**（`src-tauri/src/sync/webdav.rs`）：保留云端同步根目录壳子（兼容坚果云对顶层同步目录的 `DELETE` 限制），通过 `PROPFIND Depth: 1` 动态枚举并清空全部子项且固定将 `sync-manifest.json` 排最后删除；根层直接子项及子目录整删被拒（`403/405/409/423`）触发的递归兜底均在删除该层前校验 300 项数量上限与 12 层深度上限以防误清与限流；补齐严格路径前缀守卫与本地 `TcpListener` 回归单测。
 - **修复 `.zip` 书包导入与快照恢复后封面需重启才显示**（`src/stores/workspace.ts`, `src/components/transfer/TransferDialog.vue`, `src/stores/modalLauncher.ts`, `src/stores/workspace.test.ts`）：导入 `.zip` 与快照恢复刷新工作区后立即同步调用 `ws.refreshBookCovers()`；为 `refreshBookCovers` 增加并发 `coverRefreshSeq` 守卫并在 `deleteBook` 成功后同步作废在飞刷新与清理封面缓存。
 - **修复移动端/窄视口报错条与 Toast 挤压变窄**（`src/App.vue`, `src-tauri/src/sync/{engine,preview}.rs`）：消除 `.error-banner` 与移动端 `.toast-banner` 的 `left: 50%; transform: translateX(-50%)` 窄条挤压，改为左右对称撑开并补齐长文换行；统一 `engine.rs` 与 `preview.rs` 的云端为空护栏引导文案。

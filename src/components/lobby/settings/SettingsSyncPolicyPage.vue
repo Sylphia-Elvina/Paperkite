@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { AlertCircle } from "@lucide/vue";
-import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
+import type { AppSelectOption } from "@/components/common/AppSelect.vue";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
+import SettingsSelectRow from "@/components/lobby/settings/SettingsSelectRow.vue";
+import SettingsSwitchRow from "@/components/lobby/settings/SettingsSwitchRow.vue";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -27,9 +29,23 @@ const hasUserEdited = ref(false);
 const actionError = ref<string | null>(null);
 
 const syncModeOptions: AppSelectOption[] = [
-  { value: "auto", label: "自动同步", hint: "启动拉取，停笔/切页/退出自动推送" },
-  { value: "manual", label: "手动同步", hint: "仅在点击同步按钮时执行" },
+  {
+    value: "auto",
+    label: "自动同步",
+    description: "启动拉取，停笔、切页与退出时自动推送",
+  },
+  {
+    value: "manual",
+    label: "手动同步",
+    description: "不产生后台自动请求，仅在点击同步按钮时执行",
+  },
 ];
+
+const syncModeDescription = computed(() =>
+  autoSync.value
+    ? "启动拉取、切换/关闭章节或书籍且有改动时推送，并在离开应用前兜底同步。"
+    : "不产生任何后台自动请求，仅在手动点击同步按钮时执行同步。",
+);
 
 const syncModeValue = computed({
   get: () => (autoSync.value ? "auto" : "manual"),
@@ -179,96 +195,66 @@ onMounted(async () => {
 <template>
   <section class="card">
     <fieldset class="form-grid" :disabled="saving">
-      <div class="toggle-row">
-        <div class="toggle-copy">
-          <span class="toggle-title">启用 WebDAV 云同步</span>
-          <span class="toggle-sub">开启后通过您自己的 WebDAV 网盘跨设备增量同步作品</span>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          :aria-checked="enabled"
-          aria-label="启用 WebDAV 云同步"
-          class="pk-switch"
-          :class="{ on: enabled }"
-          @click="
-            markEdited();
-            enabled = !enabled;
-          "
-        >
-          <span class="pk-switch-thumb" />
-        </button>
-      </div>
+      <SettingsSwitchRow
+        label="启用 WebDAV 云同步"
+        description="开启后通过您自己的 WebDAV 网盘跨设备增量同步作品"
+        :model-value="enabled"
+        :disabled="saving"
+        @update:model-value="
+          markEdited();
+          enabled = $event;
+        "
+      />
 
-      <div v-if="enabled && !hasServerConfigured" class="inline-notice">
-        <span>尚未完成服务器与账号配置，请先前往配置并保存。</span>
-        <button type="button" class="link-btn" @click="ui.meSubpage = 'sync-server'">
-          前往配置
-        </button>
-      </div>
+      <AppStateNotice
+        v-if="enabled && !hasServerConfigured"
+        variant="warn"
+        compact
+        message="尚未完成服务器与账号配置，请先前往配置并保存。"
+      >
+        <template #action>
+          <button type="button" class="link-btn" @click="ui.navigateMeSubpage('sync-server')">
+            前往配置
+          </button>
+        </template>
+      </AppStateNotice>
 
       <div class="row-divider" />
 
-      <div class="toggle-row">
-        <div class="toggle-copy">
-          <span class="toggle-title">云端变更落盘前弹窗预览确认</span>
-          <span class="toggle-sub">
-            检测到云端有修改、新增或删除将写入本机时，先展示差异列表确认后再落盘；仅本地上传静默完成，写作中途后台检测仅在状态栏提醒。
-          </span>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          :aria-checked="confirmBeforePull"
-          aria-label="云端变更落盘前弹窗预览确认"
-          class="pk-switch"
-          :class="{ on: confirmBeforePull }"
-          @click="
-            markEdited();
-            confirmBeforePull = !confirmBeforePull;
-          "
-        >
-          <span class="pk-switch-thumb" />
-        </button>
-      </div>
+      <SettingsSwitchRow
+        label="云端变更落盘前弹窗预览确认"
+        description="检测到云端有修改、新增或删除将写入本机时，先展示差异列表确认后再落盘；仅本地上传静默完成，写作中途后台检测仅在状态栏提醒。"
+        :model-value="confirmBeforePull"
+        :disabled="saving"
+        @update:model-value="
+          markEdited();
+          confirmBeforePull = $event;
+        "
+      />
 
       <div class="row-divider" />
 
-      <div class="field">
-        <label>同步模式</label>
-        <AppSelect v-model="syncModeValue" :options="syncModeOptions" :disabled="saving" />
-        <span class="field-hint">
-          {{
-            autoSync
-              ? "自动模式：启动拉取、切换/关闭章节或书籍且有改动时推送，并在离开应用前兜底同步（Windows 关闭软件前 / Android 切后台前）。"
-              : "手动模式：不产生任何后台自动请求，仅在您点击同步按钮时执行同步。"
-          }}
-        </span>
-      </div>
+      <SettingsSelectRow
+        v-model="syncModeValue"
+        label="同步模式"
+        :description="syncModeDescription"
+        :options="syncModeOptions"
+        :disabled="saving"
+      />
 
       <div v-if="autoSync" class="auto-subbox">
-        <div class="toggle-row">
-          <div class="toggle-copy">
-            <span class="toggle-title">打字停笔时自动同步</span>
-            <span class="toggle-sub">关闭后仅在切换章节/书籍与退出软件时推送，更省请求配额</span>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            :aria-checked="syncOnTyping"
-            aria-label="打字停笔时自动同步"
-            class="pk-switch"
-            :class="{ on: syncOnTyping }"
-            @click="
-              markEdited();
-              syncOnTyping = !syncOnTyping;
-            "
-          >
-            <span class="pk-switch-thumb" />
-          </button>
-        </div>
+        <SettingsSwitchRow
+          label="打字停笔时自动同步"
+          description="关闭后仅在切换章节/书籍与退出软件时推送，更省请求配额"
+          :model-value="syncOnTyping"
+          :disabled="saving"
+          @update:model-value="
+            markEdited();
+            syncOnTyping = $event;
+          "
+        />
 
-        <div class="field-row">
+        <div class="field-row" :class="{ single: !syncOnTyping }">
           <div v-if="syncOnTyping" class="field">
             <label for="sync-debounce-secs">停笔防抖延迟（秒，默认 15）</label>
             <input
@@ -295,10 +281,7 @@ onMounted(async () => {
       </div>
     </fieldset>
 
-    <div v-if="actionError" class="result-banner err">
-      <AlertCircle :size="14" class="banner-icon" />
-      <span>{{ actionError }}</span>
-    </div>
+    <AppStateNotice v-if="actionError" variant="error" compact :message="actionError" />
 
     <div class="footer-actions">
       <button
@@ -324,59 +307,23 @@ onMounted(async () => {
   gap: 14px;
 }
 
-.toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.toggle-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.toggle-title {
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.toggle-sub {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-.inline-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 11px;
-  border-radius: var(--radius-sm);
-  background: rgba(245, 158, 11, 0.12);
-  color: var(--status-warn);
-  font-size: 12px;
-}
-
 .link-btn {
   font-size: 12px;
   font-weight: 600;
   color: var(--accent);
+  white-space: nowrap;
 }
 
-.link-btn:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .link-btn:hover {
+    text-decoration: underline;
+  }
 }
 
 .row-divider {
   height: 1px;
   background: var(--border-subtle);
+  margin: 0;
 }
 
 .field {
@@ -407,12 +354,6 @@ onMounted(async () => {
   border-color: var(--accent);
 }
 
-.field-hint {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
 .auto-subbox {
   padding: 12px 14px;
   border-radius: var(--radius-sm);
@@ -427,6 +368,10 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+.field-row.single {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .footer-actions {

@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod content;
+pub mod font;
 pub mod search;
 pub mod snapshot;
 pub mod sync;
@@ -14,6 +15,7 @@ use crate::error::PaperkiteResult;
 
 pub use catalog::*;
 pub use content::*;
+pub use font::*;
 pub use search::*;
 pub use snapshot::*;
 pub use sync::*;

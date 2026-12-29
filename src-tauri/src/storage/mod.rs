@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod entity;
+pub mod font;
 pub mod note;
 pub mod outline;
 pub mod snapshot;
@@ -78,13 +79,32 @@ impl WorkspaceStore {
     }
 
     /// Recursively removes stale dot-prefixed `.tmp` files (e.g. `.*.tmp`) left behind
-    /// by interrupted atomic writes inside the workspace root.
+    /// by interrupted atomic writes inside the workspace root and local fonts directory.
     pub fn sweep_stale_temp_files(&self, max_age: std::time::Duration) -> usize {
-        sweep_stale_temp_files_in_dir(&self.root, 0, std::time::SystemTime::now(), max_age)
+        let now = std::time::SystemTime::now();
+        let mut removed = sweep_stale_temp_files_in_dir(&self.root, 0, now, max_age);
+        let fonts_dir = self.fonts_dir();
+        if fonts_dir != self.root && fonts_dir.is_dir() {
+            removed += sweep_stale_temp_files_in_dir(&fonts_dir, 0, now, max_age);
+        }
+        removed
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Resolves `<appDataRoot>` (parent of `<appDataRoot>/workspace`).
+    pub fn app_data_root(&self) -> PathBuf {
+        self.root
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.root.clone())
+    }
+
+    /// Local-only custom font directory `<appDataRoot>/fonts/` (strictly isolated from workspace sync).
+    pub fn fonts_dir(&self) -> PathBuf {
+        self.app_data_root().join("fonts")
     }
 
     pub fn workspace_index_path(&self) -> PathBuf {

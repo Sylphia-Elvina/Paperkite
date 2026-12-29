@@ -627,3 +627,30 @@ export interface StartupStatus {
   canRebuildIndex: boolean;
   workspacePath: string;
 }
+
+export type CustomFontFormat = "ttf" | "otf" | "woff2";
+
+export interface CustomFontInfo {
+  schemaVersion: number;
+  displayName: string;
+  fileName: string;
+  format: CustomFontFormat;
+  sizeBytes: number;
+  updatedAt: string;
+  extensions?: Record<string, unknown>;
+}
+
+export interface PickCustomFontCandidateResult {
+  picked: boolean;
+  cancelled: boolean;
+  token: string | null;
+  displayName: string | null;
+  format: CustomFontFormat | null;
+  sizeBytes: number | null;
+}
+
+export interface ImportCustomFontResult {
+  imported: boolean;
+  cancelled: boolean;
+  info: CustomFontInfo | null;
+}

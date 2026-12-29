@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
+import type { AppSelectOption } from "@/components/common/AppSelect.vue";
+import SettingsSelectRow from "@/components/lobby/settings/SettingsSelectRow.vue";
 import { useUiStore } from "@/stores/ui";
 import {
   CHAPTER_STYLE_OPTIONS,
   COUNT_MODE_OPTIONS,
   VOLUME_STYLE_OPTIONS,
   formatNumberingPreview,
+  type ChapterCountMode,
+  type NumberingStyle,
 } from "@/utils/numbering";
 
 const ui = useUiStore();
@@ -26,6 +29,47 @@ const chapterStyleOptions = computed<AppSelectOption[]>(() =>
     hint: opt.sample,
   })),
 );
+
+const countModeOptions = computed<AppSelectOption[]>(() =>
+  COUNT_MODE_OPTIONS.map((mode) => ({
+    value: mode.value,
+    label: mode.label,
+    description: mode.desc,
+  })),
+);
+
+const volumeStyleValue = computed({
+  get: () => ui.numbering.volumeStyle,
+  set: (val: string) => {
+    ui.numbering.volumeStyle = val as NumberingStyle;
+  },
+});
+
+const chapterStyleValue = computed({
+  get: () => ui.numbering.chapterStyle,
+  set: (val: string) => {
+    ui.numbering.chapterStyle = val as NumberingStyle;
+  },
+});
+
+const countModeValue = computed({
+  get: () => ui.numbering.chapterCountMode,
+  set: (val: string) => {
+    ui.numbering.chapterCountMode = val as ChapterCountMode;
+  },
+});
+
+const volumePreviewDesc = computed(
+  () => `当前预览：${formatNumberingPreview("volume", ui.numbering.volumeStyle)}`,
+);
+
+const chapterPreviewDesc = computed(
+  () => `当前预览：${formatNumberingPreview("chapter", ui.numbering.chapterStyle)}`,
+);
+
+const activeCountModeDesc = computed(
+  () => COUNT_MODE_OPTIONS.find((m) => m.value === ui.numbering.chapterCountMode)?.desc ?? "",
+);
 </script>
 
 <template>
@@ -37,90 +81,45 @@ const chapterStyleOptions = computed<AppSelectOption[]>(() =>
       </div>
     </div>
 
-    <div class="numbering-grid">
-      <div class="field">
-        <span>分卷编号格式（预览：{{ formatNumberingPreview("volume", ui.numbering.volumeStyle) }}）</span>
-        <AppSelect v-model="ui.numbering.volumeStyle" :options="volumeStyleOptions" />
-      </div>
+    <div class="numbering-list">
+      <SettingsSelectRow
+        v-model="volumeStyleValue"
+        label="分卷编号格式"
+        :description="volumePreviewDesc"
+        :options="volumeStyleOptions"
+      />
 
-      <div class="field">
-        <span>章节编号格式（预览：{{ formatNumberingPreview("chapter", ui.numbering.chapterStyle) }}）</span>
-        <AppSelect v-model="ui.numbering.chapterStyle" :options="chapterStyleOptions" />
-      </div>
-    </div>
+      <div class="settings-divider" />
 
-    <div class="count-mode-row">
-      <button
-        v-for="mode in COUNT_MODE_OPTIONS"
-        :key="mode.value"
-        class="mode-card"
-        :class="{ active: ui.numbering.chapterCountMode === mode.value }"
-        @click="ui.numbering.chapterCountMode = mode.value"
-      >
-        <strong>{{ mode.label }}</strong>
-        <span>{{ mode.desc }}</span>
-      </button>
+      <SettingsSelectRow
+        v-model="chapterStyleValue"
+        label="章节编号格式"
+        :description="chapterPreviewDesc"
+        :options="chapterStyleOptions"
+      />
+
+      <div class="settings-divider" />
+
+      <SettingsSelectRow
+        v-model="countModeValue"
+        label="跨分卷章节编号"
+        :description="activeCountModeDesc"
+        :options="countModeOptions"
+      />
     </div>
   </section>
 </template>
 
 <style scoped src="./settingsShared.css"></style>
 <style scoped>
-.numbering-grid,
-.count-mode-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 16px;
-}
-
-.field {
+.numbering-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 12px;
-  color: var(--text-secondary);
+  gap: 14px;
 }
 
-.select-input {
-  padding: 7px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-size: 13px;
-}
-
-.mode-card {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  text-align: left;
-}
-
-.mode-card.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.mode-card strong {
-  font-size: 12.5px;
-  color: var(--text-primary);
-}
-
-.mode-card span {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  line-height: 1.4;
-}
-
-@media (max-width: 767px) {
-  .numbering-grid,
-  .count-mode-row {
-    grid-template-columns: 1fr;
-  }
+.settings-divider {
+  height: 1px;
+  background: var(--border-subtle);
 }
 </style>

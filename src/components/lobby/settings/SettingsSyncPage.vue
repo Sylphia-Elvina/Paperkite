@@ -155,7 +155,7 @@ onMounted(async () => {
 
   <!-- Three Parallel Subpage Entries -->
   <section class="menu-card">
-    <button type="button" class="entry-row" @click="ui.meSubpage = 'sync-server'">
+    <button type="button" class="entry-row" @click="ui.navigateMeSubpage('sync-server')">
       <div class="entry-icon tint-blue">
         <Server :size="17" />
       </div>
@@ -168,7 +168,7 @@ onMounted(async () => {
 
     <div class="row-divider" />
 
-    <button type="button" class="entry-row" @click="ui.meSubpage = 'sync-policy'">
+    <button type="button" class="entry-row" @click="ui.navigateMeSubpage('sync-policy')">
       <div class="entry-icon tint-indigo">
         <SlidersHorizontal :size="17" />
       </div>
@@ -181,7 +181,7 @@ onMounted(async () => {
 
     <div class="row-divider" />
 
-    <button type="button" class="entry-row" @click="ui.meSubpage = 'sync-maintenance'">
+    <button type="button" class="entry-row" @click="ui.navigateMeSubpage('sync-maintenance')">
       <div class="entry-icon tint-amber">
         <Database :size="17" />
       </div>

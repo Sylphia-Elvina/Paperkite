@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from "vue";
-import { BookOpen, RefreshCw } from "@lucide/vue";
+import { BookOpen } from "@lucide/vue";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 const ws = useWorkspaceStore();
@@ -36,10 +37,6 @@ onMounted(() => {
   <div class="stats-panel">
     <div class="panel-head">
       <h2>数据</h2>
-      <button class="refresh-btn" title="刷新统计" @click="ws.refreshWorkspaceStats()">
-        <RefreshCw :size="14" />
-        <span>刷新</span>
-      </button>
     </div>
 
     <div class="stats-scroll">
@@ -81,7 +78,18 @@ onMounted(() => {
       <!-- Per-book overview -->
       <section class="section-block">
         <h3>各书字数概览</h3>
-        <div v-if="!overview || overview.books.length === 0" class="muted-empty">暂无作品记录。</div>
+        <AppStateNotice
+          v-if="!overview"
+          variant="loading"
+          message="正在加载作品字数统计…"
+          bordered
+        />
+        <AppStateNotice
+          v-else-if="overview.books.length === 0"
+          variant="empty"
+          message="暂无作品记录。"
+          bordered
+        />
         <div v-else class="book-stats-list">
           <button
             v-for="b in overview.books"
@@ -102,9 +110,18 @@ onMounted(() => {
       <!-- Daily log list -->
       <section class="section-block">
         <h3>每日字数记录</h3>
-        <div v-if="!overview || overview.dailyEntries.length === 0" class="muted-empty">
-          还没有每日码字流水，开始写作后将自动按日静默记录。
-        </div>
+        <AppStateNotice
+          v-if="!overview"
+          variant="loading"
+          message="正在加载每日字数记录…"
+          bordered
+        />
+        <AppStateNotice
+          v-else-if="overview.dailyEntries.length === 0"
+          variant="empty"
+          message="还没有每日码字流水，开始写作后将自动按日静默记录。"
+          bordered
+        />
         <div v-else class="daily-table">
           <div class="daily-head">
             <span>日期</span>
@@ -148,21 +165,6 @@ onMounted(() => {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-}
-
-.refresh-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.refresh-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .stats-scroll {
@@ -215,14 +217,6 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
-.muted-empty {
-  padding: 18px;
-  border-radius: var(--radius-md);
-  border: 1px dashed var(--border-strong);
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
 .book-stats-list {
   display: flex;
   flex-direction: column;
@@ -241,9 +235,15 @@ onMounted(() => {
   transition: border-color var(--transition-fast), background var(--transition-fast);
 }
 
-.book-stat-row:hover {
-  border-color: var(--accent);
+.book-stat-row:active {
   background: var(--bg-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .book-stat-row:hover {
+    border-color: var(--accent);
+    background: var(--bg-hover);
+  }
 }
 
 .row-icon {

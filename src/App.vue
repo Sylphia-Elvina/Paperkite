@@ -468,6 +468,9 @@ onMounted(async () => {
   }
 
   if (isTauriRuntime()) {
+    void ui.initCustomFont({
+      onFallback: (msg) => ws.showToast(msg),
+    });
     try {
       startupStatus.value = await api.getStartupStatus();
     } catch {

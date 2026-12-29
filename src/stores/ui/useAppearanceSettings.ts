@@ -14,6 +14,7 @@ import {
   type PrivacyFocusScope,
   type PrivacyModeSettings,
 } from "@/editor/privacyMode";
+import { CUSTOM_FONT_FAMILY_NAME, useCustomFont } from "./useCustomFont";
 import {
   readStorageBool,
   readStorageJson,
@@ -24,9 +25,11 @@ import {
 
 export type DayThemeMode = "light" | "paper";
 export type ThemeMode = DayThemeMode | "dark";
-export type FontPreset = "sans" | "serif" | "kai";
+export type FontPreset = "sans" | "serif" | "kai" | "custom";
 export type DocumentFormattingKind = "chapter" | "outline" | "note";
 export type DocumentFormattingMap = Record<DocumentFormattingKind, DocumentFormatRule>;
+
+export { CUSTOM_FONT_FAMILY_NAME };
 
 export type { DocumentFormatRule, ParagraphBlankLineMode };
 
@@ -169,7 +172,8 @@ function loadTypography(): TypographySettings {
         fontPreset:
           parsed.fontPreset === "sans" ||
           parsed.fontPreset === "serif" ||
-          parsed.fontPreset === "kai"
+          parsed.fontPreset === "kai" ||
+          parsed.fontPreset === "custom"
             ? parsed.fontPreset
             : defaults.fontPreset,
         fontSize: clampTypographyNumber(
@@ -291,6 +295,7 @@ function applyTypographyToDom(settings: TypographySettings) {
     sans: "var(--font-sans)",
     serif: "var(--font-serif)",
     kai: "var(--font-kai)",
+    custom: "var(--font-custom)",
   };
   root.setProperty("--editor-font-family", fontMap[settings.fontPreset]);
   root.setProperty("--editor-font-size", `${settings.fontSize}px`);
@@ -363,6 +368,7 @@ export function useAppearanceSettings() {
     () => privacy.value.enabled && (privacy.value.fadeEnabled || privacy.value.blurEnabled),
   );
   const typography = ref<TypographySettings>(loadTypography());
+  const customFont = useCustomFont(typography);
 
   applyThemeToDom(theme.value);
   applyTypographyToDom(typography.value);
@@ -398,6 +404,14 @@ export function useAppearanceSettings() {
     (next) => {
       applyTypographyToDom(next);
       writeStorageJson(STORAGE_TYPOGRAPHY_KEY, next);
+      if (
+        next.fontPreset === "custom" &&
+        customFont.customFontInfo.value &&
+        !customFont.customFontLoaded.value &&
+        !customFont.customFontLoading.value
+      ) {
+        void customFont.ensureCustomFontLoaded();
+      }
     },
     { deep: true },
   );
@@ -483,6 +497,7 @@ export function useAppearanceSettings() {
     privacy,
     isPrivacyActive,
     typography,
+    ...customFont,
     toggleTheme,
     setDayTheme,
     setTheme,

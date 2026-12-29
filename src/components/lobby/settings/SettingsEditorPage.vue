@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { RotateCcw } from "@lucide/vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { RotateCcw, Trash2, Upload } from "@lucide/vue";
+import { isTauriRuntime } from "@/api/tauri";
 import AppRangeSlider from "@/components/common/AppRangeSlider.vue";
+import type { AppSelectOption } from "@/components/common/AppSelect.vue";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
+import SettingsSelectRow from "@/components/lobby/settings/SettingsSelectRow.vue";
+import SettingsSwitchRow from "@/components/lobby/settings/SettingsSwitchRow.vue";
 import { formatDocumentContent } from "@/editor/novelFormatting";
 import {
   formatBlankLineModeLabel,
@@ -10,25 +15,55 @@ import {
   type FontPreset,
   type ParagraphBlankLineMode,
 } from "@/stores/ui";
+import { useWorkspaceStore } from "@/stores/workspace";
+import { formatErrorMessage } from "@/utils/error";
+
+const emit = defineEmits<{
+  (e: "busy-change", busy: boolean): void;
+}>();
 
 const ui = useUiStore();
+const ws = useWorkspaceStore();
 
-const fontOptions: Array<{ value: FontPreset; label: string }> = [
-  { value: "sans", label: "系统黑体" },
-  { value: "serif", label: "思源宋体" },
-  { value: "kai", label: "霞鹜文楷" },
+const fontActionBusy = ref(false);
+const fontActionError = ref<string | null>(null);
+
+const isFontBusy = computed(() => fontActionBusy.value || ui.customFontLoading);
+
+watch(isFontBusy, (busy) => {
+  emit("busy-change", busy);
+});
+
+const BASE_FONT_OPTIONS: AppSelectOption[] = [
+  { value: "sans", label: "系统黑体", description: "清爽现代的无衬线字体，适合长时码字" },
+  { value: "serif", label: "思源宋体", description: "典雅印刷风衬线体，层次分明" },
+  { value: "kai", label: "霞鹜文楷", description: "内置离线手写风楷体，阅读温润自然" },
 ];
 
-const docKindOptions: Array<{ value: DocumentFormattingKind; label: string }> = [
+const fontOptions = computed<AppSelectOption[]>(() => {
+  if (!ui.customFontInfo) {
+    return BASE_FONT_OPTIONS;
+  }
+  return [
+    ...BASE_FONT_OPTIONS,
+    {
+      value: "custom",
+      label: "自定义字体",
+      description: `当前本机字体：${ui.customFontInfo.displayName}`,
+    },
+  ];
+});
+
+const docKindOptions: AppSelectOption[] = [
   { value: "chapter", label: "章节" },
   { value: "outline", label: "大纲" },
   { value: "note", label: "笔记" },
 ];
 
-const blankLineOptions: Array<{ value: ParagraphBlankLineMode; label: string }> = [
-  { value: "none", label: "不空行" },
-  { value: "single", label: "空一行" },
-  { value: "multiple", label: "空多行" },
+const blankLineOptions: AppSelectOption[] = [
+  { value: "none", label: "不空行", description: "正常单次换行；一键排版自动移除段落间全部空行" },
+  { value: "single", label: "空一行", description: "每次换行自动空一行；一键排版统一为段间空一行" },
+  { value: "multiple", label: "空多行", description: "正常单次换行，可自由留出多个空行；一键排版保留已有空行数" },
 ];
 
 const activeDocKind = ref<DocumentFormattingKind>("chapter");
@@ -37,6 +72,89 @@ const activeRule = computed(() => ui.typography.docFormatting[activeDocKind.valu
 
 const activeDocLabel = computed(
   () => docKindOptions.find((o) => o.value === activeDocKind.value)?.label ?? "章节",
+);
+
+const fontPresetValue = computed({
+  get: () => ui.typography.fontPreset,
+  set: (val: string) => {
+    fontActionError.value = null;
+    ui.clearCustomFontError();
+    ui.typography.fontPreset = val as FontPreset;
+  },
+});
+
+const fontPresetDescription = computed(() => {
+  if (ui.typography.fontPreset === "custom" && ui.customFontInfo) {
+    return `已启用本机字体：${ui.customFontInfo.displayName}`;
+  }
+  return BASE_FONT_OPTIONS.find((o) => o.value === ui.typography.fontPreset)?.description ?? "";
+});
+
+function formatFontBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+async function handleImportCustomFont() {
+  if (isFontBusy.value) return;
+  fontActionBusy.value = true;
+  fontActionError.value = null;
+  ui.clearCustomFontError();
+  try {
+    const res = await ui.importCustomFont();
+    if (res.imported && res.info) {
+      ws.showToast(`已导入并启用自定义字体：${res.info.displayName}`);
+    }
+  } catch (err) {
+    fontActionError.value = formatErrorMessage(err);
+  } finally {
+    fontActionBusy.value = false;
+  }
+}
+
+async function handleClearCustomFont() {
+  if (isFontBusy.value) return;
+  fontActionBusy.value = true;
+  fontActionError.value = null;
+  ui.clearCustomFontError();
+  try {
+    await ui.clearCustomFont();
+    ws.showToast("已删除本机自定义字体");
+  } catch (err) {
+    fontActionError.value = formatErrorMessage(err);
+  } finally {
+    fontActionBusy.value = false;
+  }
+}
+
+onMounted(() => {
+  if (isTauriRuntime() && !ui.customFontInitialized && !ui.customFontLoading) {
+    void ui.initCustomFont({
+      onFallback: (msg) => ws.showToast(msg),
+    });
+  }
+});
+
+const docKindValue = computed({
+  get: () => activeDocKind.value,
+  set: (val: string) => {
+    activeDocKind.value = val as DocumentFormattingKind;
+  },
+});
+
+const blankLineValue = computed({
+  get: () => activeRule.value.paragraphBlankLine,
+  set: (val: string) => {
+    ui.updateDocFormatRule(activeDocKind.value, {
+      paragraphBlankLine: val as ParagraphBlankLineMode,
+    });
+  },
+});
+
+const blankLineDescription = computed(
+  () => blankLineOptions.find((o) => o.value === activeRule.value.paragraphBlankLine)?.description ?? "",
 );
 
 const SAMPLE_BODY = [
@@ -57,29 +175,81 @@ const previewLines = computed(() =>
   <section class="card">
     <div class="card-head-row">
       <div class="card-title">基础阅读排版</div>
-      <button class="btn-ghost small" @click="ui.resetTypography()">
+      <button
+        type="button"
+        class="btn-ghost small"
+        :disabled="isFontBusy"
+        @click="ui.resetTypography()"
+      >
         <RotateCcw :size="13" />
         <span>恢复默认排版</span>
       </button>
     </div>
 
-    <div class="typo-grid">
-      <div class="typo-item full-span">
-        <span class="typo-label">正文字体</span>
-        <div class="seg-group">
+    <SettingsSelectRow
+      v-model="fontPresetValue"
+      label="正文字体"
+      :description="fontPresetDescription"
+      :options="fontOptions"
+      :disabled="isFontBusy"
+    />
+
+    <div class="custom-font-section">
+      <div class="custom-font-row">
+        <div class="custom-font-copy">
+          <span class="custom-font-title">导入本机字体</span>
+          <span v-if="ui.customFontInfo" class="custom-font-sub" :title="ui.customFontInfo.displayName">
+            {{ ui.customFontInfo.displayName }} ·
+            {{ formatFontBytes(ui.customFontInfo.sizeBytes) }} ·
+            {{ ui.customFontInfo.format.toUpperCase() }} · 仅存本机
+          </span>
+          <span v-else class="custom-font-sub">
+            支持 .ttf、.otf、.woff2（≤32MB，仅存本机、不上传云端），导入后即可在正文字体中选择
+          </span>
+        </div>
+
+        <div class="custom-font-actions">
           <button
-            v-for="opt in fontOptions"
-            :key="opt.value"
             type="button"
-            class="seg-btn"
-            :class="{ active: ui.typography.fontPreset === opt.value }"
-            @click="ui.typography.fontPreset = opt.value"
+            class="btn-outline small"
+            :disabled="isFontBusy"
+            @click="handleImportCustomFont"
           >
-            {{ opt.label }}
+            <Upload :size="13" />
+            <span>
+              {{
+                isFontBusy
+                  ? "正在处理…"
+                  : ui.customFontInfo
+                    ? "更换字体"
+                    : "导入字体"
+              }}
+            </span>
+          </button>
+          <button
+            v-if="ui.customFontInfo"
+            type="button"
+            class="btn-ghost small danger-text"
+            :disabled="isFontBusy"
+            @click="handleClearCustomFont"
+          >
+            <Trash2 :size="13" />
+            <span>删除</span>
           </button>
         </div>
       </div>
 
+      <AppStateNotice
+        v-if="fontActionError || ui.customFontError"
+        variant="error"
+        compact
+        :message="fontActionError || ui.customFontError || ''"
+      />
+    </div>
+
+    <div class="settings-divider" />
+
+    <div class="typo-grid">
       <AppRangeSlider
         v-model="ui.typography.fontSize"
         label="字号"
@@ -121,85 +291,42 @@ const previewLines = computed(() =>
   <section class="card">
     <div class="card-head-row">
       <div class="card-title">文档缩进与空行</div>
-      <span class="preview-meta">章节、大纲与笔记分别生效</span>
-    </div>
-
-    <div class="seg-group" role="tablist" aria-label="文档类型切换">
-      <button
-        v-for="opt in docKindOptions"
-        :key="opt.value"
-        type="button"
-        role="tab"
-        class="seg-btn"
-        :aria-selected="activeDocKind === opt.value"
-        :class="{ active: activeDocKind === opt.value }"
-        @click="activeDocKind = opt.value"
-      >
-        {{ opt.label }}
-      </button>
     </div>
 
     <div class="rule-panel">
-      <div class="switch-row">
-        <div class="switch-text">
-          <span class="switch-title">首行缩进</span>
-          <span class="switch-sub">纯视觉缩进两格，不影响正文纯文本内容</span>
-        </div>
-        <button
-          type="button"
-          class="pk-switch"
-          role="switch"
-          aria-label="首行缩进"
-          :aria-checked="activeRule.firstLineIndent"
-          :class="{ on: activeRule.firstLineIndent }"
-          @click="
-            ui.updateDocFormatRule(activeDocKind, {
-              firstLineIndent: !activeRule.firstLineIndent,
-            })
-          "
-        >
-          <span class="pk-switch-thumb" />
-        </button>
-      </div>
+      <SettingsSelectRow
+        v-model="docKindValue"
+        label="作用文档"
+        description="章节、大纲与笔记分别独立生效"
+        :options="docKindOptions"
+      />
 
-      <div class="typo-item">
-        <div class="typo-label-row">
-          <span>段落空行</span>
-          <strong>{{ formatBlankLineModeLabel(activeRule.paragraphBlankLine) }}</strong>
-        </div>
-        <div class="seg-group" role="radiogroup" aria-label="段落空行模式">
-          <button
-            v-for="opt in blankLineOptions"
-            :key="opt.value"
-            type="button"
-            class="seg-btn"
-            :class="{ active: activeRule.paragraphBlankLine === opt.value }"
-            @click="
-              ui.updateDocFormatRule(activeDocKind, {
-                paragraphBlankLine: opt.value,
-              })
-            "
-          >
-            {{ opt.label }}
-          </button>
-        </div>
-        <p class="rule-hint">
-          <template v-if="activeRule.paragraphBlankLine === 'single'">
-            每次换行自动执行两次换行；一键排版统一为段间空一行。
-          </template>
-          <template v-else-if="activeRule.paragraphBlankLine === 'multiple'">
-            正常单次换行，可自由留出多个空行；一键排版保留已有空行数。
-          </template>
-          <template v-else>
-            正常单次换行；一键排版自动移除段落间全部空行。
-          </template>
-        </p>
-      </div>
+      <div class="settings-divider" />
+
+      <SettingsSwitchRow
+        label="首行缩进"
+        description="纯视觉缩进两格，不影响正文纯文本内容"
+        :model-value="activeRule.firstLineIndent"
+        @update:model-value="
+          ui.updateDocFormatRule(activeDocKind, {
+            firstLineIndent: $event,
+          })
+        "
+      />
+
+      <div class="settings-divider" />
+
+      <SettingsSelectRow
+        v-model="blankLineValue"
+        label="段落空行"
+        :description="blankLineDescription"
+        :options="blankLineOptions"
+      />
     </div>
   </section>
 
   <section class="card preview-card">
-    <div class="card-head-row">
+    <div class="card-head-row preview-head-row">
       <div class="card-title">{{ activeDocLabel }}排版示例</div>
       <span class="preview-meta">
         {{ ui.typography.fontSize }}px · 行距 {{ ui.typography.lineHeight.toFixed(2) }} ·
@@ -229,101 +356,76 @@ const previewLines = computed(() =>
 
 <style scoped src="./settingsShared.css"></style>
 <style scoped>
+.settings-divider {
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.custom-font-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.custom-font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.custom-font-copy {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.custom-font-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.custom-font-sub {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.custom-font-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.danger-text {
+  color: var(--status-danger);
+}
+
 .typo-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px 18px;
 }
 
-.typo-item {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.typo-item.full-span {
-  grid-column: 1 / -1;
-}
-
-.typo-label-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.typo-label-row strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.seg-group {
-  display: flex;
-  gap: 4px;
-  padding: 3px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-}
-
-.seg-btn {
-  flex: 1;
-  padding: 6px 8px;
-  border-radius: 4px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  transition:
-    background var(--transition-fast),
-    color var(--transition-fast);
-}
-
-.seg-btn.active {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-}
-
 .rule-panel {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding-top: 4px;
-}
-
-.switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.switch-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.switch-title {
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.switch-sub {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.rule-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
 }
 
 .preview-card {
   gap: 12px;
+}
+
+.preview-head-row {
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
 
 .preview-meta {

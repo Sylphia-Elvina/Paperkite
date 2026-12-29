@@ -336,8 +336,10 @@ onMounted(async () => {
   color: var(--accent);
 }
 
-.link-btn:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .link-btn:hover {
+    text-decoration: underline;
+  }
 }
 
 .guide-box {
@@ -459,8 +461,14 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 
-.ghost-danger-btn:hover {
+.ghost-danger-btn:active {
   background: rgba(220, 38, 38, 0.08);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ghost-danger-btn:hover {
+    background: rgba(220, 38, 38, 0.08);
+  }
 }
 
 .field-hint {

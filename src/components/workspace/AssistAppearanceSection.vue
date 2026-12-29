@@ -25,11 +25,17 @@ const props = withDefaults(
 
 const ui = useUiStore();
 
-const fontOptions: Array<{ value: FontPreset; label: string }> = [
-  { value: "sans", label: "黑体" },
-  { value: "serif", label: "宋体" },
-  { value: "kai", label: "文楷" },
-];
+const fontOptions = computed<Array<{ value: FontPreset; label: string }>>(() => {
+  const base: Array<{ value: FontPreset; label: string }> = [
+    { value: "sans", label: "黑体" },
+    { value: "serif", label: "宋体" },
+    { value: "kai", label: "文楷" },
+  ];
+  if (ui.customFontInfo) {
+    base.push({ value: "custom", label: "自定义" });
+  }
+  return base;
+});
 
 const docKindOptions: Array<{ value: DocumentFormattingKind; label: string }> = [
   { value: "chapter", label: "章节" },
@@ -105,13 +111,14 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
 
     <div class="ctrl-group">
       <span class="ctrl-lbl">正文字体</span>
-      <div class="seg-row">
+      <div class="seg-row" :class="{ 'cols-4': fontOptions.length === 4 }">
         <button
           v-for="opt in fontOptions"
           :key="opt.value"
           type="button"
           class="seg-btn"
           :class="{ active: ui.typography.fontPreset === opt.value }"
+          :disabled="ui.customFontLoading"
           @click="ui.typography.fontPreset = opt.value"
         >
           {{ opt.label }}
@@ -304,6 +311,10 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
   padding: 3px;
   border-radius: var(--radius-sm);
   background: var(--bg-card);
+}
+
+.seg-row.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .seg-btn {

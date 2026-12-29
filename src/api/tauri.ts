@@ -9,6 +9,7 @@ import type {
   ChapterMeta,
   ClearRemoteSyncResult,
   ConflictItem,
+  CustomFontInfo,
   DailyStatsLog,
   EntityAppearance,
   EntityCard,
@@ -34,6 +35,7 @@ import type {
   OutlineDocument,
   OutlineScope,
   PendingSyncItemDetail,
+  PickCustomFontCandidateResult,
   PickImportFileView,
   PruneRemoteBlobsReport,
   RemoteStorageUsage,
@@ -425,4 +427,14 @@ export const api = {
   getLogInfo: () => invoke<LogInfo>("get_log_info"),
   clearLogs: () => invoke<LogInfo>("clear_logs"),
   openLogsFolder: () => invoke<void>("open_logs_folder"),
+  getCustomFontInfo: () => invoke<CustomFontInfo | null>("get_custom_font_info"),
+  pickCustomFontCandidate: () =>
+    invoke<PickCustomFontCandidateResult>("pick_custom_font_candidate"),
+  readCustomFontBytes: (token?: string) =>
+    invoke<ArrayBuffer>("read_custom_font_bytes", token ? { token } : undefined),
+  commitCustomFontImport: (token: string) =>
+    invoke<CustomFontInfo>("commit_custom_font_import", { token }),
+  discardCustomFontImport: (token?: string) =>
+    invoke<void>("discard_custom_font_import", token ? { token } : undefined),
+  clearCustomFont: () => invoke<void>("clear_custom_font"),
 };

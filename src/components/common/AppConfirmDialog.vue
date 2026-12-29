@@ -80,7 +80,7 @@ function submitPrompt() {
 .pk-confirm-mask {
   position: fixed;
   inset: 0;
-  z-index: 320;
+  z-index: var(--z-confirm);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -125,7 +125,7 @@ function submitPrompt() {
   color: var(--text-secondary);
 }
 
-.pk-confirm-close:hover {
+.pk-confirm-close:active {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -190,17 +190,9 @@ function submitPrompt() {
   color: #ffffff;
 }
 
-.pk-btn.variant-primary:hover {
-  background: var(--accent-hover);
-}
-
 .pk-btn.variant-danger {
   background: var(--status-danger);
   color: #ffffff;
-}
-
-.pk-btn.variant-danger:hover {
-  opacity: 0.92;
 }
 
 .pk-btn.variant-outline {
@@ -209,16 +201,31 @@ function submitPrompt() {
   color: var(--text-primary);
 }
 
-.pk-btn.variant-outline:hover {
-  background: var(--bg-hover);
-}
-
 .pk-btn.variant-ghost {
   color: var(--text-secondary);
 }
 
-.pk-btn.variant-ghost:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .pk-confirm-close:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .pk-btn.variant-primary:hover {
+    background: var(--accent-hover);
+  }
+
+  .pk-btn.variant-danger:hover {
+    opacity: 0.92;
+  }
+
+  .pk-btn.variant-outline:hover {
+    background: var(--bg-hover);
+  }
+
+  .pk-btn.variant-ghost:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 </style>

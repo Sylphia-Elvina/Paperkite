@@ -54,7 +54,7 @@
   color: #ffffff;
 }
 
-.btn-primary:hover {
+.btn-primary:active:not(:disabled) {
   background: var(--accent-hover);
 }
 
@@ -80,16 +80,13 @@
   color: var(--text-primary);
 }
 
-.btn-outline:hover {
+.btn-outline:active:not(:disabled),
+.btn-ghost:active:not(:disabled) {
   background: var(--bg-hover);
 }
 
 .btn-ghost {
   color: var(--text-secondary);
-}
-
-.btn-ghost:hover {
-  background: var(--bg-hover);
 }
 
 .btn-ghost:disabled {
@@ -172,8 +169,20 @@
   cursor: pointer;
 }
 
-.entry-row:hover {
+.entry-row:active:not(:disabled) {
   background: var(--bg-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .btn-outline:hover:not(:disabled),
+  .btn-ghost:hover:not(:disabled),
+  .entry-row:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
 }
 
 .entry-icon {
@@ -247,16 +256,7 @@
 }
 
 .spin {
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
+  animation: pk-spin 1s linear infinite;
 }
 
 @media (max-width: 767px) {

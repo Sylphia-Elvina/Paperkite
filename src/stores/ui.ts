@@ -38,6 +38,7 @@ import {
   type BookSidebarViewState,
   type LobbyTab,
   type MeSubpage,
+  type MeSubpageDirection,
   type OutlineGroupTab,
 } from "./ui/useSidebarViewState";
 import {
@@ -67,6 +68,7 @@ export type {
   AppSurface,
   LobbyTab,
   MeSubpage,
+  MeSubpageDirection,
   BookLeftTool,
   BookRightTab,
   OutlineGroupTab,

@@ -4,6 +4,7 @@
   --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", system-ui, -apple-system, sans-serif;
   --font-serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
   --font-kai: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", serif;
+  --font-custom: "PaperkiteCustomFont", var(--font-sans);
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
 
   /* Dynamic editor typography (synced via ui store) */
@@ -27,9 +28,22 @@
   --radius-lg: 14px;
   --transition-fast: 150ms ease;
 
-  /* Android landscape displayCutout / systemBars safe horizontal insets (synced by native IME plugin) */
+  /* Safe area insets (horizontal insets also synced by native Android IME plugin) */
+  --pk-safe-top: env(safe-area-inset-top, 0px);
+  --pk-safe-bottom: env(safe-area-inset-bottom, 0px);
   --pk-safe-left: 0px;
   --pk-safe-right: 0px;
+
+  /* Unified overlay z-index scale */
+  --z-drawer: 60;
+  --z-sheet: 80;
+  --z-sheet-preview: 82;
+  --z-workflow: 100;
+  --z-dialog: 220;
+  --z-context-menu: 300;
+  --z-operation-lock: 315;
+  --z-popover-select: 320;
+  --z-confirm: 330;
 }
 
 /* 1. Minimalist Pure White (default daytime theme) */

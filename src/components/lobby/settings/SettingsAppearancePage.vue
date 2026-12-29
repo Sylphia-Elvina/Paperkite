@@ -67,8 +67,10 @@ const ui = useUiStore();
   transition: border-color var(--transition-fast), background var(--transition-fast);
 }
 
-.theme-chip:hover {
-  border-color: var(--border-strong);
+@media (hover: hover) and (pointer: fine) {
+  .theme-chip:hover {
+    border-color: var(--border-strong);
+  }
 }
 
 .theme-chip.active {
