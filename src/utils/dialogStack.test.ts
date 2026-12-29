@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  closeAllPopovers,
+  closeTopPopover,
   getActiveDialogCount,
   isEditableFocusTarget,
   isTopDialog,
   popDialog,
   pushDialog,
+  registerTopPopover,
   restoreFocusSafely,
   subscribeDialogStack,
   trapTabKey,
@@ -319,5 +322,84 @@ describe("dialogStack", () => {
     expect(input.focus).not.toHaveBeenCalled();
     expect(editorContent.focus).not.toHaveBeenCalled();
     expect(button.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes registered top popovers before underlying dialogs on Escape and tryCloseTopDialog", () => {
+    const { fakeWindow } = createFakeEnvironment();
+    const dialogClose = vi.fn();
+    const popoverCloseA = vi.fn();
+    const popoverCloseB = vi.fn();
+
+    const id = pushDialog({ getContainer: () => null, canClose: () => true, onClose: dialogClose });
+    pushedIds.push(id);
+
+    const unregA = registerTopPopover(() => {
+      popoverCloseA();
+      unregA();
+    });
+    const unregB = registerTopPopover(() => {
+      popoverCloseB();
+      unregB();
+    });
+    expect(getActiveDialogCount()).toBe(3);
+
+    // Escape closes top-most popover B first
+    const ev = makeKeyEvent("Escape");
+    fakeWindow.dispatch("keydown", ev);
+    expect(ev.preventDefault).toHaveBeenCalledTimes(1);
+    expect(popoverCloseB).toHaveBeenCalledTimes(1);
+    expect(popoverCloseA).not.toHaveBeenCalled();
+    expect(dialogClose).not.toHaveBeenCalled();
+
+    // tryCloseTopDialog closes remaining popover A before dialog
+    expect(tryCloseTopDialog()).toBe(true);
+    expect(popoverCloseA).toHaveBeenCalledTimes(1);
+    expect(dialogClose).not.toHaveBeenCalled();
+
+    // Next tryCloseTopDialog reaches the underlying dialog
+    expect(tryCloseTopDialog()).toBe(true);
+    expect(dialogClose).toHaveBeenCalledTimes(1);
+    expect(closeTopPopover()).toBe(false);
+
+    // closeAllPopovers closes any open popovers
+    const p1 = vi.fn();
+    const p2 = vi.fn();
+    const u1 = registerTopPopover(() => {
+      p1();
+      u1();
+    });
+    const u2 = registerTopPopover(() => {
+      p2();
+      u2();
+    });
+    closeAllPopovers();
+    expect(p1).toHaveBeenCalledTimes(1);
+    expect(p2).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips leaving dialogs when resolving active top dialog and count", () => {
+    createFakeEnvironment();
+    const bottomClose = vi.fn();
+    const topClose = vi.fn();
+    let topLeaving = true;
+
+    const id1 = pushDialog({ getContainer: () => null, canClose: () => true, onClose: bottomClose });
+    const id2 = pushDialog({
+      getContainer: () => null,
+      canClose: () => true,
+      onClose: topClose,
+      isLeaving: () => topLeaving,
+    });
+    pushedIds.push(id1, id2);
+
+    expect(getActiveDialogCount()).toBe(1);
+    expect(tryCloseTopDialog()).toBe(true);
+    expect(topClose).not.toHaveBeenCalled();
+    expect(bottomClose).toHaveBeenCalledTimes(1);
+
+    topLeaving = false;
+    expect(getActiveDialogCount()).toBe(2);
+    expect(tryCloseTopDialog()).toBe(true);
+    expect(topClose).toHaveBeenCalledTimes(1);
   });
 });

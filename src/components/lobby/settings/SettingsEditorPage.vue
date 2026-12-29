@@ -30,9 +30,13 @@ const fontActionError = ref<string | null>(null);
 
 const isFontBusy = computed(() => fontActionBusy.value || ui.customFontLoading);
 
-watch(isFontBusy, (busy) => {
-  emit("busy-change", busy);
-});
+watch(
+  isFontBusy,
+  (busy) => {
+    emit("busy-change", busy);
+  },
+  { immediate: true },
+);
 
 const BASE_FONT_OPTIONS: AppSelectOption[] = [
   { value: "sans", label: "系统黑体", description: "清爽现代的无衬线字体，适合长时码字" },
@@ -137,6 +141,12 @@ onMounted(() => {
   }
 });
 
+function handleResetTypography() {
+  fontActionError.value = null;
+  ui.clearCustomFontError();
+  ui.resetTypography();
+}
+
 const docKindValue = computed({
   get: () => activeDocKind.value,
   set: (val: string) => {
@@ -179,7 +189,7 @@ const previewLines = computed(() =>
         type="button"
         class="btn-ghost small"
         :disabled="isFontBusy"
-        @click="ui.resetTypography()"
+        @click="handleResetTypography"
       >
         <RotateCcw :size="13" />
         <span>恢复默认排版</span>

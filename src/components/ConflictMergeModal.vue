@@ -32,6 +32,8 @@ const manualEdited = ref(false);
 const resolving = ref(false);
 const syncBusy = computed(() => sync.syncing);
 const actionLocked = computed(() => resolving.value || syncBusy.value);
+let userSelectedConflict = false;
+let closeConfirmOpen = false;
 
 const selectedConflict = computed<ConflictItem | null>(
   () => sync.conflicts.find((c) => c.id === selectedId.value) ?? sync.conflicts[0] ?? null,
@@ -112,6 +114,7 @@ async function selectConflictItem(conflictId: string) {
     });
     if (!ok) return;
   }
+  userSelectedConflict = true;
   selectedId.value = conflictId;
 }
 
@@ -221,7 +224,7 @@ async function handleDiscard() {
     confirmText: "丢弃副本",
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || actionLocked.value) return;
   resolving.value = true;
   try {
     await sync.discardConflict(conflict.id);
@@ -241,14 +244,20 @@ function formatTime(iso: string): string {
 }
 
 async function handleRequestClose() {
-  if (resolving.value) return;
+  if (resolving.value || closeConfirmOpen) return;
   if (manualEdited.value) {
-    const ok = await dialog.confirm({
-      title: "放弃未保存的合并内容",
-      message: "当前手动编辑的合并结果尚未保存，关闭后将丢失修改，确定放弃并关闭吗？",
-      confirmText: "放弃并关闭",
-      danger: true,
-    });
+    closeConfirmOpen = true;
+    let ok = false;
+    try {
+      ok = await dialog.confirm({
+        title: "放弃未保存的合并内容",
+        message: "当前手动编辑的合并结果尚未保存，关闭后将丢失修改，确定放弃并关闭吗？",
+        confirmText: "放弃并关闭",
+        danger: true,
+      });
+    } finally {
+      closeConfirmOpen = false;
+    }
     if (!ok || resolving.value) return;
   }
   emit("close");
@@ -257,7 +266,7 @@ async function handleRequestClose() {
 onMounted(async () => {
   sync.pauseAutoSync();
   await sync.refreshStatusAndConflicts();
-  if (props.focusChapterId) {
+  if (props.focusChapterId && !userSelectedConflict) {
     const target = sync.conflicts.find((c) => c.chapterId === props.focusChapterId);
     if (target) {
       selectedId.value = target.id;
@@ -286,7 +295,7 @@ onUnmounted(() => {
 
     <div v-if="sync.conflicts.length === 0" class="empty-all">
       <p>当前没有任何未解决的同步冲突，所有稿件均已保持一致。</p>
-      <button class="secondary-btn" @click="emit('close')">关闭</button>
+      <button type="button" class="secondary-btn" @click="emit('close')">关闭</button>
     </div>
 
     <div v-else class="modal-body">
@@ -294,6 +303,7 @@ onUnmounted(() => {
           <button
             v-for="item in sync.conflicts"
             :key="item.id"
+            type="button"
             class="conflict-item"
             :class="{ active: selectedConflict?.id === item.id }"
             :disabled="resolving"
@@ -317,6 +327,7 @@ onUnmounted(() => {
           <div class="stage-toolbar">
             <div class="seg">
               <button
+                type="button"
                 class="seg-btn"
                 :class="{ active: viewMode === 'split' }"
                 :disabled="resolving"
@@ -325,6 +336,7 @@ onUnmounted(() => {
                 左右差异对比（按段采用）
               </button>
               <button
+                type="button"
                 class="seg-btn"
                 :class="{ active: viewMode === 'editor' }"
                 :disabled="resolving"
@@ -335,10 +347,10 @@ onUnmounted(() => {
             </div>
 
             <div class="quick-adopt">
-              <button class="secondary-btn" :disabled="resolving" @click="adoptAll('left')">
+              <button type="button" class="secondary-btn" :disabled="resolving" @click="adoptAll('left')">
                 全选左侧（当前）
               </button>
-              <button class="secondary-btn" :disabled="resolving" @click="adoptAll('right')">
+              <button type="button" class="secondary-btn" :disabled="resolving" @click="adoptAll('right')">
                 全选右侧（副本）
               </button>
             </div>
@@ -386,6 +398,7 @@ onUnmounted(() => {
                 </span>
                 <div class="block-actions">
                   <button
+                    type="button"
                     class="pick-btn"
                     :class="{ active: (choices[b.id] ?? 'left') === 'left' }"
                     :disabled="resolving"
@@ -394,6 +407,7 @@ onUnmounted(() => {
                     采用左侧
                   </button>
                   <button
+                    type="button"
                     class="pick-btn"
                     :class="{ active: choices[b.id] === 'right' }"
                     :disabled="resolving"
@@ -402,6 +416,7 @@ onUnmounted(() => {
                     采用右侧
                   </button>
                   <button
+                    type="button"
                     class="pick-btn"
                     :class="{ active: choices[b.id] === 'both' }"
                     :disabled="resolving"
@@ -455,39 +470,44 @@ onUnmounted(() => {
             />
           </div>
 
-          <div class="stage-foot">
-            <span class="foot-note">
-              确认前会自动为当前主版本留存一份本地快照，确保永不丢稿。
-            </span>
-            <div class="foot-actions">
-              <button
-                class="danger-ghost-btn"
-                :disabled="actionLocked"
-                @click="handleDiscard"
-              >
-                <Trash2 :size="13" />
-                <span>丢弃冲突副本</span>
-              </button>
-              <button
-                class="primary-btn"
-                :disabled="actionLocked || selectedConflict.targetMissing || Boolean(selectedConflict.readError)"
-                @click="handleResolve"
-              >
-                <Check :size="14" />
-                <span>
-                  {{
-                    resolving
-                      ? "写入中…"
-                      : syncBusy
-                        ? "等待后台同步完成…"
-                        : "确认合并并解决此冲突"
-                  }}
-                </span>
-              </button>
-            </div>
-          </div>
         </section>
       </div>
+
+    <template v-if="selectedConflict" #footer>
+      <div class="stage-foot">
+        <span class="foot-note">
+          确认前会自动为当前主版本留存一份本地快照，确保永不丢稿。
+        </span>
+        <div class="foot-actions">
+          <button
+            type="button"
+            class="danger-ghost-btn"
+            :disabled="actionLocked"
+            @click="handleDiscard"
+          >
+            <Trash2 :size="13" />
+            <span>丢弃冲突副本</span>
+          </button>
+          <button
+            type="button"
+            class="primary-btn"
+            :disabled="actionLocked || selectedConflict.targetMissing || Boolean(selectedConflict.readError)"
+            @click="handleResolve"
+          >
+            <Check :size="14" />
+            <span>
+              {{
+                resolving
+                  ? "写入中…"
+                  : syncBusy
+                    ? "等待后台同步完成…"
+                    : "确认合并并解决此冲突"
+              }}
+            </span>
+          </button>
+        </div>
+      </div>
+    </template>
   </AppWorkflowShell>
 </template>
 
@@ -749,8 +769,7 @@ onUnmounted(() => {
 }
 
 .stage-foot {
-  padding: 10px 14px;
-  border-top: 1px solid var(--border-subtle);
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -871,6 +890,7 @@ onUnmounted(() => {
 @media (max-width: 767px) {
   .modal-body {
     grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .conflict-list {
@@ -918,6 +938,10 @@ onUnmounted(() => {
 
   .stage-foot {
     flex-wrap: wrap;
+  }
+
+  .foot-actions {
+    margin-left: auto;
   }
 }
 </style>

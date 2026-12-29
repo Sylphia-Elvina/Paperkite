@@ -103,8 +103,10 @@ describe("useSheetDragGesture state machine", () => {
     gesture.onPointerEnd();
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onHeightCommit).not.toHaveBeenCalled();
-    expect(gesture.dragDismissOffsetY.value).toBe(0);
+    expect(gesture.dragDismissOffsetY.value).toBe(70);
     expect(gesture.isDragging.value).toBe(false);
+    gesture.reset();
+    expect(gesture.dragDismissOffsetY.value).toBe(0);
   });
 
   it("snaps back to 34vh when overshoot is below threshold and velocity is low", () => {

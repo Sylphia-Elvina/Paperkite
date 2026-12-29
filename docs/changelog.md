@@ -5,7 +5,7 @@
 
 ---
 
-## 2026-12-29 — 未发布变更（双端 UI 三层形态规范落地、设置页升级、本机自定义字体与 WebDAV 体验升级）
+## 2026-12-29 — v1.5.0：双端 UI 三层形态规范落地、设置页升级、本机自定义字体与 WebDAV 体验升级
 
 ### 新增与优化（包 3 & 包 4）
 - **三层界面形态规范落地：回收站单一形态化、全库查找重构与五大跨上下文工具页统一（包 3）**（`src/components/lobby/settings/SettingsTrashPage.vue`, `src/components/common/AppWorkflowShell.vue`, `src/styles/searchShared.css`, `src/utils/searchHighlight.ts`, `src/composables/useGlobalSearch.ts`, `src/components/{GlobalSearchModal,SyncPreviewModal,SnapshotModal,ConflictMergeModal}.vue`, `src/components/transfer/TransferDialog.vue`, `src/components/workspace/BookSearchSidebar.vue`, `src/stores/ui/{useSidebarViewState,useEditorPreferences}.ts`, `src/App.vue`, `src/views/**`）：
@@ -16,21 +16,21 @@
   - 在 `AppModalShell` 之上新增标准视觉壳 `AppDialogFrame`（统一 `--z-dialog`、`pk-modal` 过渡动效、`aria-labelledby` 关联与触屏 `:hover` 守卫），合并 `BookshelfPanel` 与 `MobileBookHubView` 两处重复书籍编辑弹窗为独立 `BookEditModal`，将全部 11 处标准短表单弹窗收口至 `AppDialogFrame`（`CreateItemModal` 通过 `getCardEl()` 保留 FLIP 高度动画）。
   - 抽离移动端通用滑出关闭手势 `useDrawerSwipeGesture` 与 `mobileSheetShared.css`，为 `useSheetDragGesture` 补齐 `onTouchCancel` 高度回弹保护；将 `MobileBottomSheet`、`MobileEntityPreviewSheet`、`MobileLeftDrawer` 全部接入 `dialogStack`（焦点/`Esc` 管理且不误弹软键盘）与 `@touchcancel` 复位，层级统一切换至 `--z-drawer`/`--z-sheet`/`--z-sheet-preview`。
   - 升级 `modalA11yGuard.test.ts` 与 `scopedCssGuard.test.ts`：覆盖三类浮层壳、三手势弹层 `dialogStack`/`@touchcancel` 约束及 `searchShared.css`/`mobileSheetShared.css` CSS 变量全量校验。
-- **缺陷修复（包 3 & 包 4 审查收口，详见 `docs/fix2.md`）**：
-  - 将硬件 `Escape` 与 Android 物理返回键统一收口至 `dialogStack`（`tryCloseTopDialog` + `subscribeDialogStack` + `AppModalShell.escapeAsBack`），消除 `App.vue` 捕获阶段双重触发、专注模式误退及 Android 返回键绕过二级标准弹窗问题；新增 `--z-toast`（`340`）防止报错/提示横幅被弹窗遮罩压住。
-  - 新增 `AppDialogPortal` 配合单根 `AppDialogFrame` 恢复全部标准弹窗离场过渡动画，修复空插槽底栏、安全区/`dvh`、拖拽幽灵传送与 `CreateItemModal` FLIP 时机；消除 `SnapshotModal` 移动端双层 48px 顶栏、清理 4 处工具页残留裸 `:hover`、为 `BookEditModal` 增加异步回填脏标记保护与返回锁双保险、补齐全站 `@keydown.enter` IME 合成态守卫与 `BookSearchSidebar`/`TransferDialog`/`ConflictMergeModal` 并发及未保存保护。
-  - 加固移动端手势陈旧 fling 过滤（90ms）、左抽屉可编辑/横滚起点屏蔽、离场不瞬跳及移动端焦点回弹跳过可编辑节点（防误弹软键盘），统一 `pk-sheet-*` 共享类名前缀与横向安全区；将静态守卫升级为全量 glob + Vue SFC AST 校验，引入 `happy-dom` + `@vue/test-utils`（按文件启用，纯逻辑测试保持 `node` 环境）并新增 `AppDialogFrame` / `AppDialogPortal` / `AppWorkflowShell` / `SettingsTrashPage` 真实挂载交互单测。
+- **缺陷修复（包 3 & 包 4 审查与发版前收口）**：
+  - 将硬件 `Escape` 与 Android 物理返回键统一收口至 `dialogStack`（`tryCloseTopDialog` + `subscribeDialogStack` + `registerTopPopover` + `isLeaving` 离场跳过 + `AppModalShell.escapeAsBack`），消除 `App.vue` 捕获阶段双重触发、专注模式误退、拖拽 `Escape` 误关弹窗及 Android 返回键绕过二级弹窗/下拉/筛选浮层问题；新增 `--z-toast`（`340`）防止报错/提示横幅被弹窗遮罩压住。
+  - 新增 `AppDialogPortal` 配合单根 `AppDialogFrame` 恢复全部标准弹窗离场过渡动画，修复移动端 `pk-workflow-page` 离场瞬消与 `AppWorkflowShell` 横向安全区、空插槽底栏、安全区/`dvh`、拖拽幽灵传送与 `CreateItemModal` FLIP 时机；消除 `SnapshotModal` 移动端双层顶栏与切快照误恢复风险、`BookshelfPanel` 异步拉简介未完/失败静默清空原简介、`TransferDialog` 导入/预览期控件未锁死、`ConflictMergeModal` 移动端网格断层与草稿确认重入、`TagManagerModal` 漏报错及 `BookSearchSidebar` 替换大小写与参数快照问题；清理 `MobileChapterEditorView` 残留旧左抽屉死 CSS。
+  - 加固移动端手势陈旧 fling 过滤（90ms）、下拉关闭不闪回弹、左抽屉可编辑/横滚起点屏蔽、离场不瞬跳及移动端焦点回弹跳过可编辑节点（防误弹软键盘），统一 `pk-sheet-*` 共享类名前缀与横向安全区；将静态守卫全面升级为全仓 `import.meta.glob` 裸 `:hover` 扫查 + Vue SFC AST（含 `AppDialogPortal` 单子元素契约），引入 `happy-dom` + `@vue/test-utils`（按文件启用，纯逻辑测试保持 `node` 环境）并补齐 `AppDialogFrame` / `AppDialogPortal` / `AppWorkflowShell` / `SettingsTrashPage` 真实挂载交互单测。
 
 ### 新增与优化（包 1 & 包 2）
 - **双端本机自定义字体（零 CSP 放宽、先校验再落盘）**（`src-tauri/src/storage/font.rs`, `src-tauri/src/commands/font.rs`, `src-tauri/src/{storage/mod,commands/mod,lib}.rs`, `src/stores/ui/{useCustomFont,useAppearanceSettings}.ts`, `src/components/lobby/settings/SettingsEditorPage.vue`, `src/components/lobby/SettingsMePanel.vue`, `src/components/workspace/AssistAppearanceSection.vue`, `src/App.vue`）：
   - 新增 6 个自定义字体 IPC（IPC 总数增至 102，废弃中间态直写命令 `import_custom_font`）：`get_custom_font_info`、`pick_custom_font_candidate`、`read_custom_font_bytes`（支持按 `token` 读取内存候选或已落盘字体，走 `tauri::ipc::Response` 原始二进制直传）、`commit_custom_font_import`、`discard_custom_font_import`、`clear_custom_font`；字体存放于 `<appDataDir>/fonts/`，严格隔离于工作区与 WebDAV 同步，启动后台清扫顺带回收其超时 `.tmp`。
-  - 后端强制校验 `.ttf`/`.otf`/`.woff2` 魔术字节、SFNT/WOFF2 表头结构与 `32 MiB` 上限；采用「内存候选 + 前端 `FontFace.load()` 验证通过后再提交」与版本化文件名 `custom-font-<ulid>.<ext>` 两阶段原子落盘（写新文件 → 原子提交 `meta.json` → 删旧文件），无需备份回滚即可确保损坏字体或写入异常绝不破坏已生效旧字体；Android 复用 SAF 暂存（补全 `font/sfnt` 等 MIME）并经 RAII 守卫在任意路径下立即清理。
+  - 后端强制校验 `.ttf`/`.otf`/`.woff2` 魔术字节、SFNT/WOFF2 表头结构（含 WOFF2 尾随字节与表数上限）与 `32 MiB` 上限；采用「受控 `.pending-<ulid>.tmp` 暂存（5 分钟 TTL、消除 32 MiB 常驻内存）+ 前端 `FontFace.load()` 验证通过后再提交」与版本化文件名 `custom-font-<ulid>.<ext>` 原子重命名落盘（统一 `FONT_IO_LOCK -> PENDING_FONT_CANDIDATE` 单向锁序，写/移新文件 → 原子提交 `meta.json` → 删旧文件，启动清扫同步回收孤儿字体），确保损坏字体或并发清理绝不破坏已生效旧字体；Android 复用 SAF 暂存（补全常见字体 MIME 别名）并经 RAII 守卫在任意路径下立即清理。
   - 前端将自定义字体状态独立拆出为 `useCustomFont.ts`（带 `seq` 竞态防回写与运行期缺失自愈）；排版设置页在正文字体下方常驻「导入本机字体」行（已导入时提供「更换字体」与「删除」），仅导入成功后才在正文字体下拉框与写作快捷外观栏显示「自定义字体」。
 - **全站安全区与层级 Token、通用展示原语、7 项设置下拉升级与【我的】多级过渡动画**（`src/styles/{tokens,base}.css`, `src/components/common/{AppSelect,appSelectPosition,AppStateNotice,AppConfirmDialog}.vue/.ts`, `src/components/lobby/{StatsOverviewPanel,SettingsMePanel}.vue`, `src/components/lobby/settings/{settingsShared.css,SettingsSelectRow,SettingsSwitchRow,SettingsSyncPage,SettingsSyncPolicyPage,SettingsSyncServerPage,SettingsSyncMaintenancePage,SettingsAppearancePage,SettingsEditorPage,SettingsNumberingPage}.vue`, `src/stores/ui/useSidebarViewState.ts`）：
   - 补全 `--pk-safe-top/bottom`、统一 `--z-*` 浮层层级表（`AppConfirmDialog` 同步切至 `--z-confirm` 避免与 `--z-popover-select` 同级冲突）、共享 `@keyframes pk-spin`（清理 8 处重复定义）与 `.pk-workflow-page-*` / `prefers-reduced-motion` 规则。
   - 新增 `AppStateNotice`、`SettingsSelectRow`、`SettingsSwitchRow`；增强 `AppSelect` 支持 `description` 两行排布、窄屏右对齐展开钳制（≤260px）、`combobox` 无障碍关联、同步监听器防泄漏及 `Tab` / `disabled` 自动关闭。
   - 将 7 项指定设置（同步模式、正文字体、作用文档、段落空行、分卷/章节/跨分卷编号）统一升级为「左主副标题 + 右下拉框」并保留动态规则/预览说明；为【我的】多级子页接入 `navigateMeSubpage`、`meSubpageDirection` 与双端过渡动画（移动端视差左右滑动 / 桌面端 85ms 淡入）。
-- **缺陷修复（包 1 & 包 2 审查收口，详见 `docs/fix1.md`）**：移除「数据」页冗余刷新按钮并区分加载态与空态；全量收敛设置域与确认弹窗 `:hover` 至 `@media (hover: hover) and (pointer: fine)`，根除 Android 触屏高亮粘滞；修复移动端 `.pk-workflow-page-*` 过渡时长倒挂与减弱动态效果漏覆盖问题。
+- **缺陷修复（包 1 & 包 2 审查与发版前收口）**：移除「数据」页冗余刷新按钮并完善加载/错误重试/空态区分与在飞去重；回收站补首屏加载失败重试与加载期禁操作；`AppSelect` 扩展 `hint` 窄屏宽菜单、滚出视口自动收起与返回栈接入；`SettingsMePanel` 按子页来源守卫返回锁并记忆返回滚动位置；全仓收敛 `:hover` 至 `@media (hover: hover) and (pointer: fine)` 根除 Android 触屏高亮粘滞；修复移动端 `.pk-workflow-page-*` 过渡与减弱动态效果覆盖。
 
 ### 缺陷修复（WebDAV 与工作区收口）
 - **修复 WebDAV「清空云端数据」在坚果云报 403**（`src-tauri/src/sync/webdav.rs`）：保留云端同步根目录壳子（兼容坚果云对顶层同步目录的 `DELETE` 限制），通过 `PROPFIND Depth: 1` 动态枚举并清空全部子项且固定将 `sync-manifest.json` 排最后删除；根层直接子项及子目录整删被拒（`403/405/409/423`）触发的递归兜底均在删除该层前校验 300 项数量上限与 12 层深度上限以防误清与限流；补齐严格路径前缀守卫与本地 `TcpListener` 回归单测。

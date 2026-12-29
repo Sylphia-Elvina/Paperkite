@@ -150,9 +150,11 @@ function handleActionClick() {
   cursor: pointer;
 }
 
-.op-lock-action-btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .op-lock-action-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent);
+  }
 }
 
 @keyframes op-lock-spin {

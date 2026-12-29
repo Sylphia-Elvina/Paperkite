@@ -84,6 +84,7 @@ export function useCustomFont<T extends CustomFontPresetRef>(typography: Ref<T>)
 
   let customFontSeq = 0;
   let fallbackNotifier: ((msg: string) => void) | null = null;
+  let pendingInitPromise: Promise<void> | null = null;
 
   function clearCustomFontError() {
     customFontError.value = null;
@@ -125,6 +126,10 @@ export function useCustomFont<T extends CustomFontPresetRef>(typography: Ref<T>)
       if (seq !== customFontSeq) return false;
       const loadedFace = await loadCustomFontFace(rawBytes);
       if (seq !== customFontSeq) return false;
+      if (typography.value.fontPreset !== "custom") {
+        customFontLoaded.value = false;
+        return false;
+      }
       activateCustomFontFace(loadedFace);
       customFontLoaded.value = true;
       return true;
@@ -161,34 +166,47 @@ export function useCustomFont<T extends CustomFontPresetRef>(typography: Ref<T>)
     if (options?.onFallback) {
       fallbackNotifier = options.onFallback;
     }
-    const seq = ++customFontSeq;
-    try {
-      const info = await api.getCustomFontInfo();
-      if (seq !== customFontSeq) return;
-      customFontInfo.value = info;
-      customFontInitialized.value = true;
-      if (typography.value.fontPreset === "custom") {
-        if (!info) {
-          fallbackFromCustomFont("本地自定义字体文件不存在，已自动回退为系统黑体", {
-            onFallback: options?.onFallback,
-            clearInfo: true,
-          });
-          return;
-        }
-        await ensureCustomFontLoaded({
-          forceReload: true,
-          onFallback: options?.onFallback,
-        });
-      }
-    } catch (err) {
-      if (seq !== customFontSeq) return;
-      logError("custom-font", err, "初始化自定义字体信息失败");
-      if (typography.value.fontPreset === "custom") {
-        fallbackFromCustomFont("读取自定义字体失败，已自动回退为系统黑体", {
-          onFallback: options?.onFallback,
-        });
-      }
+    if (pendingInitPromise) {
+      return pendingInitPromise;
     }
+    const seq = ++customFontSeq;
+    let task!: Promise<void>;
+    task = (async () => {
+      try {
+        const info = await api.getCustomFontInfo();
+        if (seq !== customFontSeq) return;
+        customFontInfo.value = info;
+        customFontInitialized.value = true;
+        if (typography.value.fontPreset === "custom") {
+          if (!info) {
+            fallbackFromCustomFont("本地自定义字体文件不存在，已自动回退为系统黑体", {
+              onFallback: options?.onFallback,
+              clearInfo: true,
+            });
+            return;
+          }
+          await ensureCustomFontLoaded({
+            forceReload: true,
+            onFallback: options?.onFallback,
+          });
+        }
+      } catch (err) {
+        if (seq !== customFontSeq) return;
+        customFontInitialized.value = true;
+        logError("custom-font", err, "初始化自定义字体信息失败");
+        if (typography.value.fontPreset === "custom") {
+          fallbackFromCustomFont("读取自定义字体失败，已自动回退为系统黑体", {
+            onFallback: options?.onFallback,
+          });
+        }
+      } finally {
+        if (pendingInitPromise === task) {
+          pendingInitPromise = null;
+        }
+      }
+    })();
+    pendingInitPromise = task;
+    return task;
   }
 
   async function importCustomFont(): Promise<ImportCustomFontResult> {

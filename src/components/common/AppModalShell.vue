@@ -15,12 +15,14 @@ const props = withDefaults(
     backdropClose?: boolean;
     autoFocus?: boolean;
     escapeAsBack?: boolean;
+    skipFocusRestore?: boolean;
   }>(),
   {
     closeDisabled: false,
     backdropClose: true,
     autoFocus: true,
     escapeAsBack: false,
+    skipFocusRestore: false,
   },
 );
 
@@ -62,6 +64,7 @@ onMounted(async () => {
     getContainer: () => rootRef.value,
     canClose: () => !props.closeDisabled,
     onClose: handleStackClose,
+    isLeaving: isLeavingTransition,
   });
   if (props.autoFocus) {
     await nextTick();
@@ -81,7 +84,7 @@ onBeforeUnmount(() => {
     popDialog(dialogId);
     dialogId = null;
   }
-  if (activeInside || !document.activeElement || document.activeElement === document.body) {
+  if (!props.skipFocusRestore && (activeInside || !document.activeElement || document.activeElement === document.body)) {
     restoreFocusSafely(previousFocus);
   }
   previousFocus = null;

@@ -23,7 +23,7 @@
 | `.paperkite/export-prefs.json` & `<appDataDir>/exports-staging/` | `ExportPrefs` (`src-tauri/src/transfer/staging.rs`) | `schemaVersion`, `lastExportDir?`（桌面端上次导出目录）与双端导出临时暂存目录（仅本机） |
 | `*.paperkite.zip` 内 `manifest.json` | `BundleManifest` (`src-tauri/src/transfer/bundle.rs`) | `schemaVersion`, `format` (`"paperkite-book-bundle"`), `book`, `volumes[]`, `chapters[]`, `bookOutlines[]`, `volumeOutlines[]`, `chapterOutlines[]`, 可选 `coverEntry` / `entitiesJsonEntry` / `notesJsonEntry` |
 | `<appDataDir>/logs/paperkite.log*` | `AppLogger` / `LogInfo` (`src-tauri/src/logging.rs`) | 独立滚转运行错误日志（硬上限 `4 MiB`，自动脱敏与滑动去重，仅本机） |
-| `<appDataDir>/fonts/{meta.json, custom-font-<ulid>.{ttf,otf,woff2}}` | `CustomFontInfo` / `PickCustomFontCandidateResult` (`src-tauri/src/storage/font.rs`) | `schemaVersion`, `displayName`, `fileName`, `format`, `sizeBytes`, `updatedAt`, `extensions`（SFNT/WOFF2 头结构 + 魔术字节校验 + `32 MiB` 上限；先内存校验再经版本化文件名两阶段原子提交，严格隔离于工作区与同步） |
+| `<appDataDir>/fonts/{meta.json, custom-font-<ulid>.{ttf,otf,woff2}}` | `CustomFontInfo` / `PickCustomFontCandidateResult` (`src-tauri/src/storage/font.rs`) | `schemaVersion`, `displayName`, `fileName`, `format`, `sizeBytes`, `updatedAt`, `extensions`（SFNT/WOFF2 头结构 + 魔术字节校验 + `32 MiB` 上限；先落受控暂存 `.pending-<ulid>.tmp` 校验再经版本化文件名原子重命名提交，严格隔离于工作区与同步） |
 | `sync-manifest.json`, `blobs/<sha256>`, `.paperkite/sync-state.json`, `.paperkite/sync-bases/{workspace.json, <bookId>.json}` | `SyncManifest` / `SyncFileEntry` / `LocalSyncState` (`src-tauri/src/models/sync.rs`, `src-tauri/src/sync/config.rs`) | `schemaVersion`, `rev`, `updatedAt`, `files`（含可选内容寻址 `remoteKey?: "blobs/<sha256>"`）, 本机基线与退避状态及本地三方合并基线 |
 | `.paperkite/sync-config.json` & `.paperkite/device.json` | `SyncConfig` (`src-tauri/src/sync/config.rs`) / `DeviceInfo` (`src-tauri/src/models/sync.rs`) | WebDAV 非敏感连接参数与设备 ID；密码仅存系统安全凭证存储 |
 
@@ -47,7 +47,7 @@
 | 分组 | 命令名 | 职责摘要 |
 | :--- | :--- | :--- |
 | **System & Logging** | `get_app_info`, `get_startup_status`, `rebuild_workspace_index`, `open_workspace_folder`, `check_app_update`, `download_and_install_update`, `open_external_url`, `write_client_log`, `get_log_info`, `clear_logs`, `open_logs_folder` | 应用信息、启动健康与损坏索引自救、目录打开、GitHub 官方更新检查与校验安装、HTTPS 外链打开、前端上报与本地日志管理 |
-| **Custom Font** | `get_custom_font_info`, `pick_custom_font_candidate`, `read_custom_font_bytes`, `commit_custom_font_import`, `discard_custom_font_import`, `clear_custom_font` | 双端本机自定义字体「先校验再落盘」全流程（选文件与结构校验入内存候选、经 `tauri::ipc::Response` 直传前端 `FontFace.load()` 验证、通过后两阶段原子提交、失败即丢弃不毁旧字体，零 CSP 放宽）与移除 |
+| **Custom Font** | `get_custom_font_info`, `pick_custom_font_candidate`, `read_custom_font_bytes`, `commit_custom_font_import`, `discard_custom_font_import`, `clear_custom_font` | 双端本机自定义字体「先校验再落盘」全流程（选文件与结构校验入受控 `.pending-<ulid>.tmp` 暂存、经 `tauri::ipc::Response` 直传前端 `FontFace.load()` 验证、通过后原子重命名提交、失败即丢弃清理不毁旧字体，零 CSP 放宽）与移除 |
 | **Workspace & Profile** | `get_workspace`, `create_book`, `update_book`, `delete_book`, `reorder_books`, `set_book_cover`, `read_asset_data_url`, `get_author_profile`, `save_author_profile`, `get_workspace_stats` | 工作区与书籍 CRUD/排序、封面与作者资料读写、全书库字数统计 |
 | **Catalog & Chapter** | `get_book_tree`, `create_volume`, `update_volume`, `delete_volume`, `create_chapter`, `update_chapter_meta`, `reorder_catalog`, `delete_chapter`, `read_chapter`, `save_chapter`, `get_daily_stats` | 卷章目录树管理、正文原子读写、自动快照与每日字数流水 |
 | **Outline** | `create_book_outline`, `update_book_outline`, `delete_book_outline`, `reorder_book_outlines`, `read_outline`, `save_outline` | 多总纲 CRUD/排序及总纲 / 卷纲 / 章纲正文读写 |

@@ -44,12 +44,22 @@ const {
   onClose: () => emit("close"),
 });
 
+function isLeavingSheet(): boolean {
+  return Boolean(maskRef.value?.classList.contains("pk-sheet-up-leave-active"));
+}
+
+function handleClose() {
+  if (isLeavingSheet()) return;
+  emit("close");
+}
+
 onMounted(() => {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   dialogId = pushDialog({
     getContainer: () => maskRef.value,
     canClose: () => true,
-    onClose: () => emit("close"),
+    onClose: handleClose,
+    isLeaving: isLeavingSheet,
   });
 });
 
@@ -79,7 +89,7 @@ onBeforeUnmount(() => {
     aria-label="设定详情"
     tabindex="-1"
     class="pk-sheet-mask preview-sheet-mask"
-    v-backdrop-close="() => emit('close')"
+    v-backdrop-close="handleClose"
   >
     <div
       class="pk-sheet-panel preview-sheet-panel"

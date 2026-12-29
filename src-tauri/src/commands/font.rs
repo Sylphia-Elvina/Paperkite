@@ -74,8 +74,7 @@ pub async fn pick_custom_font_candidate(
 
     #[cfg(target_os = "android")]
     let store_owned = store.inner().clone();
-    #[cfg(not(target_os = "android"))]
-    let _ = store;
+    let fonts_dir = store.fonts_dir();
 
     let res = tauri::async_runtime::spawn_blocking(move || {
         #[cfg(not(target_os = "android"))]
@@ -100,7 +99,7 @@ pub async fn pick_custom_font_candidate(
             let path = file_path
                 .into_path()
                 .map_err(|e| PaperkiteError::InvalidInput(format!("无法解析所选字体路径: {e}")))?;
-            storage_prepare_custom_font_candidate_from_path(&path, None)
+            storage_prepare_custom_font_candidate_from_path(&fonts_dir, &path, None)
         }
 
         #[cfg(target_os = "android")]
@@ -121,10 +120,14 @@ pub async fn pick_custom_font_candidate(
                 "font/sfnt".into(),
                 "application/font-sfnt".into(),
                 "application/x-font-truetype".into(),
+                "application/x-truetype-font".into(),
                 "application/x-font-ttf".into(),
                 "application/x-font-opentype".into(),
+                "application/x-opentype".into(),
                 "application/font-woff2".into(),
+                "application/x-font-woff2".into(),
                 "application/octet-stream".into(),
+                "binary/octet-stream".into(),
             ];
             let dir_str = staging_dir.to_string_lossy().to_string();
             let picked = tauri_plugin_paperkite_android_transfer::pick_import_file_to_staging(
@@ -161,6 +164,7 @@ pub async fn pick_custom_font_candidate(
             let _cleanup_guard = StagingFileGuard(staged_path.clone());
 
             storage_prepare_custom_font_candidate_from_path(
+                &fonts_dir,
                 &staged_path,
                 picked.display_name.as_deref(),
             )
@@ -180,7 +184,7 @@ pub async fn read_custom_font_bytes(
 ) -> PaperkiteResult<tauri::ipc::Response> {
     let fonts_dir = store.fonts_dir();
     let res = tauri::async_runtime::spawn_blocking(move || match token {
-        Some(t) if !t.trim().is_empty() => storage_read_pending_custom_font_bytes(&t),
+        Some(t) if !t.trim().is_empty() => storage_read_pending_custom_font_bytes(&fonts_dir, &t),
         _ => storage_read_custom_font_bytes(&fonts_dir),
     })
     .await

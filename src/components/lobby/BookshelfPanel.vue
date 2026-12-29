@@ -76,25 +76,24 @@ async function handleCreateBook(payload: { title: string; summary: string }) {
   }
 }
 
-let editLoadSeq = 0;
+const loadingEditBook = ref(false);
 
 function handleOpenBook(bookId: string) {
   void ws.openBookInTab(bookId).catch((err) => ws.setError(err));
 }
 
 async function openEditBook(book: BookSummary) {
-  const seq = ++editLoadSeq;
-  editingBook.value = book;
-  editTitle.value = book.title;
-  editSummary.value = "";
+  if (loadingEditBook.value || savingEdit.value) return;
+  loadingEditBook.value = true;
   try {
     const full = await api.getBookTree(book.id);
-    if (seq !== editLoadSeq || editingBook.value?.id !== book.id) return;
+    editTitle.value = full.title || book.title;
     editSummary.value = full.summary;
-  } catch {
-    if (seq === editLoadSeq && editingBook.value?.id === book.id) {
-      editSummary.value = "";
-    }
+    editingBook.value = book;
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    loadingEditBook.value = false;
   }
 }
 
@@ -183,6 +182,7 @@ function buildBookMenuItems(book: BookSummary, idx: number): ContextMenuEntry[] 
       id: "book-edit",
       label: "编辑书名与简介",
       icon: Pencil,
+      disabled: loadingEditBook.value || savingEdit.value,
       action: () => openEditBook(book),
     },
     {
@@ -356,6 +356,7 @@ function openImportModal() {
     <AppDialogPortal>
       <BookEditModal
         v-if="editingBook"
+        :key="editingBook.id"
         mode="edit"
         :initial-title="editTitle"
         :initial-summary="editSummary"
@@ -408,7 +409,7 @@ function openImportModal() {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.tool-btn:hover {
+.tool-btn:active {
   background: var(--bg-hover);
 }
 
@@ -456,11 +457,6 @@ function openImportModal() {
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-card);
   transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
-}
-
-.cover-box:hover {
-  transform: translateY(-2px);
-  border-color: var(--border-strong);
 }
 
 .cover-box:active {
@@ -539,9 +535,23 @@ function openImportModal() {
   transition: opacity var(--transition-fast);
 }
 
-.cover-box:hover .cover-more-btn,
 .cover-more-btn:focus-visible {
   opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tool-btn:hover {
+    background: var(--bg-hover);
+  }
+
+  .cover-box:hover {
+    transform: translateY(-2px);
+    border-color: var(--border-strong);
+  }
+
+  .cover-box:hover .cover-more-btn {
+    opacity: 1;
+  }
 }
 
 @media (max-width: 767px) {

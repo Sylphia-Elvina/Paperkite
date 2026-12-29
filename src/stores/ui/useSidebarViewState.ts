@@ -86,17 +86,15 @@ export function useSidebarViewState() {
 
   watch(lobbyTab, (next) => {
     if (next !== "me") {
+      if (meSubpageBackLocked.value) return;
       meSubpage.value = "root";
     }
   });
 
   function navigateMeSubpage(target: MeSubpage) {
-    if (target === meSubpage.value) return;
+    if (meSubpageBackLocked.value || target === meSubpage.value) return;
     const targetDepth = ME_SUBPAGE_DEPTH[target] ?? 0;
     const currentDepth = ME_SUBPAGE_DEPTH[meSubpage.value] ?? 0;
-    if (meSubpageBackLocked.value && targetDepth < currentDepth) {
-      return;
-    }
     meSubpageDirection.value = targetDepth < currentDepth ? "back" : "forward";
     meSubpage.value = target;
   }

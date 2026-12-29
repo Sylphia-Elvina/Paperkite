@@ -91,9 +91,11 @@ const emit = defineEmits<{
   color: var(--text-primary);
 }
 
-.batch-select-all:hover:not(:disabled),
-.batch-exit-btn:hover {
-  background: var(--bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .batch-select-all:hover:not(:disabled),
+  .batch-exit-btn:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .batch-select-all:disabled {
@@ -140,18 +142,22 @@ const emit = defineEmits<{
   white-space: nowrap;
 }
 
-.batch-act-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
+@media (hover: hover) and (pointer: fine) {
+  .batch-act-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
 }
 
 .batch-act-btn.danger {
   color: var(--status-danger);
 }
 
-.batch-act-btn.danger:hover:not(:disabled) {
-  background: rgba(220, 38, 38, 0.08);
-  border-color: rgba(220, 38, 38, 0.35);
+@media (hover: hover) and (pointer: fine) {
+  .batch-act-btn.danger:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.08);
+    border-color: rgba(220, 38, 38, 0.35);
+  }
 }
 
 .batch-act-btn:disabled {

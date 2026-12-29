@@ -570,8 +570,10 @@ onBeforeUnmount(() => {
   color: #fff;
 }
 
-.btn-mode-toggle.is-edit-btn:hover {
-  background: var(--accent-hover);
+@media (hover: hover) and (pointer: fine) {
+  .btn-mode-toggle.is-edit-btn:hover {
+    background: var(--accent-hover);
+  }
 }
 
 .btn-mode-toggle.is-preview-btn {
@@ -580,10 +582,12 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
 }
 
-.btn-mode-toggle.is-preview-btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--accent);
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .btn-mode-toggle.is-preview-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
 }
 
 /* Appearances Entry Card */
@@ -601,9 +605,11 @@ onBeforeUnmount(() => {
   transition: border-color var(--transition-fast), background var(--transition-fast);
 }
 
-.entry-card-btn:hover {
-  border-color: var(--accent);
-  background: var(--bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .entry-card-btn:hover {
+    border-color: var(--accent);
+    background: var(--bg-hover);
+  }
 }
 
 .entry-left {

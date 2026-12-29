@@ -44,6 +44,8 @@ const { dragSession, startPointerTrack, isDragging, isDropState } = useListDragR
     busy.value = true;
     try {
       await ws.saveTagOrder(props.kind, names);
+    } catch (err) {
+      ws.setError(err);
     } finally {
       busy.value = false;
     }
@@ -59,6 +61,8 @@ async function moveTag(index: number, delta: -1 | 1) {
   busy.value = true;
   try {
     await ws.saveTagOrder(props.kind, names);
+  } catch (err) {
+    ws.setError(err);
   } finally {
     busy.value = false;
   }
@@ -78,6 +82,8 @@ async function deleteTag(tag: string, count: number) {
   try {
     await ws.deleteTagAcrossItems(props.kind, tag);
     emit("tag-deleted", tag);
+  } catch (err) {
+    ws.setError(err);
   } finally {
     busy.value = false;
   }

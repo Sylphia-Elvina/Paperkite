@@ -153,6 +153,7 @@ let previousFocus: HTMLElement | null = null;
 const {
   isDragging: isDraggingSheet,
   panelStyle: sheetPanelStyle,
+  reset: resetSheetDrag,
   onTouchStart: onResizeTouchStart,
   onTouchMove: onResizeTouchMove,
   onTouchEnd: onResizeTouchEnd,
@@ -165,7 +166,12 @@ const {
   onClose: () => emit("close"),
 });
 
+function isLeavingSheet(): boolean {
+  return Boolean(maskRef.value?.classList.contains("pk-sheet-up-leave-active"));
+}
+
 function handleCloseOrBack() {
+  if (isLeavingSheet()) return;
   if (isPrivacySubpage.value) {
     ui.mobileBottomSheetSubpage = "root";
     return;
@@ -179,10 +185,12 @@ onMounted(() => {
     getContainer: () => maskRef.value,
     canClose: () => true,
     onClose: handleCloseOrBack,
+    isLeaving: isLeavingSheet,
   });
 });
 
 onBeforeUnmount(() => {
+  resetSheetDrag();
   const container = maskRef.value;
   const activeInside =
     container && document.activeElement instanceof HTMLElement

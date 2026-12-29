@@ -163,10 +163,16 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast);
 }
 
-.pk-ctx-item:hover:not(:disabled),
 .pk-ctx-item:focus-visible:not(:disabled) {
   outline: none;
   background: var(--bg-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pk-ctx-item:hover:not(:disabled) {
+    outline: none;
+    background: var(--bg-hover);
+  }
 }
 
 .pk-ctx-item:disabled {

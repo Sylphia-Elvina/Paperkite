@@ -37,6 +37,7 @@ const props = withDefaults(
     customBack?: boolean;
     backTitle?: string;
     closeTitle?: string;
+    skipFocusRestore?: boolean;
   }>(),
   {
     title: "",
@@ -52,6 +53,7 @@ const props = withDefaults(
     customBack: false,
     backTitle: "返回",
     closeTitle: "关闭",
+    skipFocusRestore: false,
   },
 );
 
@@ -103,6 +105,7 @@ function handleDesktopBack() {
     :backdrop-close="backdropClose"
     :auto-focus="autoFocus"
     :escape-as-back="customBack"
+    :skip-focus-restore="skipFocusRestore"
     @close="handleClose"
     @back="handleDesktopBack"
   >
@@ -364,8 +367,13 @@ function handleDesktopBack() {
 
   .pk-wf-head {
     min-height: calc(48px + var(--pk-safe-top));
-    padding: var(--pk-safe-top) 8px 0 6px;
+    padding: var(--pk-safe-top) calc(8px + var(--pk-safe-right)) 0 calc(6px + var(--pk-safe-left));
     gap: 6px;
+  }
+
+  .pk-wf-body {
+    padding-left: var(--pk-safe-left);
+    padding-right: var(--pk-safe-right);
   }
 
   .pk-wf-back-btn.mobile-only {
@@ -385,7 +393,8 @@ function handleDesktopBack() {
   }
 
   .pk-wf-foot {
-    padding: 10px 12px calc(10px + var(--pk-safe-bottom));
+    padding: 10px calc(12px + var(--pk-safe-right)) calc(10px + var(--pk-safe-bottom))
+      calc(12px + var(--pk-safe-left));
   }
 }
 </style>

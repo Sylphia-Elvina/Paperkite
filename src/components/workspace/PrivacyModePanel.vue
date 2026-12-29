@@ -210,9 +210,11 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
   border-radius: var(--radius-sm);
 }
 
-.pp-back-btn:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .pp-back-btn:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
 }
 
 .pp-title {
@@ -231,8 +233,10 @@ const focusScopeOptions: Array<{ value: PrivacyFocusScope; label: string }> = [
   border-radius: var(--radius-sm);
 }
 
-.pp-reset-btn:hover {
-  background: var(--accent-soft);
+@media (hover: hover) and (pointer: fine) {
+  .pp-reset-btn:hover {
+    background: var(--accent-soft);
+  }
 }
 
 .pp-body {

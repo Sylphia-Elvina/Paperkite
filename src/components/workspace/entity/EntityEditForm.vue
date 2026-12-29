@@ -364,8 +364,10 @@ defineExpose({
   justify-content: center;
 }
 
-.icon-trigger-btn:hover {
-  border-color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .icon-trigger-btn:hover {
+    border-color: var(--accent);
+  }
 }
 
 .icon-popover {
@@ -408,9 +410,11 @@ defineExpose({
   border: 1px solid transparent;
 }
 
-.icon-opt:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .icon-opt:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .icon-opt.active {
@@ -504,8 +508,10 @@ defineExpose({
   border-radius: var(--radius-sm);
 }
 
-.btn-text:hover {
-  background: var(--accent-soft);
+@media (hover: hover) and (pointer: fine) {
+  .btn-text:hover {
+    background: var(--accent-soft);
+  }
 }
 
 .kv-list {
@@ -551,9 +557,11 @@ defineExpose({
   color: var(--text-muted);
 }
 
-.kv-del:hover {
-  background: var(--bg-hover);
-  color: var(--status-danger);
+@media (hover: hover) and (pointer: fine) {
+  .kv-del:hover {
+    background: var(--bg-hover);
+    color: var(--status-danger);
+  }
 }
 
 .detail-area {

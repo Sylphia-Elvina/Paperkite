@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import { Check, ChevronDown } from "@lucide/vue";
+import { registerTopPopover } from "@/utils/dialogStack";
 import { computeSelectMenuStyle } from "./appSelectPosition";
 
 export interface AppSelectOption {
@@ -55,12 +56,18 @@ function scrollHighlightedIntoView() {
   optEl?.scrollIntoView({ block: "nearest" });
 }
 
-const hasDescriptions = computed(() => props.options.some((opt) => Boolean(opt.description)));
+const hasDescriptions = computed(() =>
+  props.options.some((opt) => Boolean(opt.description || opt.hint)),
+);
 
 function updatePosition() {
   const el = triggerRef.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();
+  if (open.value && (rect.bottom <= 0 || rect.top >= window.innerHeight)) {
+    closeMenu();
+    return;
+  }
   menuStyle.value = computeSelectMenuStyle({
     rect,
     viewportWidth: window.innerWidth,
@@ -70,6 +77,7 @@ function updatePosition() {
 }
 
 let listenersAttached = false;
+let unregisterPopover: (() => void) | null = null;
 
 function attachWindowListeners() {
   if (listenersAttached) return;
@@ -95,7 +103,10 @@ async function openMenu() {
   const selectedIdx = props.options.findIndex((opt) => opt.value === props.modelValue);
   highlightedIndex.value = selectedIdx >= 0 ? selectedIdx : props.options.length > 0 ? 0 : -1;
   updatePosition();
+  if (!open.value) return;
   attachWindowListeners();
+  unregisterPopover?.();
+  unregisterPopover = registerTopPopover(closeMenu);
   await nextTick();
   if (!open.value) return;
   scrollHighlightedIntoView();
@@ -103,6 +114,8 @@ async function openMenu() {
 
 function closeMenu() {
   detachWindowListeners();
+  unregisterPopover?.();
+  unregisterPopover = null;
   if (!open.value) return;
   open.value = false;
   highlightedIndex.value = -1;
@@ -114,6 +127,19 @@ watch(
     if (disabled) {
       closeMenu();
     }
+  },
+);
+
+watch(
+  () => props.options,
+  (nextOptions) => {
+    if (!open.value) return;
+    if (nextOptions.length === 0) {
+      highlightedIndex.value = -1;
+    } else if (highlightedIndex.value >= nextOptions.length) {
+      highlightedIndex.value = nextOptions.length - 1;
+    }
+    updatePosition();
   },
 );
 

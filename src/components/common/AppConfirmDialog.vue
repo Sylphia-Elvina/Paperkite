@@ -3,9 +3,20 @@ import { nextTick, ref, watch } from "vue";
 import { X } from "@lucide/vue";
 import AppModalShell from "@/components/common/AppModalShell.vue";
 import { useDialogStore } from "@/stores/dialog";
+import { closeAllPopovers } from "@/utils/dialogStack";
 
 const dialog = useDialogStore();
 const inputRef = ref<HTMLInputElement | null>(null);
+
+watch(
+  () => dialog.active,
+  (active) => {
+    if (active) {
+      closeAllPopovers();
+    }
+  },
+  { immediate: true },
+);
 
 watch(
   () => dialog.active?.prompt,
@@ -15,6 +26,7 @@ watch(
     inputRef.value?.focus();
     inputRef.value?.select();
   },
+  { immediate: true },
 );
 
 function submitPrompt(event: KeyboardEvent) {
@@ -38,7 +50,13 @@ function submitPrompt(event: KeyboardEvent) {
         <div class="pk-confirm-card">
           <div class="pk-confirm-head">
             <h3>{{ dialog.active.title }}</h3>
-            <button type="button" class="pk-confirm-close" title="关闭" @click="dialog.cancel()">
+            <button
+              type="button"
+              class="pk-confirm-close"
+              title="关闭"
+              aria-label="关闭"
+              @click="dialog.cancel()"
+            >
               <X :size="15" />
             </button>
           </div>
@@ -51,6 +69,7 @@ function submitPrompt(event: KeyboardEvent) {
               v-model="dialog.promptInput"
               class="pk-confirm-input"
               type="text"
+              data-autofocus
               :placeholder="dialog.active.prompt.placeholder"
               :maxlength="dialog.active.prompt.maxLength"
               @keydown.enter="submitPrompt"

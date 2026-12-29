@@ -99,13 +99,17 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.win-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .win-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
-.win-close:hover {
-  background: #e11d48;
-  color: #ffffff;
+@media (hover: hover) and (pointer: fine) {
+  .win-close:hover {
+    background: #e11d48;
+    color: #ffffff;
+  }
 }
 </style>

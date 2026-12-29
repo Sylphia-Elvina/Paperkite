@@ -1,7 +1,8 @@
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -9,22 +10,30 @@ use ulid::Ulid;
 
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::{Extensions, SCHEMA_VERSION};
-use crate::storage::{atomic_write_bytes, atomic_write_json, read_json_file};
+use crate::storage::{
+    atomic_write_bytes, atomic_write_json, read_json_file, rename_replace_with_retry,
+};
 
 pub const MAX_CUSTOM_FONT_BYTES: usize = 32 * 1024 * 1024;
 const MIN_CUSTOM_FONT_BYTES: usize = 12;
 const MIN_WOFF2_HEADER_BYTES: usize = 48;
 const MAX_SFNT_TABLES: usize = 256;
+const MAX_WOFF2_TRAILING_PADDING: usize = 3;
+const PENDING_CANDIDATE_TTL: Duration = Duration::from_secs(300);
 const META_FILE_NAME: &str = "meta.json";
 const ALLOWED_FORMATS: [&str; 3] = ["ttf", "otf", "woff2"];
 
+// Lock order: always acquire FONT_IO_LOCK before PENDING_FONT_CANDIDATE.
 static FONT_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static PENDING_FONT_CANDIDATE: OnceLock<Mutex<Option<PendingCustomFont>>> = OnceLock::new();
 
 struct PendingCustomFont {
     token: String,
     display_name: String,
-    bytes: Vec<u8>,
+    format: &'static str,
+    size_bytes: u64,
+    staging_path: PathBuf,
+    created_at: Instant,
 }
 
 fn lock_font_io() -> std::sync::MutexGuard<'static, ()> {
@@ -113,8 +122,13 @@ pub fn validate_font_bytes(bytes: &[u8]) -> PaperkiteResult<&'static str> {
             ));
         }
         let declared_len = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-        let num_tables = u16::from_be_bytes([bytes[12], bytes[13]]);
-        if declared_len < MIN_WOFF2_HEADER_BYTES || declared_len > bytes.len() || num_tables == 0 {
+        let num_tables = u16::from_be_bytes([bytes[12], bytes[13]]) as usize;
+        if declared_len < MIN_WOFF2_HEADER_BYTES
+            || declared_len > bytes.len()
+            || bytes.len().saturating_sub(declared_len) > MAX_WOFF2_TRAILING_PADDING
+            || num_tables == 0
+            || num_tables > MAX_SFNT_TABLES
+        {
             return Err(PaperkiteError::InvalidInput(
                 "WOFF2 字体结构无效或已截断，无法导入".into(),
             ));
@@ -151,18 +165,35 @@ fn is_any_managed_font_file_name(name: &str) -> bool {
         .any(|fmt| is_allowed_font_file_name_for_format(name, fmt))
 }
 
+fn is_pending_candidate_file_name(name: &str) -> bool {
+    name.starts_with(".pending-") && name.ends_with(".tmp")
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 fn sanitize_display_name(raw_name: Option<&str>, format: &str) -> String {
     let candidate = raw_name
         .and_then(|raw| raw.rsplit(['/', '\\']).next())
         .unwrap_or("")
         .chars()
-        .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
+        .filter(|c| !c.is_control() && !is_bidi_control(*c) && *c != '/' && *c != '\\')
         .collect::<String>();
     let trimmed = candidate.trim();
     if trimmed.is_empty() {
         return format!("custom-font.{format}");
     }
     trimmed.chars().take(120).collect()
+}
+
+fn clear_pending_slot_unlocked(slot: &mut Option<PendingCustomFont>) {
+    if let Some(prev) = slot.take() {
+        let _ = fs::remove_file(&prev.staging_path);
+    }
 }
 
 fn read_validated_meta_unlocked(fonts_dir: &Path) -> PaperkiteResult<Option<CustomFontInfo>> {
@@ -220,9 +251,11 @@ pub fn get_custom_font_info(fonts_dir: &Path) -> PaperkiteResult<Option<CustomFo
     read_validated_meta_unlocked(fonts_dir)
 }
 
-/// Validates and stages a picked font file in memory so the frontend rendering engine can verify it
-/// with `FontFace.load()` before any file under `<appDataRoot>/fonts/` is written.
+/// Validates and stages a picked font file to a controlled `.pending-<ulid>.tmp` file under
+/// `<appDataRoot>/fonts/` so the frontend rendering engine can verify it with `FontFace.load()`
+/// before committing — avoiding holding up to 32 MiB resident in memory or cloning buffers.
 pub fn prepare_custom_font_candidate_from_path(
+    fonts_dir: &Path,
     source_path: &Path,
     display_name_override: Option<&str>,
 ) -> PaperkiteResult<PickCustomFontCandidateResult> {
@@ -246,12 +279,19 @@ pub fn prepare_custom_font_candidate_from_path(
     let display_name = sanitize_display_name(display_name_override.or(fallback_name), format);
     let size_bytes = bytes.len() as u64;
     let token = Ulid::new().to_string();
+    let staging_path = fonts_dir.join(format!(".pending-{token}.tmp"));
 
+    let _io_guard = lock_font_io();
     let mut slot = lock_pending_candidate();
+    clear_pending_slot_unlocked(&mut slot);
+    atomic_write_bytes(&staging_path, &bytes)?;
     *slot = Some(PendingCustomFont {
         token: token.clone(),
         display_name: display_name.clone(),
-        bytes,
+        format,
+        size_bytes,
+        staging_path,
+        created_at: Instant::now(),
     });
 
     Ok(PickCustomFontCandidateResult {
@@ -264,20 +304,50 @@ pub fn prepare_custom_font_candidate_from_path(
     })
 }
 
-/// Reads bytes of a validated in-memory font candidate for frontend `FontFace.load()` verification.
-pub fn read_pending_custom_font_bytes(token: &str) -> PaperkiteResult<Vec<u8>> {
-    let slot = lock_pending_candidate();
+/// Reads bytes of a staged font candidate for frontend `FontFace.load()` verification.
+pub fn read_pending_custom_font_bytes(fonts_dir: &Path, token: &str) -> PaperkiteResult<Vec<u8>> {
+    let _io_guard = lock_font_io();
+    let mut slot = lock_pending_candidate();
     let Some(candidate) = slot.as_ref() else {
         return Err(PaperkiteError::NotFound("待校验字体已过期，请重新选择".into()));
     };
     if candidate.token != token {
         return Err(PaperkiteError::InvalidInput("待校验字体令牌已失效，请重新选择".into()));
     }
-    Ok(candidate.bytes.clone())
+    if candidate.created_at.elapsed() > PENDING_CANDIDATE_TTL {
+        clear_pending_slot_unlocked(&mut slot);
+        return Err(PaperkiteError::NotFound("待校验字体已过期，请重新选择".into()));
+    }
+    if candidate.staging_path.parent() != Some(fonts_dir) {
+        clear_pending_slot_unlocked(&mut slot);
+        return Err(PaperkiteError::InvalidInput("待校验字体路径无效，请重新选择".into()));
+    }
+
+    let file = File::open(&candidate.staging_path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            PaperkiteError::NotFound("待校验字体已过期，请重新选择".into())
+        } else {
+            PaperkiteError::Io(err)
+        }
+    })?;
+    let alloc_hint = file
+        .metadata()
+        .map(|m| (m.len() as usize).min(MAX_CUSTOM_FONT_BYTES))
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(alloc_hint);
+    file.take((MAX_CUSTOM_FONT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != candidate.size_bytes {
+        clear_pending_slot_unlocked(&mut slot);
+        return Err(PaperkiteError::InvalidInput("待校验字体文件已被修改，请重新选择".into()));
+    }
+    validate_font_bytes(&bytes)?;
+    Ok(bytes)
 }
 
-/// Discards an in-memory font candidate, freeing its buffer immediately without touching disk.
+/// Discards a staged font candidate, removing its `.pending-*.tmp` file without touching the active font.
 pub fn discard_custom_font_candidate(token: Option<&str>) {
+    let _io_guard = lock_font_io();
     let mut slot = lock_pending_candidate();
     let should_clear = match (slot.as_ref(), token) {
         (Some(candidate), Some(expected)) => candidate.token == expected,
@@ -285,16 +355,25 @@ pub fn discard_custom_font_candidate(token: Option<&str>) {
         (None, _) => false,
     };
     if should_clear {
-        *slot = None;
+        clear_pending_slot_unlocked(&mut slot);
     }
 }
 
-/// Commits a verified in-memory font candidate to `<appDataRoot>/fonts/` atomically.
+/// Commits a verified staged font candidate to `<appDataRoot>/fonts/` atomically under `FONT_IO_LOCK`.
 pub fn commit_custom_font_candidate(fonts_dir: &Path, token: &str) -> PaperkiteResult<CustomFontInfo> {
+    let _io_guard = lock_font_io();
     let candidate = {
         let mut slot = lock_pending_candidate();
         match slot.as_ref() {
-            Some(c) if c.token == token => slot.take(),
+            Some(c) if c.token == token => {
+                if c.created_at.elapsed() > PENDING_CANDIDATE_TTL {
+                    clear_pending_slot_unlocked(&mut slot);
+                    return Err(PaperkiteError::NotFound(
+                        "待校验字体已过期，请重新选择".into(),
+                    ));
+                }
+                slot.take()
+            }
             Some(_) => {
                 return Err(PaperkiteError::InvalidInput(
                     "待校验字体令牌已失效，请重新选择".into(),
@@ -310,7 +389,44 @@ pub fn commit_custom_font_candidate(fonts_dir: &Path, token: &str) -> PaperkiteR
     let Some(candidate) = candidate else {
         return Err(PaperkiteError::NotFound("待校验字体已过期，请重新选择".into()));
     };
-    save_custom_font_bytes(fonts_dir, &candidate.bytes, Some(&candidate.display_name))
+    if candidate.staging_path.parent() != Some(fonts_dir) {
+        let _ = fs::remove_file(&candidate.staging_path);
+        return Err(PaperkiteError::InvalidInput("待校验字体路径无效，请重新选择".into()));
+    }
+
+    let file_name = format!("custom-font-{}.{}", Ulid::new(), candidate.format);
+    let target_font_path = fonts_dir.join(&file_name);
+    let target_meta_path = fonts_dir.join(META_FILE_NAME);
+
+    // Phase 1: move verified staging binary to its unique versioned path (zero-copy rename)
+    if let Err(err) = rename_replace_with_retry(&candidate.staging_path, &target_font_path) {
+        let _ = fs::remove_file(&candidate.staging_path);
+        return Err(if err.kind() == std::io::ErrorKind::NotFound {
+            PaperkiteError::NotFound("待校验字体已过期，请重新选择".into())
+        } else {
+            PaperkiteError::Io(err)
+        });
+    }
+
+    // Phase 2: commit metadata index atomically; clean up the newly committed binary on failure
+    let info = CustomFontInfo {
+        schema_version: SCHEMA_VERSION,
+        display_name: candidate.display_name,
+        file_name: file_name.clone(),
+        format: candidate.format.to_string(),
+        size_bytes: candidate.size_bytes,
+        updated_at: Utc::now().to_rfc3339(),
+        extensions: Extensions::new(),
+    };
+    if let Err(err) = atomic_write_json(&target_meta_path, &info) {
+        let _ = fs::remove_file(&target_font_path);
+        return Err(err);
+    }
+
+    // Phase 3: remove stale font binaries from previous installs
+    cleanup_other_managed_fonts_unlocked(fonts_dir, Some(&file_name));
+
+    Ok(info)
 }
 
 /// Atomically stores a validated font binary under `<appDataRoot>/fonts/` using a unique versioned
@@ -373,13 +489,22 @@ pub fn read_custom_font_bytes(fonts_dir: &Path) -> PaperkiteResult<Vec<u8>> {
     let mut bytes = Vec::with_capacity(alloc_hint);
     file.take((MAX_CUSTOM_FONT_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != info.size_bytes {
+        return Err(PaperkiteError::InvalidInput(
+            "自定义字体文件已损坏或被外部篡改".into(),
+        ));
+    }
     validate_font_bytes(&bytes)?;
     Ok(bytes)
 }
 
-/// Removes the installed custom font metadata and any stored font binaries.
+/// Removes the installed custom font metadata, pending candidates, and any stored font binaries.
 pub fn clear_custom_font(fonts_dir: &Path) -> PaperkiteResult<()> {
     let _guard = lock_font_io();
+    {
+        let mut slot = lock_pending_candidate();
+        clear_pending_slot_unlocked(&mut slot);
+    }
     let meta_path = fonts_dir.join(META_FILE_NAME);
     if let Err(err) = fs::remove_file(&meta_path) {
         if err.kind() != std::io::ErrorKind::NotFound {
@@ -387,7 +512,67 @@ pub fn clear_custom_font(fonts_dir: &Path) -> PaperkiteResult<()> {
         }
     }
     cleanup_other_managed_fonts_unlocked(fonts_dir, None);
+    if let Ok(entries) = fs::read_dir(fonts_dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if is_pending_candidate_file_name(name) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+/// Removes orphan managed font binaries (`custom-font-*.<ext>` not referenced by a valid `meta.json`)
+/// and stale unreferenced `.pending-*.tmp` files under `<appDataRoot>/fonts/`.
+pub fn cleanup_orphan_font_files(fonts_dir: &Path) -> usize {
+    if !fonts_dir.is_dir() {
+        return 0;
+    }
+    let _guard = lock_font_io();
+    let active_file_name = read_validated_meta_unlocked(fonts_dir)
+        .ok()
+        .flatten()
+        .map(|info| info.file_name);
+
+    let active_pending_name = {
+        let mut slot = lock_pending_candidate();
+        if let Some(candidate) = slot.as_ref() {
+            if candidate.created_at.elapsed() > PENDING_CANDIDATE_TTL {
+                clear_pending_slot_unlocked(&mut slot);
+                None
+            } else if candidate.staging_path.parent() == Some(fonts_dir) {
+                candidate
+                    .staging_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    let Ok(entries) = fs::read_dir(fonts_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let is_orphan_font = is_any_managed_font_file_name(&name)
+            && active_file_name.as_deref() != Some(name.as_str());
+        let is_orphan_pending = is_pending_candidate_file_name(&name)
+            && active_pending_name.as_deref() != Some(name.as_str());
+        if (is_orphan_font || is_orphan_pending) && fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -480,22 +665,27 @@ mod tests {
         let otf_new = sample_otf();
         fs::write(&new_src, &otf_new).unwrap();
 
-        // Prepare candidate: disk font is still Old.ttf
-        let picked = prepare_custom_font_candidate_from_path(&new_src, None).unwrap();
+        // Prepare candidate: disk font is still Old.ttf and staged in .pending-<token>.tmp
+        let picked = prepare_custom_font_candidate_from_path(&dir, &new_src, None).unwrap();
         let token = picked.token.clone().unwrap();
+        let staged_path = dir.join(format!(".pending-{token}.tmp"));
+        assert!(staged_path.is_file());
         assert_eq!(picked.format.as_deref(), Some("otf"));
-        assert_eq!(read_pending_custom_font_bytes(&token).unwrap(), otf_new);
+        assert_eq!(read_pending_custom_font_bytes(&dir, &token).unwrap(), otf_new);
         assert_eq!(get_custom_font_info(&dir).unwrap().unwrap().display_name, old_info.display_name);
 
-        // Discard candidate: disk remains Old.ttf and token becomes invalid
+        // Discard candidate: disk remains Old.ttf, staging file removed, token becomes invalid
         discard_custom_font_candidate(Some(&token));
-        assert!(read_pending_custom_font_bytes(&token).is_err());
+        assert!(!staged_path.exists());
+        assert!(read_pending_custom_font_bytes(&dir, &token).is_err());
         assert_eq!(read_custom_font_bytes(&dir).unwrap(), ttf_old);
 
-        // Prepare again and commit: disk atomically updates to NewSerif.otf
-        let picked2 = prepare_custom_font_candidate_from_path(&new_src, None).unwrap();
+        // Prepare again and commit: disk atomically updates to NewSerif.otf via rename
+        let picked2 = prepare_custom_font_candidate_from_path(&dir, &new_src, None).unwrap();
         let token2 = picked2.token.unwrap();
+        let staged_path2 = dir.join(format!(".pending-{token2}.tmp"));
         let committed = commit_custom_font_candidate(&dir, &token2).unwrap();
+        assert!(!staged_path2.exists());
         assert_eq!(committed.display_name, "NewSerif.otf");
         assert_eq!(read_custom_font_bytes(&dir).unwrap(), otf_new);
         assert!(!dir.join(&old_info.file_name).exists());
@@ -547,6 +737,26 @@ mod tests {
             "INVALID_INPUT"
         );
 
+        // WOFF2 with excessive trailing garbage beyond 3-byte padding
+        let mut trailing_woff2 = sample_woff2();
+        trailing_woff2.extend_from_slice(&[0u8; 64]);
+        assert_eq!(
+            save_custom_font_bytes(&dir, &trailing_woff2, Some("trailing.woff2"))
+                .unwrap_err()
+                .code(),
+            "INVALID_INPUT"
+        );
+
+        // WOFF2 with excessive table count (> MAX_SFNT_TABLES)
+        let mut huge_tables_woff2 = sample_woff2();
+        huge_tables_woff2[12..14].copy_from_slice(&(500u16).to_be_bytes());
+        assert_eq!(
+            save_custom_font_bytes(&dir, &huge_tables_woff2, Some("tables.woff2"))
+                .unwrap_err()
+                .code(),
+            "INVALID_INPUT"
+        );
+
         // Existing font stays completely intact
         let current = get_custom_font_info(&dir).unwrap().unwrap();
         assert_eq!(current.display_name, "KeepMe.ttf");
@@ -562,7 +772,7 @@ mod tests {
 
         // Directory rejected
         assert_eq!(
-            prepare_custom_font_candidate_from_path(&dir, None)
+            prepare_custom_font_candidate_from_path(&dir, &dir, None)
                 .unwrap_err()
                 .code(),
             "INVALID_INPUT"
@@ -618,6 +828,34 @@ mod tests {
         let info2 =
             save_custom_font_bytes(&dir, &ttf, Some(r"C:\Windows\Fonts\CustomFont.ttf")).unwrap();
         assert_eq!(info2.display_name, "CustomFont.ttf");
+
+        let info3 = save_custom_font_bytes(
+            &dir,
+            &ttf,
+            Some("Font\u{202E}ftt.exe\u{202C}.ttf"),
+        )
+        .unwrap();
+        assert!(!info3.display_name.contains('\u{202E}'));
+        assert!(!info3.display_name.contains('\u{202C}'));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleans_up_orphan_font_binaries_and_stale_pending_files_while_keeping_active() {
+        let dir = make_temp_fonts_dir();
+        let ttf = sample_ttf();
+        let active = save_custom_font_bytes(&dir, &ttf, Some("Active.ttf")).unwrap();
+        let orphan_font = dir.join(format!("custom-font-{}.otf", Ulid::new()));
+        let orphan_pending = dir.join(format!(".pending-{}.tmp", Ulid::new()));
+        fs::write(&orphan_font, sample_otf()).unwrap();
+        fs::write(&orphan_pending, b"stale").unwrap();
+
+        let removed = cleanup_orphan_font_files(&dir);
+        assert_eq!(removed, 2);
+        assert!(dir.join(&active.file_name).is_file());
+        assert!(!orphan_font.exists());
+        assert!(!orphan_pending.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

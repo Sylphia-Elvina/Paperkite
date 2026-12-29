@@ -73,13 +73,30 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
         { value: "dark", label: "深灰暗黑" },
       ],
 );
+function handleSelectFont(preset: FontPreset) {
+  if (ui.customFontLoading) return;
+  ui.clearCustomFontError();
+  ui.typography.fontPreset = preset;
+}
+
+function handleResetTypography() {
+  if (ui.customFontLoading) return;
+  ui.clearCustomFontError();
+  ui.resetTypography();
+}
 </script>
 
 <template>
   <div class="appearance-section" :class="{ compact: compactLabels }">
     <div v-if="compactLabels" class="block-head">
       <span>外观与排版</span>
-      <button class="reset-link" title="恢复默认排版" @click="ui.resetTypography()">
+      <button
+        type="button"
+        class="reset-link"
+        title="恢复默认排版"
+        :disabled="ui.customFontLoading"
+        @click="handleResetTypography"
+      >
         <RotateCcw :size="12" />
         <span>重置</span>
       </button>
@@ -88,7 +105,12 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
     <div class="ctrl-group">
       <div v-if="!compactLabels" class="ctrl-head">
         <span>主题</span>
-        <button class="reset-link" @click="ui.resetTypography()">
+        <button
+          type="button"
+          class="reset-link"
+          :disabled="ui.customFontLoading"
+          @click="handleResetTypography"
+        >
           <RotateCcw :size="12" />
           <span>恢复默认</span>
         </button>
@@ -119,7 +141,7 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
           class="seg-btn"
           :class="{ active: ui.typography.fontPreset === opt.value }"
           :disabled="ui.customFontLoading"
-          @click="ui.typography.fontPreset = opt.value"
+          @click="handleSelectFont(opt.value)"
         >
           {{ opt.label }}
         </button>
@@ -300,8 +322,19 @@ const themeOptions = computed<Array<{ value: ThemeMode; label: string }>>(() =>
   color: var(--text-muted);
 }
 
-.appearance-section.compact .reset-link:hover {
+.reset-link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.appearance-section.compact .reset-link:active:not(:disabled) {
   color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .appearance-section.compact .reset-link:hover:not(:disabled) {
+    color: var(--accent);
+  }
 }
 
 .seg-row {

@@ -328,8 +328,10 @@ watch(
   color: var(--text-muted);
 }
 
-.tiny-link:hover {
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .tiny-link:hover {
+    color: var(--accent);
+  }
 }
 
 .badge-num {
@@ -395,9 +397,11 @@ watch(
   transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 }
 
-.tool-tile:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .tool-tile:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .tool-tile.active {
@@ -433,9 +437,11 @@ watch(
   border: 1px solid var(--border-subtle);
 }
 
-.mention-card:hover {
-  border-color: var(--accent);
-  background: var(--bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .mention-card:hover {
+    border-color: var(--accent);
+    background: var(--bg-hover);
+  }
 }
 
 .m-top {
@@ -488,9 +494,11 @@ watch(
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.rail-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .rail-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .rail-btn.active {

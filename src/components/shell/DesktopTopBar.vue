@@ -304,9 +304,11 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.home-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .home-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .home-btn.active {
@@ -335,9 +337,11 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.tab-scroll-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .tab-scroll-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .book-tabs {
@@ -370,9 +374,11 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.book-tab:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .book-tab:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .book-tab.active {
@@ -407,10 +413,12 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.bt-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .bt-close:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    opacity: 1;
+  }
 }
 
 .drag-spacer {
@@ -438,9 +446,11 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.top-icon-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .top-icon-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .top-icon-btn.sync-top-btn.state-synced {

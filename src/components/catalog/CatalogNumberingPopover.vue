@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { X } from "@lucide/vue";
 import AppSelect, { type AppSelectOption } from "@/components/common/AppSelect.vue";
+import { registerTopPopover } from "@/utils/dialogStack";
 import {
   CHAPTER_STYLE_OPTIONS,
   COUNT_MODE_OPTIONS,
@@ -66,6 +67,17 @@ function handleSave() {
     config: { ...draft.value.config },
   });
 }
+
+let unregisterPopover: (() => void) | null = null;
+
+onMounted(() => {
+  unregisterPopover = registerTopPopover(() => emit("close"));
+});
+
+onBeforeUnmount(() => {
+  unregisterPopover?.();
+  unregisterPopover = null;
+});
 </script>
 
 <template>
@@ -144,7 +156,7 @@ function handleSave() {
   color: var(--text-muted);
 }
 
-.np-close:hover {
+.np-close:active {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -204,7 +216,18 @@ function handleSave() {
   font-weight: 500;
 }
 
-.np-save-btn:hover {
+.np-save-btn:active {
   background: var(--accent-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .np-close:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .np-save-btn:hover {
+    background: var(--accent-hover);
+  }
 }
 </style>

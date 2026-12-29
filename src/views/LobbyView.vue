@@ -337,7 +337,7 @@ function handleTriggerSync() {
   transition: background var(--transition-fast);
 }
 
-.profile-card:hover {
+.profile-card:active:not(:disabled) {
   background: var(--bg-hover);
 }
 
@@ -393,7 +393,7 @@ function handleTriggerSync() {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.nav-item:hover {
+.nav-item:active:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -409,5 +409,16 @@ function handleTriggerSync() {
   min-width: 0;
   min-height: 0;
   background: var(--bg-canvas);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .profile-card:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .nav-item:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 </style>

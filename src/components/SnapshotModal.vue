@@ -33,12 +33,14 @@ const snapshots = ref<SnapshotMeta[]>([]);
 const filterMode = ref<SnapshotFilter>("all");
 const selectedSnapId = ref<string | null>(null);
 const selectedRecord = ref<SnapshotRecord | null>(null);
+const selectedRecordError = ref<string | null>(null);
 const mobileDetailOpen = ref(false);
 const viewMode = ref<"diff" | "raw">("diff");
 const loadingList = ref(false);
 const loadingRecord = ref(false);
 const acting = ref(false);
 let readSeq = 0;
+let listSeq = 0;
 
 const REASON_LABELS: Record<string, string> = {
   auto: "自动快照",
@@ -113,6 +115,7 @@ function syncWorkspaceSnapshotsCache(list: SnapshotMeta[]) {
 }
 
 async function refreshSnapshots(preferSelectId?: string | null) {
+  const seq = ++listSeq;
   loadingList.value = true;
   try {
     const list = await api.listSnapshots(
@@ -120,6 +123,7 @@ async function refreshSnapshots(preferSelectId?: string | null) {
       props.request.targetId,
       props.request.targetKind,
     );
+    if (seq !== listSeq) return;
     snapshots.value = list;
     syncWorkspaceSnapshotsCache(list);
 
@@ -128,8 +132,11 @@ async function refreshSnapshots(preferSelectId?: string | null) {
       if (preferSelectId && list.some((s) => s.id === preferSelectId)) {
         selectedSnapId.value = preferSelectId;
       } else if (selectedSnapId.value && !list.some((s) => s.id === selectedSnapId.value)) {
+        readSeq += 1;
+        loadingRecord.value = false;
         selectedSnapId.value = null;
         selectedRecord.value = null;
+        selectedRecordError.value = null;
         mobileDetailOpen.value = false;
       }
       return;
@@ -145,18 +152,27 @@ async function refreshSnapshots(preferSelectId?: string | null) {
     if (nextId) {
       await selectSnapshot(nextId, false);
     } else {
+      readSeq += 1;
+      loadingRecord.value = false;
       selectedSnapId.value = null;
       selectedRecord.value = null;
+      selectedRecordError.value = null;
     }
   } catch (err) {
+    if (seq !== listSeq) return;
     ws.errorMessage = formatErrorMessage(err);
   } finally {
-    loadingList.value = false;
+    if (seq === listSeq) {
+      loadingList.value = false;
+    }
   }
 }
 
-async function selectSnapshot(id: string, openMobileDetail = true) {
+async function selectSnapshot(id: string, openMobileDetail = true, force = false) {
+  if (acting.value && !force) return;
   selectedSnapId.value = id;
+  selectedRecord.value = null;
+  selectedRecordError.value = null;
   if (ui.isMobileViewport && openMobileDetail) {
     mobileDetailOpen.value = true;
   }
@@ -174,7 +190,8 @@ async function selectSnapshot(id: string, openMobileDetail = true) {
   } catch (err) {
     if (seq !== readSeq) return;
     selectedRecord.value = null;
-    ws.errorMessage = formatErrorMessage(err);
+    selectedRecordError.value = formatErrorMessage(err);
+    ws.errorMessage = selectedRecordError.value;
   } finally {
     if (seq === readSeq) {
       loadingRecord.value = false;
@@ -182,12 +199,30 @@ async function selectSnapshot(id: string, openMobileDetail = true) {
   }
 }
 
+function handleSnapItemKeydown(event: KeyboardEvent, id: string) {
+  if (event.target !== event.currentTarget) return;
+  event.preventDefault();
+  void selectSnapshot(id, true);
+}
+
+watch(
+  () => ui.isMobileViewport,
+  (isMobile) => {
+    if (!isMobile && mobileDetailOpen.value) {
+      mobileDetailOpen.value = false;
+    }
+  },
+);
+
 watch(filterMode, async () => {
   if (ui.isMobileViewport) return;
   const visible = filteredSnapshots.value;
   if (visible.length === 0) {
+    readSeq += 1;
+    loadingRecord.value = false;
     selectedSnapId.value = null;
     selectedRecord.value = null;
+    selectedRecordError.value = null;
     return;
   }
   if (!selectedSnapId.value || !visible.some((s) => s.id === selectedSnapId.value)) {
@@ -209,19 +244,22 @@ async function handleManualSnapshot() {
       props.request.targetId,
       props.request.targetKind,
     );
+    const seq = ++listSeq;
     const list = await api.listSnapshots(
       props.request.bookId,
       props.request.targetId,
       props.request.targetKind,
     );
-    snapshots.value = list;
-    syncWorkspaceSnapshotsCache(list);
-    const newestManual = list.find((s) => s.reason === "manual") ?? list[0] ?? null;
-    if (!ui.isMobileViewport && newestManual) {
-      if (filterMode.value === "auto") {
-        filterMode.value = "all";
+    if (seq === listSeq) {
+      snapshots.value = list;
+      syncWorkspaceSnapshotsCache(list);
+      const newestManual = list.find((s) => s.reason === "manual") ?? list[0] ?? null;
+      if (!ui.isMobileViewport && newestManual) {
+        if (filterMode.value === "auto") {
+          filterMode.value = "all";
+        }
+        await selectSnapshot(newestManual.id, false, true);
       }
-      await selectSnapshot(newestManual.id, false);
     }
     ws.showToast("已保存手动留档快照");
   } catch (err) {
@@ -240,7 +278,7 @@ async function handleDeleteSnapshot(snap: SnapshotMeta, event?: Event) {
     confirmText: "删除快照",
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || acting.value) return;
 
   acting.value = true;
   try {
@@ -251,8 +289,11 @@ async function handleDeleteSnapshot(snap: SnapshotMeta, event?: Event) {
       props.request.targetKind,
     );
     if (selectedSnapId.value === snap.id) {
+      readSeq += 1;
+      loadingRecord.value = false;
       selectedSnapId.value = null;
       selectedRecord.value = null;
+      selectedRecordError.value = null;
       if (ui.isMobileViewport) {
         mobileDetailOpen.value = false;
       }
@@ -273,7 +314,7 @@ async function handleRestore() {
     message: "确定恢复到此历史快照吗？当前最新稿件会自动先存一份「恢复前备份」快照。",
     confirmText: "确认恢复",
   });
-  if (!ok) return;
+  if (!ok || acting.value || !selectedRecord.value) return;
 
   acting.value = true;
   try {
@@ -289,12 +330,15 @@ async function handleRestore() {
       props.request.targetKind,
     );
     await props.request.onRestored?.(restored);
+    const seq = ++listSeq;
     const refreshed = await api.listSnapshots(
       props.request.bookId,
       props.request.targetId,
       props.request.targetKind,
     );
-    syncWorkspaceSnapshotsCache(refreshed);
+    if (seq === listSeq) {
+      syncWorkspaceSnapshotsCache(refreshed);
+    }
     ws.showToast("已恢复至选定历史快照（原稿已自动留档备份）");
     emit("close");
   } catch (err) {
@@ -311,19 +355,7 @@ function handleClose() {
   emit("close");
 }
 
-function handleBackPress(): boolean {
-  if (isBusy.value) {
-    return true;
-  }
-  if (ui.isMobileViewport && mobileDetailOpen.value) {
-    mobileDetailOpen.value = false;
-    return true;
-  }
-  return false;
-}
-
 defineExpose({
-  handleBackPress,
   isBusy: () => isBusy.value,
 });
 
@@ -368,21 +400,19 @@ onMounted(() => {
     <template #header-actions>
       <div v-if="ui.isMobileViewport && mobileDetailOpen" class="detail-head-actions">
         <button
-          v-if="selectedRecord"
           type="button"
           class="detail-icon-btn danger"
           title="删除快照"
           aria-label="删除快照"
-          :disabled="acting"
-          @click="handleDeleteSnapshot(selectedRecord)"
+          :disabled="acting || loadingRecord || !selectedRecord"
+          @click="selectedRecord && handleDeleteSnapshot(selectedRecord)"
         >
           <Trash2 :size="16" />
         </button>
         <button
-          v-if="selectedRecord"
           type="button"
           class="primary-btn compact"
-          :disabled="acting"
+          :disabled="acting || loadingRecord || !selectedRecord"
           @click="handleRestore"
         >
           <RotateCcw :size="13" />
@@ -402,6 +432,8 @@ onMounted(() => {
           <div class="filter-bar" role="tablist" aria-label="快照来源筛选">
             <button
               type="button"
+              role="tab"
+              :aria-selected="filterMode === 'all'"
               class="filter-tab"
               :class="{ active: filterMode === 'all' }"
               @click="filterMode = 'all'"
@@ -411,6 +443,8 @@ onMounted(() => {
             </button>
             <button
               type="button"
+              role="tab"
+              :aria-selected="filterMode === 'manual'"
               class="filter-tab"
               :class="{ active: filterMode === 'manual' }"
               @click="filterMode = 'manual'"
@@ -420,6 +454,8 @@ onMounted(() => {
             </button>
             <button
               type="button"
+              role="tab"
+              :aria-selected="filterMode === 'auto'"
               class="filter-tab"
               :class="{ active: filterMode === 'auto' }"
               @click="filterMode = 'auto'"
@@ -442,7 +478,8 @@ onMounted(() => {
                 role="button"
                 tabindex="0"
                 @click="selectSnapshot(snap.id, true)"
-                @keydown.enter.prevent="selectSnapshot(snap.id, true)"
+                @keydown.enter="handleSnapItemKeydown($event, snap.id)"
+                @keydown.space="handleSnapItemKeydown($event, snap.id)"
               >
                 <div class="snap-top">
                   <span
@@ -485,7 +522,7 @@ onMounted(() => {
 
         <!-- Desktop Right Preview Pane -->
         <div v-if="!ui.isMobileViewport" class="snap-preview">
-          <template v-if="selectedRecord">
+          <template v-if="selectedSnapId">
             <div class="preview-bar">
               <div class="seg">
                 <button
@@ -510,20 +547,25 @@ onMounted(() => {
                   type="button"
                   class="danger-ghost-btn"
                   title="删除此快照"
-                  :disabled="acting"
-                  @click="handleDeleteSnapshot(selectedRecord)"
+                  :disabled="acting || loadingRecord || !selectedRecord"
+                  @click="selectedRecord && handleDeleteSnapshot(selectedRecord)"
                 >
                   <Trash2 :size="13" />
                   <span>删除</span>
                 </button>
-                <button type="button" class="primary-btn" :disabled="acting" @click="handleRestore">
+                <button
+                  type="button"
+                  class="primary-btn"
+                  :disabled="acting || loadingRecord || !selectedRecord"
+                  @click="handleRestore"
+                >
                   <RotateCcw :size="13" />
                   <span>恢复此版本</span>
                 </button>
               </div>
             </div>
 
-            <div v-if="viewMode === 'diff'" class="diff-summary-bar">
+            <div v-if="selectedRecord && viewMode === 'diff'" class="diff-summary-bar">
               <span v-if="diffSummary.identical" class="diff-same-note">
                 此快照与当前最新稿件内容完全一致
               </span>
@@ -534,9 +576,23 @@ onMounted(() => {
                 <strong class="stat-del">-{{ diffSummary.removed }} 行</strong>
               </span>
             </div>
-            <DiffDegradedBanner v-if="viewMode === 'diff' && diffDegraded" />
+            <DiffDegradedBanner v-if="selectedRecord && viewMode === 'diff' && diffDegraded" />
 
             <div v-if="loadingRecord" class="empty-tip">正在读取快照内容…</div>
+            <div v-else-if="selectedRecordError" class="empty-tip error-tip">
+              <p>{{ selectedRecordError }}</p>
+              <button
+                type="button"
+                class="secondary-btn retry-btn"
+                :disabled="acting"
+                @click="selectedSnapId && selectSnapshot(selectedSnapId, false)"
+              >
+                重新加载
+              </button>
+            </div>
+            <div v-else-if="!selectedRecord" class="empty-tip">
+              未读取到快照内容，请重试或选择其他快照。
+            </div>
             <div v-else-if="viewMode === 'diff'" class="diff-box">
               <div
                 v-for="(line, idx) in diffLines"
@@ -592,8 +648,21 @@ onMounted(() => {
             </div>
             <DiffDegradedBanner v-if="selectedRecord && viewMode === 'diff' && diffDegraded" />
 
-            <div v-if="loadingRecord || !selectedRecord" class="empty-tip">
-              正在读取快照内容…
+            <div v-if="loadingRecord" class="empty-tip">正在读取快照内容…</div>
+            <div v-else-if="selectedRecordError" class="empty-tip error-tip">
+              <p>{{ selectedRecordError }}</p>
+              <button
+                v-if="selectedSnapId"
+                type="button"
+                class="secondary-btn retry-btn"
+                :disabled="acting"
+                @click="selectSnapshot(selectedSnapId, true)"
+              >
+                重新加载
+              </button>
+            </div>
+            <div v-else-if="!selectedRecord" class="empty-tip">
+              未读取到快照内容，请返回列表重新选择。
             </div>
             <div v-else-if="viewMode === 'diff'" class="diff-box">
               <div
@@ -926,12 +995,12 @@ onMounted(() => {
 }
 
 .stat-add {
-  color: #16a34a;
+  color: var(--status-ok);
   font-weight: 600;
 }
 
 .stat-del {
-  color: #dc2626;
+  color: var(--status-danger);
   font-weight: 600;
 }
 
@@ -987,6 +1056,22 @@ onMounted(() => {
   color: var(--text-muted);
   text-align: center;
   line-height: 1.7;
+}
+
+.error-tip {
+  color: var(--status-danger);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.error-tip p {
+  margin: 0;
+}
+
+.retry-btn {
+  color: var(--text-primary);
 }
 
 /* Mobile Slide-Over Detail Subpage */

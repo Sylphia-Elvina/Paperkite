@@ -153,7 +153,7 @@ export function usePointerDragStateMachine<TMeta = unknown>(
       document.removeEventListener("visibilitychange", onDocumentVisibilityChange);
     }
     if (enableEscapeCancel) {
-      window.removeEventListener("keydown", onWindowKeydown);
+      window.removeEventListener("keydown", onWindowKeydown, true);
     }
   }
 
@@ -167,7 +167,7 @@ export function usePointerDragStateMachine<TMeta = unknown>(
       document.addEventListener("visibilitychange", onDocumentVisibilityChange);
     }
     if (enableEscapeCancel) {
-      window.addEventListener("keydown", onWindowKeydown);
+      window.addEventListener("keydown", onWindowKeydown, true);
     }
   }
 

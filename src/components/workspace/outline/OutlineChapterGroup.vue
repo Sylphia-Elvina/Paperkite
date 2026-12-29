@@ -227,8 +227,10 @@ function volumeChapterIds(volumeId: string): string[] {
   transition: background var(--transition-fast);
 }
 
-.sub-vol-header:hover {
-  background: var(--bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .sub-vol-header:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .sub-vol-header.drop-inside {
@@ -275,9 +277,11 @@ function volumeChapterIds(volumeId: string): string[] {
   padding-left: 22px;
 }
 
-.outline-row:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .outline-row:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .outline-row.active {

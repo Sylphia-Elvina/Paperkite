@@ -44,32 +44,44 @@ onMounted(() => {
       <section class="summary-grid">
         <div class="stat-card">
           <div class="stat-value">
-            {{ (overview?.todayNetWords ?? 0) >= 0 ? (overview?.todayNetWords ?? 0).toLocaleString() : overview?.todayNetWords }}
-            <span class="stat-unit">字</span>
+            <template v-if="overview">
+              {{ overview.todayNetWords >= 0 ? overview.todayNetWords.toLocaleString() : overview.todayNetWords }}
+              <span class="stat-unit">字</span>
+            </template>
+            <span v-else>—</span>
           </div>
           <div class="stat-label">今日字数</div>
         </div>
 
         <div class="stat-card">
           <div class="stat-value">
-            {{ (overview?.totalWords ?? ws.totalWorkspaceWords).toLocaleString() }}
-            <span class="stat-unit">字</span>
+            <template v-if="overview">
+              {{ overview.totalWords.toLocaleString() }}
+              <span class="stat-unit">字</span>
+            </template>
+            <span v-else>—</span>
           </div>
           <div class="stat-label">累计总字数</div>
         </div>
 
         <div class="stat-card">
           <div class="stat-value">
-            {{ todayMinutes }}
-            <span class="stat-unit">分钟</span>
+            <template v-if="overview">
+              {{ todayMinutes }}
+              <span class="stat-unit">分钟</span>
+            </template>
+            <span v-else>—</span>
           </div>
           <div class="stat-label">今日时长</div>
         </div>
 
         <div class="stat-card">
           <div class="stat-value">
-            {{ todaySpeed }}
-            <span class="stat-unit">字/分</span>
+            <template v-if="overview">
+              {{ todaySpeed }}
+              <span class="stat-unit">字/分</span>
+            </template>
+            <span v-else>—</span>
           </div>
           <div class="stat-label">今日速度</div>
         </div>
@@ -79,13 +91,30 @@ onMounted(() => {
       <section class="section-block">
         <h3>各书字数概览</h3>
         <AppStateNotice
-          v-if="!overview"
+          v-if="ws.statsLoading && !overview"
           variant="loading"
           message="正在加载作品字数统计…"
           bordered
         />
         <AppStateNotice
-          v-else-if="overview.books.length === 0"
+          v-else-if="ws.statsError && !overview"
+          variant="error"
+          :message="`加载作品字数统计失败：${ws.statsError}`"
+          bordered
+        >
+          <template #action>
+            <button
+              type="button"
+              class="retry-btn"
+              :disabled="ws.statsLoading"
+              @click="ws.refreshWorkspaceStats()"
+            >
+              重试
+            </button>
+          </template>
+        </AppStateNotice>
+        <AppStateNotice
+          v-else-if="!overview || overview.books.length === 0"
           variant="empty"
           message="暂无作品记录。"
           bordered
@@ -111,13 +140,30 @@ onMounted(() => {
       <section class="section-block">
         <h3>每日字数记录</h3>
         <AppStateNotice
-          v-if="!overview"
+          v-if="ws.statsLoading && !overview"
           variant="loading"
           message="正在加载每日字数记录…"
           bordered
         />
         <AppStateNotice
-          v-else-if="overview.dailyEntries.length === 0"
+          v-else-if="ws.statsError && !overview"
+          variant="error"
+          :message="`加载每日字数记录失败：${ws.statsError}`"
+          bordered
+        >
+          <template #action>
+            <button
+              type="button"
+              class="retry-btn"
+              :disabled="ws.statsLoading"
+              @click="ws.refreshWorkspaceStats()"
+            >
+              重试
+            </button>
+          </template>
+        </AppStateNotice>
+        <AppStateNotice
+          v-else-if="!overview || overview.dailyEntries.length === 0"
           variant="empty"
           message="还没有每日码字流水，开始写作后将自动按日静默记录。"
           bordered
@@ -235,11 +281,35 @@ onMounted(() => {
   transition: border-color var(--transition-fast), background var(--transition-fast);
 }
 
+.retry-btn {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--status-danger);
+  border: 1px solid currentColor;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.retry-btn:active:not(:disabled) {
+  background: rgba(220, 38, 38, 0.12);
+}
+
+.retry-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .book-stat-row:active {
   background: var(--bg-hover);
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .retry-btn:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.12);
+  }
+
   .book-stat-row:hover {
     border-color: var(--accent);
     background: var(--bg-hover);

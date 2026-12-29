@@ -133,7 +133,7 @@ async function handleStatusSyncClick() {
   if (!sync.isConfigured) {
     const moved = await ws.goToLobby("me");
     if (moved) {
-      ui.meSubpage = "sync";
+      ui.navigateMeSubpage("sync");
     }
     return;
   }
@@ -207,6 +207,15 @@ async function openSnapshotModal(request?: SnapshotModalRequest) {
     },
   });
 }
+
+const transferModalKey = computed(() => {
+  const req = launcher.transferRequest;
+  if (!req) return "";
+  const bookId = "bookId" in req ? req.bookId : "";
+  const chapterId = "chapterId" in req && req.chapterId ? req.chapterId : "";
+  const volumeId = "volumeId" in req && req.volumeId ? req.volumeId : "";
+  return `${req.mode}:${bookId}:${chapterId}:${volumeId}`;
+});
 
 function closeSnapshotModal() {
   launcher.closeSnapshotModal();
@@ -653,6 +662,7 @@ onBeforeUnmount(() => {
     <Transition name="pk-workflow-page">
       <SnapshotModal
         v-if="launcher.snapshotRequest"
+        :key="`${launcher.snapshotRequest.targetKind}:${launcher.snapshotRequest.bookId}:${launcher.snapshotRequest.targetId}`"
         :request="launcher.snapshotRequest"
         @close="closeSnapshotModal"
       />
@@ -660,6 +670,7 @@ onBeforeUnmount(() => {
     <Transition name="pk-workflow-page">
       <TransferDialog
         v-if="launcher.transferRequest"
+        :key="transferModalKey"
         :request="launcher.transferRequest"
         @close="launcher.closeTransfer()"
       />
@@ -752,8 +763,14 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
-.focus-exit-btn:hover {
+.focus-exit-btn:active {
   color: var(--text-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .focus-exit-btn:hover {
+    color: var(--text-primary);
+  }
 }
 
 /* Surface Body */
@@ -850,8 +867,14 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.toast-action-btn:hover {
+.toast-action-btn:active {
   opacity: 0.9;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .toast-action-btn:hover {
+    opacity: 0.9;
+  }
 }
 
 /* Startup Degraded Recovery */
@@ -959,7 +982,7 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-.recovery-btn:hover:not(:disabled) {
+.recovery-btn:active:not(:disabled) {
   background: var(--bg-hover);
 }
 
@@ -969,8 +992,18 @@ onBeforeUnmount(() => {
   color: #ffffff;
 }
 
-.recovery-btn.primary:hover:not(:disabled) {
+.recovery-btn.primary:active:not(:disabled) {
   background: var(--accent-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .recovery-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .recovery-btn.primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 
 .recovery-btn:disabled {
@@ -979,13 +1012,7 @@ onBeforeUnmount(() => {
 }
 
 .recovery-btn .spin {
-  animation: recovery-spin 1s linear infinite;
-}
-
-@keyframes recovery-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  animation: pk-spin 1s linear infinite;
 }
 
 @media (max-width: 767px) {

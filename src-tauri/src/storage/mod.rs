@@ -86,6 +86,7 @@ impl WorkspaceStore {
         let fonts_dir = self.fonts_dir();
         if fonts_dir != self.root && fonts_dir.is_dir() {
             removed += sweep_stale_temp_files_in_dir(&fonts_dir, 0, now, max_age);
+            removed += font::cleanup_orphan_font_files(&fonts_dir);
         }
         removed
     }

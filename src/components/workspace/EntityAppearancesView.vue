@@ -164,8 +164,10 @@ onMounted(() => {
   color: var(--text-primary);
 }
 
-.ap-back-btn:hover {
-  background: var(--bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .ap-back-btn:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .ap-refresh-btn {
@@ -178,9 +180,11 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
-.ap-refresh-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .ap-refresh-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .ap-scroll {
@@ -240,9 +244,11 @@ onMounted(() => {
   transition: border-color var(--transition-fast), background var(--transition-fast);
 }
 
-.ap-row:hover {
-  border-color: var(--accent);
-  background: var(--bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .ap-row:hover {
+    border-color: var(--accent);
+    background: var(--bg-hover);
+  }
 }
 
 .ap-row-top {

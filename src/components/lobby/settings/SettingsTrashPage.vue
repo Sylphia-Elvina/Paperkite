@@ -9,6 +9,7 @@ import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { TrashItemKind } from "@/types/models";
 import { formatShortDateTime, safeDateTimestamp } from "@/utils/dateFormat";
+import { formatErrorMessage } from "@/utils/error";
 
 const emit = defineEmits<{
   (e: "busy-change", busy: boolean): void;
@@ -18,12 +19,14 @@ const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 
 const loading = ref(false);
+const loadError = ref<string | null>(null);
 const updatingRetention = ref(false);
 const acting = ref(false);
-const isBusy = computed(() => acting.value || updatingRetention.value);
+const isMutating = computed(() => acting.value || updatingRetention.value);
+const isInteractionDisabled = computed(() => loading.value || isMutating.value);
 
 watch(
-  isBusy,
+  isMutating,
   (busy) => {
     emit("busy-change", busy);
   },
@@ -76,7 +79,7 @@ function remainingRetentionLabel(deletedAt: string): string | null {
 async function handleRetentionChange(nextRaw: string) {
   const nextDays = Number(nextRaw);
   const prevDays = ws.trashConfig.autoPurgeDays;
-  if (Number.isNaN(nextDays) || nextDays === prevDays || isBusy.value) return;
+  if (Number.isNaN(nextDays) || nextDays === prevDays || isInteractionDisabled.value) return;
 
   const isShortening = nextDays > 0 && (prevDays === 0 || nextDays < prevDays);
   if (isShortening) {
@@ -109,7 +112,7 @@ async function handleRetentionChange(nextRaw: string) {
 }
 
 async function handleRestore(id: string) {
-  if (isBusy.value) return;
+  if (isInteractionDisabled.value) return;
   acting.value = true;
   try {
     await ws.restoreTrashItem(id);
@@ -121,7 +124,7 @@ async function handleRestore(id: string) {
 }
 
 async function handleEmpty() {
-  if (ws.trashItems.length === 0 || isBusy.value) return;
+  if (ws.trashItems.length === 0 || isInteractionDisabled.value) return;
   const ok = await dialog.confirm({
     title: "清空回收站",
     message: "确定彻底清空回收站吗？此操作无法撤销。",
@@ -140,7 +143,7 @@ async function handleEmpty() {
 }
 
 async function handlePurge(id: string, title: string) {
-  if (isBusy.value) return;
+  if (isInteractionDisabled.value) return;
   const ok = await dialog.confirm({
     title: "彻底删除",
     message: `确定彻底删除「${title}」吗？此操作无法撤销。`,
@@ -158,21 +161,27 @@ async function handlePurge(id: string, title: string) {
   }
 }
 
-defineExpose({
-  handleEmpty,
-  isBusy: () => isBusy.value,
-});
-
-onMounted(async () => {
-  if (!isTauriRuntime()) return;
+async function loadTrash() {
+  if (!isTauriRuntime() || isInteractionDisabled.value) return;
   loading.value = true;
+  loadError.value = null;
   try {
     await ws.refreshTrash();
   } catch (err) {
-    ws.setError(err);
+    loadError.value = formatErrorMessage(err);
   } finally {
     loading.value = false;
   }
+}
+
+defineExpose({
+  handleEmpty,
+  isBusy: () => isMutating.value,
+  isInteractionDisabled: () => isInteractionDisabled.value,
+});
+
+onMounted(() => {
+  void loadTrash();
 });
 </script>
 
@@ -183,7 +192,7 @@ onMounted(async () => {
       :description="retentionDescription"
       :model-value="retentionValue"
       :options="RETENTION_OPTIONS"
-      :disabled="isBusy"
+      :disabled="isInteractionDisabled"
       @update:model-value="handleRetentionChange"
     />
   </section>
@@ -197,11 +206,46 @@ onMounted(async () => {
     </div>
 
     <AppStateNotice
+      v-if="loadError && ws.trashItems.length > 0"
+      variant="error"
+      compact
+      :message="`刷新回收站失败，当前显示可能并非最新：${loadError}`"
+    >
+      <template #action>
+        <button
+          type="button"
+          class="retry-btn"
+          :disabled="isInteractionDisabled"
+          @click="loadTrash"
+        >
+          重新加载
+        </button>
+      </template>
+    </AppStateNotice>
+
+    <AppStateNotice
       v-if="loading && ws.trashItems.length === 0"
       variant="loading"
       message="正在加载回收站…"
       bordered
     />
+    <AppStateNotice
+      v-else-if="loadError && ws.trashItems.length === 0"
+      variant="error"
+      :message="`加载回收站失败：${loadError}`"
+      bordered
+    >
+      <template #action>
+        <button
+          type="button"
+          class="retry-btn"
+          :disabled="isInteractionDisabled"
+          @click="loadTrash"
+        >
+          重新加载
+        </button>
+      </template>
+    </AppStateNotice>
     <AppStateNotice
       v-else-if="ws.trashItems.length === 0"
       variant="empty"
@@ -229,7 +273,7 @@ onMounted(async () => {
           <button
             type="button"
             class="restore-btn"
-            :disabled="isBusy"
+            :disabled="isInteractionDisabled"
             @click="handleRestore(item.id)"
           >
             <RotateCcw :size="13" />
@@ -238,7 +282,7 @@ onMounted(async () => {
           <button
             type="button"
             class="purge-btn"
-            :disabled="isBusy"
+            :disabled="isInteractionDisabled"
             @click="handlePurge(item.id, item.title)"
           >
             彻底删除
@@ -338,9 +382,25 @@ onMounted(async () => {
 }
 
 .restore-btn:disabled,
-.purge-btn:disabled {
+.purge-btn:disabled,
+.retry-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.retry-btn {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--status-danger);
+  border: 1px solid currentColor;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.retry-btn:active:not(:disabled) {
+  background: rgba(220, 38, 38, 0.12);
 }
 
 .purge-btn {
@@ -357,6 +417,10 @@ onMounted(async () => {
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .retry-btn:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.12);
+  }
+
   .restore-btn:hover:not(:disabled) {
     background: var(--accent);
     color: #ffffff;

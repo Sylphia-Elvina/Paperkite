@@ -14,30 +14,36 @@ import type {
 } from "@/types/models";
 import { CONFLICT_STRATEGY_OPTIONS, isStructuredImportMode } from "@/utils/transferHelpers";
 
-defineProps<{
-  mode: TransferDialogRequest["mode"];
-  fileAccept: string;
-  supportsNativeBundlePicker?: boolean;
-  isBundleSelected: boolean;
-  zipFilename: string;
-  importFilename: string | null;
-  bundlePreview: ImportBookBundlePreview | null;
-  bundleIncludeEntities: boolean;
-  bundleIncludeOutlines: boolean;
-  bundleIncludeNotes: boolean;
-  bundleIncludeCover: boolean;
-  importTitle: string;
-  importVolumeId: string;
-  volumeOptions: AppSelectOption[];
-  importStrategy: ImportConflictStrategy;
-  importPattern: string;
-  importRawText: string;
-  previewing: boolean;
-  chapterPreviews: ImportChapterPreview[];
-  entityPreviews: ImportEntityPreview[];
-  outlinePreviews: ImportOutlinePreview[];
-  notePreviews: ImportNotePreview[];
-}>();
+withDefaults(
+  defineProps<{
+    mode: TransferDialogRequest["mode"];
+    fileAccept: string;
+    supportsNativeBundlePicker?: boolean;
+    isBundleSelected: boolean;
+    zipFilename: string;
+    importFilename: string | null;
+    bundlePreview: ImportBookBundlePreview | null;
+    bundleIncludeEntities: boolean;
+    bundleIncludeOutlines: boolean;
+    bundleIncludeNotes: boolean;
+    bundleIncludeCover: boolean;
+    importTitle: string;
+    importVolumeId: string;
+    volumeOptions: AppSelectOption[];
+    importStrategy: ImportConflictStrategy;
+    importPattern: string;
+    importRawText: string;
+    previewing: boolean;
+    disabled?: boolean;
+    chapterPreviews: ImportChapterPreview[];
+    entityPreviews: ImportEntityPreview[];
+    outlinePreviews: ImportOutlinePreview[];
+    notePreviews: ImportNotePreview[];
+  }>(),
+  {
+    disabled: false,
+  },
+);
 
 const emit = defineEmits<{
   (e: "file-picked", event: Event): void;
@@ -72,6 +78,7 @@ function getInputValue(event: Event): string {
     type="file"
     :accept="fileAccept"
     :multiple="mode !== 'import-book' && mode !== 'import-chapters'"
+    :disabled="disabled"
     class="hidden-input"
     @change="emit('file-picked', $event)"
   />
@@ -81,12 +88,13 @@ function getInputValue(event: Event): string {
       v-if="mode === 'import-book' && supportsNativeBundlePicker"
       type="button"
       class="td-btn-outline"
+      :disabled="disabled"
       @click="emit('pick-native-bundle')"
     >
       <FileArchive :size="14" />
       <span>选择 .zip 书包</span>
     </button>
-    <button type="button" class="td-btn-outline" @click="fileInputRef?.click()">
+    <button type="button" class="td-btn-outline" :disabled="disabled" @click="fileInputRef?.click()">
       <FolderOpen :size="14" />
       <span>{{
         mode === "import-book"
@@ -99,7 +107,13 @@ function getInputValue(event: Event): string {
     <span v-if="zipFilename" class="td-file-tag">
       <FileArchive :size="13" />
       <span>{{ zipFilename }}</span>
-      <button class="td-file-clear" title="清除已选书包" @click="emit('clear-bundle')">
+      <button
+        type="button"
+        class="td-file-clear"
+        title="清除已选书包"
+        :disabled="disabled"
+        @click="emit('clear-bundle')"
+      >
         <X :size="12" />
       </button>
     </span>
@@ -118,6 +132,7 @@ function getInputValue(event: Event): string {
         type="text"
         class="td-input"
         placeholder="输入导入后的书名"
+        :disabled="disabled"
         @input="emit('update:importTitle', getInputValue($event))"
       />
     </div>
@@ -139,6 +154,7 @@ function getInputValue(event: Event): string {
           <input
             :checked="bundleIncludeEntities"
             type="checkbox"
+            :disabled="disabled"
             @change="emit('update:bundleIncludeEntities', isChecked($event))"
           />
           <span>导入设定集（{{ bundlePreview.entityCount }} 项）</span>
@@ -147,6 +163,7 @@ function getInputValue(event: Event): string {
           <input
             :checked="bundleIncludeOutlines"
             type="checkbox"
+            :disabled="disabled"
             @change="emit('update:bundleIncludeOutlines', isChecked($event))"
           />
           <span>导入大纲（{{ bundlePreview.outlineCount }} 篇）</span>
@@ -155,6 +172,7 @@ function getInputValue(event: Event): string {
           <input
             :checked="bundleIncludeNotes"
             type="checkbox"
+            :disabled="disabled"
             @change="emit('update:bundleIncludeNotes', isChecked($event))"
           />
           <span>导入笔记（{{ bundlePreview.noteCount }} 条）</span>
@@ -163,6 +181,7 @@ function getInputValue(event: Event): string {
           <input
             :checked="bundleIncludeCover"
             type="checkbox"
+            :disabled="disabled"
             @change="emit('update:bundleIncludeCover', isChecked($event))"
           />
           <span>导入书籍封面</span>
@@ -180,6 +199,7 @@ function getInputValue(event: Event): string {
         type="text"
         class="td-input"
         placeholder="输入导入后的书名"
+        :disabled="disabled"
         @input="emit('update:importTitle', getInputValue($event))"
       />
     </div>
@@ -189,6 +209,7 @@ function getInputValue(event: Event): string {
       <AppSelect
         :model-value="importVolumeId"
         :options="volumeOptions"
+        :disabled="disabled"
         @update:model-value="emit('update:importVolumeId', $event)"
       />
     </div>
@@ -198,6 +219,7 @@ function getInputValue(event: Event): string {
       <AppSelect
         :model-value="importStrategy"
         :options="CONFLICT_STRATEGY_OPTIONS"
+        :disabled="disabled"
         @update:model-value="(val) => emit('update:importStrategy', val as ImportConflictStrategy)"
       />
     </div>
@@ -210,9 +232,15 @@ function getInputValue(event: Event): string {
           type="text"
           class="td-input"
           placeholder="留空使用默认分章识别规则"
+          :disabled="disabled"
           @input="emit('update:importPattern', getInputValue($event))"
         />
-        <button class="td-btn-outline" :disabled="previewing" @click="emit('run-preview')">
+        <button
+          type="button"
+          class="td-btn-outline"
+          :disabled="disabled || previewing"
+          @click="emit('run-preview')"
+        >
           {{ previewing ? "识别中…" : "预览切分" }}
         </button>
       </div>
@@ -223,8 +251,9 @@ function getInputValue(event: Event): string {
         <span class="td-label">或直接粘贴内容</span>
         <button
           v-if="isStructuredImportMode(mode)"
+          type="button"
           class="td-link-btn"
-          :disabled="previewing || !importRawText.trim()"
+          :disabled="disabled || previewing || !importRawText.trim()"
           @click="emit('run-preview')"
         >
           {{ previewing ? "解析中…" : "刷新预览" }}
@@ -234,6 +263,7 @@ function getInputValue(event: Event): string {
         :value="importRawText"
         rows="5"
         class="td-textarea"
+        :disabled="disabled"
         :placeholder="
           mode === 'import-book' || mode === 'import-chapters'
             ? '在此粘贴小说正文，点击「预览切分」查看自动识别的章节……'
@@ -402,6 +432,14 @@ function getInputValue(event: Event): string {
 
 .td-btn-outline:active:not(:disabled) {
   background: var(--bg-hover);
+}
+
+.td-btn-outline:disabled,
+.td-file-clear:disabled,
+.td-input:disabled,
+.td-textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .td-link-btn {

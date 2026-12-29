@@ -266,7 +266,7 @@ async function handleFilePicked(event: Event) {
   const input = event.target as HTMLInputElement;
   const files = Array.from(input.files ?? []);
   input.value = "";
-  if (files.length === 0) return;
+  if (files.length === 0 || isBusy.value) return;
 
   errorMsg.value = null;
   const first = files[0];
@@ -308,30 +308,49 @@ async function handleFilePicked(event: Event) {
     return;
   }
 
+  const wasBundle = isBundleSelected.value;
   clearBundleSelection();
+  if (wasBundle) {
+    importTitle.value = "";
+  }
   const seq = ++previewSeq;
-
-  if (files.length === 1) {
-    const text = await first.text();
-    if (seq !== previewSeq) return;
-    importFilename.value = first.name;
-    if (props.request.mode === "import-book" && !importTitle.value.trim()) {
-      importTitle.value = stripTextExtension(first.name);
+  previewing.value = true;
+  let readyForPreview = false;
+  try {
+    if (files.length === 1) {
+      const text = await first.text();
+      if (seq !== previewSeq) return;
+      importFilename.value = first.name;
+      if (props.request.mode === "import-book" && (wasBundle || !importTitle.value.trim())) {
+        importTitle.value = stripTextExtension(first.name);
+      }
+      importRawText.value = text;
+    } else {
+      const fileContents = await Promise.all(
+        files.map(async (file) => ({ name: file.name, content: await file.text() })),
+      );
+      if (seq !== previewSeq) return;
+      importFilename.value = files[0].name;
+      importRawText.value = mergeStructuredImportFiles(props.request.mode, fileContents);
     }
-    importRawText.value = text;
-  } else {
-    const fileContents = await Promise.all(
-      files.map(async (file) => ({ name: file.name, content: await file.text() })),
-    );
-    if (seq !== previewSeq) return;
-    importFilename.value = files[0].name;
-    importRawText.value = mergeStructuredImportFiles(props.request.mode, fileContents);
+    readyForPreview = true;
+  } catch (err) {
+    if (seq === previewSeq) {
+      errorMsg.value = formatErrorMessage(err);
+    }
+  } finally {
+    if (!readyForPreview && seq === previewSeq) {
+      previewing.value = false;
+    }
   }
 
-  await runPreview();
+  if (readyForPreview) {
+    await runPreview();
+  }
 }
 
 async function runPreview() {
+  if (exporting.value || importing.value) return;
   const seq = ++previewSeq;
   errorMsg.value = null;
   if (!importRawText.value.trim()) {
@@ -433,14 +452,19 @@ async function handleExport() {
         emit("close");
       }
     } else {
+      const downgradeZip = exportFormat.value === "paperkiteZip";
       const out = await api.exportBook({
         bookId: req.bookId,
         scope: req.scope,
-        format: exportFormat.value === "paperkiteZip" ? "markdown" : exportFormat.value,
+        format: downgradeZip ? "markdown" : exportFormat.value,
         options,
       });
       triggerBrowserDownload(out.suggestedFilename, out.content);
-      ws.showToast(`已导出 ${out.suggestedFilename}`);
+      ws.showToast(
+        downgradeZip
+          ? "浏览器预览环境暂不支持便携书包，已改用 Markdown 导出"
+          : `已导出 ${out.suggestedFilename}`,
+      );
       emit("close");
     }
   } catch (err) {
@@ -451,6 +475,7 @@ async function handleExport() {
 }
 
 const canSubmitImport = computed(() => {
+  if (previewing.value) return false;
   if (importing.value) return false;
   if (props.request.mode === "import-book") {
     if (isBundleSelected.value) {
@@ -644,6 +669,7 @@ async function handleImportSubmit() {
         :bundle-preview="bundlePreview"
         :volume-options="volumeOptions"
         :previewing="previewing"
+        :disabled="isBusy"
         :chapter-previews="chapterPreviews"
         :entity-previews="entityPreviews"
         :outline-previews="outlinePreviews"
@@ -658,9 +684,10 @@ async function handleImportSubmit() {
     </div>
 
     <template #footer>
-      <button class="td-btn-ghost" :disabled="isBusy" @click="handleClose">取消</button>
+      <button type="button" class="td-btn-ghost" :disabled="isBusy" @click="handleClose">取消</button>
       <button
         v-if="isExportMode"
+        type="button"
         class="td-btn-primary"
         :disabled="exporting"
         @click="handleExport"
@@ -669,6 +696,7 @@ async function handleImportSubmit() {
       </button>
       <button
         v-else
+        type="button"
         class="td-btn-primary"
         :disabled="!canSubmitImport"
         @click="handleImportSubmit"

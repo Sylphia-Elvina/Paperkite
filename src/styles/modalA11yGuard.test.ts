@@ -99,11 +99,7 @@ function hasDirective(el: AstNode, dirName: string, argName?: string): boolean {
 
 function isRequiredModalComponent(relPath: string): boolean {
   const fileName = relPath.split("/").pop() ?? "";
-  return (
-    fileName.endsWith("Modal.vue") ||
-    fileName === "TransferDialog.vue" ||
-    fileName === "AppConfirmDialog.vue"
-  );
+  return fileName.endsWith("Modal.vue") || fileName.endsWith("Dialog.vue");
 }
 
 describe("modal accessibility static guard", () => {
@@ -259,6 +255,44 @@ describe("modal accessibility static guard", () => {
       }
     }
 
+    expect(violations).toEqual([]);
+  });
+
+  it("enforces AppDialogPortal host contract: no v-if on portal itself and exactly one direct child element", () => {
+    const entries = Object.entries(vueSources).sort(([a], [b]) => a.localeCompare(b));
+    const violations: string[] = [];
+    let portalCount = 0;
+
+    for (const [relPath, source] of entries) {
+      const { descriptor } = parse(source, { filename: relPath });
+      const elements = collectElements(descriptor.template?.ast as AstNode | undefined);
+
+      for (const el of elements) {
+        if (el.tag !== "AppDialogPortal") continue;
+        portalCount += 1;
+
+        if (
+          hasDirective(el, "if") ||
+          hasDirective(el, "else-if") ||
+          hasDirective(el, "else")
+        ) {
+          violations.push(
+            `${relPath}: <AppDialogPortal> must not carry v-if/v-else-if/v-else (put v-if on its single child so leave transition runs)`,
+          );
+        }
+
+        const directChildren = (el.children ?? []).filter(
+          (child) => child.type === NODE_TYPE_ELEMENT,
+        );
+        if (directChildren.length !== 1) {
+          violations.push(
+            `${relPath}: <AppDialogPortal> must wrap exactly 1 direct child element (found ${directChildren.length})`,
+          );
+        }
+      }
+    }
+
+    expect(portalCount).toBeGreaterThanOrEqual(15);
     expect(violations).toEqual([]);
   });
 });

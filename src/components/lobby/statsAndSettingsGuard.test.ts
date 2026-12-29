@@ -3,59 +3,45 @@ import appVueSource from "@/App.vue?raw";
 import appConfirmDialogSource from "@/components/common/AppConfirmDialog.vue?raw";
 import appDialogFrameSource from "@/components/common/AppDialogFrame.vue?raw";
 import appWorkflowShellSource from "@/components/common/AppWorkflowShell.vue?raw";
-import conflictMergeModalSource from "@/components/ConflictMergeModal.vue?raw";
-import globalSearchSource from "@/components/GlobalSearchModal.vue?raw";
-import snapshotModalSource from "@/components/SnapshotModal.vue?raw";
-import syncPreviewModalSource from "@/components/SyncPreviewModal.vue?raw";
-import catalogRenumberModalSource from "@/components/catalog/CatalogRenumberModal.vue?raw";
-import moveToVolumeModalSource from "@/components/catalog/MoveToVolumeModal.vue?raw";
-import authorProfileModalSource from "@/components/lobby/AuthorProfileModal.vue?raw";
-import bookEditModalSource from "@/components/lobby/BookEditModal.vue?raw";
 import bookshelfPanelSource from "@/components/lobby/BookshelfPanel.vue?raw";
-import mobileBottomSheetSource from "@/components/mobile/MobileBottomSheet.vue?raw";
-import mobileEntityPreviewSheetSource from "@/components/mobile/MobileEntityPreviewSheet.vue?raw";
-import mobileLeftDrawerSource from "@/components/mobile/MobileLeftDrawer.vue?raw";
-import mobilePunctuationBarSource from "@/components/mobile/MobilePunctuationBar.vue?raw";
-import transferDialogSource from "@/components/transfer/TransferDialog.vue?raw";
-import transferImportPanelSource from "@/components/transfer/TransferImportPanel.vue?raw";
-import batchMoveVolumeModalSource from "@/components/workspace/BatchMoveVolumeModal.vue?raw";
-import batchTagModalSource from "@/components/workspace/BatchTagModal.vue?raw";
-import bookSearchSidebarSource from "@/components/workspace/BookSearchSidebar.vue?raw";
-import createItemModalSource from "@/components/workspace/CreateItemModal.vue?raw";
-import quickToolsConfigModalSource from "@/components/workspace/QuickToolsConfigModal.vue?raw";
-import tagManagerModalSource from "@/components/workspace/TagManagerModal.vue?raw";
-import mobileSheetSharedCss from "@/styles/mobileSheetShared.css?raw";
-import searchSharedCss from "@/styles/searchShared.css?raw";
 import mobileBookHubSource from "@/views/mobile/MobileBookHubView.vue?raw";
 import statsOverviewSource from "./StatsOverviewPanel.vue?raw";
-import settingsSharedCss from "./settings/settingsShared.css?raw";
-import settingsAppearanceSource from "./settings/SettingsAppearancePage.vue?raw";
-import settingsSyncServerSource from "./settings/SettingsSyncServerPage.vue?raw";
-import settingsSyncPolicySource from "./settings/SettingsSyncPolicyPage.vue?raw";
-import settingsSyncMaintenanceSource from "./settings/SettingsSyncMaintenancePage.vue?raw";
 import settingsEditorSource from "./settings/SettingsEditorPage.vue?raw";
 import settingsNumberingSource from "./settings/SettingsNumberingPage.vue?raw";
-import settingsTrashSource from "./settings/SettingsTrashPage.vue?raw";
+import settingsSyncPolicySource from "./settings/SettingsSyncPolicyPage.vue?raw";
 import settingsMePanelSource from "./SettingsMePanel.vue?raw";
 
-function stripFineHoverBlocks(source: string): string {
+const allStyleSources = import.meta.glob("../../**/*.{vue,css}", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
+function extractStyleContent(relPath: string, source: string): string {
+  if (relPath.endsWith(".css")) return source;
+  const blocks = source.match(/<style\b[^>]*>[\s\S]*?<\/style>/g);
+  return blocks ? blocks.join("\n") : "";
+}
+
+function stripCssCommentsAndFineHoverBlocks(css: string): string {
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const headerRe = /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)\s*\{/g;
   let result = "";
   let cursor = 0;
 
-  while (cursor < source.length) {
+  while (cursor < withoutComments.length) {
     headerRe.lastIndex = cursor;
-    const match = headerRe.exec(source);
+    const match = headerRe.exec(withoutComments);
     if (!match) {
-      result += source.slice(cursor);
+      result += withoutComments.slice(cursor);
       break;
     }
 
-    result += source.slice(cursor, match.index);
+    result += withoutComments.slice(cursor, match.index);
     let idx = match.index + match[0].length;
     let depth = 1;
-    while (idx < source.length && depth > 0) {
-      const ch = source[idx];
+    while (idx < withoutComments.length && depth > 0) {
+      const ch = withoutComments[idx];
       if (ch === "{") depth += 1;
       else if (ch === "}") depth -= 1;
       idx += 1;
@@ -66,54 +52,30 @@ function stripFineHoverBlocks(source: string): string {
   return result;
 }
 
-describe("Package 1-4 stats cleanup, touch hover guards, settings select rows, and overlay layering", () => {
+describe("Package 1-4 stats cleanup, repo-wide touch hover guard, settings select rows, and overlay layering", () => {
   it("removes redundant refresh button from StatsOverviewPanel and guards row hover", () => {
     expect(statsOverviewSource).not.toContain("refresh-btn");
     expect(statsOverviewSource).not.toContain("RefreshCw");
     expect(statsOverviewSource).toContain("refreshWorkspaceStats");
-    expect(stripFineHoverBlocks(statsOverviewSource)).not.toMatch(/:hover\b/);
+    expect(
+      stripCssCommentsAndFineHoverBlocks(extractStyleContent("StatsOverviewPanel.vue", statsOverviewSource)),
+    ).not.toMatch(/:hover\b/);
   });
 
-  it("wraps all interactive :hover rules across settings pages, overlays, dialogs, search, and mobile sheets behind pointer: fine", () => {
-    const files: Array<[string, string]> = [
-      ["settingsShared.css", settingsSharedCss],
-      ["SettingsMePanel.vue", settingsMePanelSource],
-      ["SettingsAppearancePage.vue", settingsAppearanceSource],
-      ["SettingsSyncServerPage.vue", settingsSyncServerSource],
-      ["SettingsSyncPolicyPage.vue", settingsSyncPolicySource],
-      ["SettingsSyncMaintenancePage.vue", settingsSyncMaintenanceSource],
-      ["SettingsEditorPage.vue", settingsEditorSource],
-      ["SettingsNumberingPage.vue", settingsNumberingSource],
-      ["SettingsTrashPage.vue", settingsTrashSource],
-      ["AppConfirmDialog.vue", appConfirmDialogSource],
-      ["AppDialogFrame.vue", appDialogFrameSource],
-      ["AppWorkflowShell.vue", appWorkflowShellSource],
-      ["BookEditModal.vue", bookEditModalSource],
-      ["AuthorProfileModal.vue", authorProfileModalSource],
-      ["CreateItemModal.vue", createItemModalSource],
-      ["QuickToolsConfigModal.vue", quickToolsConfigModalSource],
-      ["TagManagerModal.vue", tagManagerModalSource],
-      ["CatalogRenumberModal.vue", catalogRenumberModalSource],
-      ["MoveToVolumeModal.vue", moveToVolumeModalSource],
-      ["BatchMoveVolumeModal.vue", batchMoveVolumeModalSource],
-      ["BatchTagModal.vue", batchTagModalSource],
-      ["GlobalSearchModal.vue", globalSearchSource],
-      ["BookSearchSidebar.vue", bookSearchSidebarSource],
-      ["SyncPreviewModal.vue", syncPreviewModalSource],
-      ["SnapshotModal.vue", snapshotModalSource],
-      ["ConflictMergeModal.vue", conflictMergeModalSource],
-      ["TransferDialog.vue", transferDialogSource],
-      ["TransferImportPanel.vue", transferImportPanelSource],
-      ["MobileBottomSheet.vue", mobileBottomSheetSource],
-      ["MobileEntityPreviewSheet.vue", mobileEntityPreviewSheetSource],
-      ["MobileLeftDrawer.vue", mobileLeftDrawerSource],
-      ["MobilePunctuationBar.vue", mobilePunctuationBarSource],
-      ["mobileSheetShared.css", mobileSheetSharedCss],
-      ["searchShared.css", searchSharedCss],
-    ];
-    for (const [name, src] of files) {
-      expect(stripFineHoverBlocks(src), `${name} has unguarded :hover`).not.toMatch(/:hover\b/);
+  it("wraps all :hover rules across every .vue and .css file in src/ behind @media (hover: hover) and (pointer: fine)", () => {
+    const entries = Object.entries(allStyleSources).sort(([a], [b]) => a.localeCompare(b));
+    expect(entries.length).toBeGreaterThanOrEqual(60);
+
+    const violations: string[] = [];
+    for (const [relPath, source] of entries) {
+      const css = extractStyleContent(relPath, source);
+      if (!css) continue;
+      if (/:hover\b/.test(stripCssCommentsAndFineHoverBlocks(css))) {
+        violations.push(relPath);
+      }
     }
+    expect(violations).toEqual([]);
+
     expect(appConfirmDialogSource).toContain("var(--z-confirm)");
     expect(appDialogFrameSource).toContain("var(--z-dialog)");
     expect(appWorkflowShellSource).toContain("var(--z-workflow)");

@@ -158,16 +158,25 @@ export function useSheetDragGesture(options: UseSheetDragGestureOptions) {
     });
 
     isDragging.value = false;
-    dragDismissOffsetY.value = 0;
 
     if (shouldClose) {
+      // Keep current dismiss offset so the leaving transition slides smoothly from release point.
       options.onClose();
       return;
     }
 
+    dragDismissOffsetY.value = 0;
+
     const snappedVh = Math.round(clampSheetHeightVh(panelHeightVh.value, minHeightVh, maxHeightVh) * 10) / 10;
     panelHeightVh.value = snappedVh;
     options.onHeightCommit?.(snappedVh);
+  }
+
+  function reset() {
+    touchTracking = false;
+    isDragging.value = false;
+    dragDismissOffsetY.value = 0;
+    lastVelocityY = 0;
   }
 
   function onPointerCancel() {
@@ -217,5 +226,6 @@ export function useSheetDragGesture(options: UseSheetDragGestureOptions) {
     onTouchMove,
     onTouchEnd,
     onTouchCancel,
+    reset,
   };
 }

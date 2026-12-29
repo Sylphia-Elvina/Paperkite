@@ -1120,9 +1120,11 @@ defineExpose({
   color: var(--text-secondary);
 }
 
-.tiny-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .tiny-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .mobile-head-btn {
@@ -1160,9 +1162,11 @@ defineExpose({
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.group-tab:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .group-tab:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .group-tab.active {

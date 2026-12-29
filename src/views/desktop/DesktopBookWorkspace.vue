@@ -626,9 +626,11 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.rail-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .rail-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .rail-btn.active {
@@ -678,9 +680,11 @@ onBeforeUnmount(() => {
   margin-bottom: 2px;
 }
 
-.doc-tab-scroll-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .doc-tab-scroll-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .doc-tabs-bar {
@@ -719,9 +723,11 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.doc-tab:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .doc-tab:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .doc-tab.active {
@@ -767,10 +773,12 @@ onBeforeUnmount(() => {
   opacity: 0.65;
 }
 
-.tab-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .tab-close:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    opacity: 1;
+  }
 }
 
 .stage-body {
@@ -882,9 +890,11 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
 }
 
-.plot-icon-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .plot-icon-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .plot-icon-btn.active {
@@ -920,8 +930,10 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.primary-ghost-btn:hover {
-  background: var(--accent);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .primary-ghost-btn:hover {
+    background: var(--accent);
+    color: #fff;
+  }
 }
 </style>

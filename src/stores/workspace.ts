@@ -79,6 +79,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const authorProfile = ref<AuthorProfileView | null>(null);
   const bookCoverUrls = ref<Record<string, string>>({});
   const workspaceStats = ref<WorkspaceStatsOverview | null>(null);
+  const statsLoading = ref(false);
+  const statsError = ref<string | null>(null);
 
   // Open book tabs in top-left global bar
   const openBookIds = ref<string[]>([]);
@@ -95,6 +97,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   let bookLoadSeq = 0;
   let coverRefreshSeq = 0;
   let reloadSeq = 0;
+  let statsRefreshSeq = 0;
+  let pendingStatsPromise: Promise<void> | null = null;
   let mobileNavBusy = false;
   const mutationListeners = new Set<(kind: "typing" | "leave" | "other") => void>();
   const editorInputFlushers = new Set<{
@@ -305,13 +309,32 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     bookCoverUrls.value = next;
   }
 
-  async function refreshWorkspaceStats() {
+  async function refreshWorkspaceStats(force = false): Promise<void> {
     if (!isTauriRuntime()) return;
-    try {
-      workspaceStats.value = await api.getWorkspaceStats();
-    } catch {
-      // Non-fatal stats refresh
+    if (pendingStatsPromise && !force) {
+      return pendingStatsPromise;
     }
+    const seq = ++statsRefreshSeq;
+    statsLoading.value = true;
+    statsError.value = null;
+    const promise = (async () => {
+      try {
+        const next = await api.getWorkspaceStats();
+        if (seq !== statsRefreshSeq) return;
+        workspaceStats.value = next;
+        statsError.value = null;
+      } catch (err) {
+        if (seq !== statsRefreshSeq) return;
+        statsError.value = formatErrorMessage(err);
+      } finally {
+        if (seq === statsRefreshSeq) {
+          statsLoading.value = false;
+          pendingStatsPromise = null;
+        }
+      }
+    })();
+    pendingStatsPromise = promise;
+    return promise;
   }
 
   async function refreshAuthorProfile() {
@@ -513,6 +536,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       trashItems.value = trash;
       trashConfig.value = tCfg;
       workspaceStats.value = stats;
+      statsError.value = null;
       await refreshBookCovers();
       ui.surface = "lobby";
       ui.lobbyTab = "books";
@@ -541,6 +565,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       trashItems.value = trash;
       trashConfig.value = tCfg;
       workspaceStats.value = stats;
+      statsError.value = null;
       await refreshBookCovers();
       if (seq !== reloadSeq) return;
 
@@ -612,6 +637,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function goToLobby(tab?: LobbyTab): Promise<boolean> {
+    const targetTab = tab ?? ui.lobbyTab;
+    if (ui.meSubpageBackLocked && targetTab !== "me") {
+      return false;
+    }
     if (ui.surface === "book") {
       const ok = await flushAllAndNotifyLeaveIfDirty();
       if (!ok) return false;
@@ -882,6 +911,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     authorProfile,
     bookCoverUrls,
     workspaceStats,
+    statsLoading,
+    statsError,
     openBookIds,
     openBooks,
     currentBook,

@@ -137,9 +137,11 @@ const saveStateText = computed(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.status-sync-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .status-sync-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .status-sync-btn.state-synced {

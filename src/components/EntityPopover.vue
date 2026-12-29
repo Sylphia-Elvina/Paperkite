@@ -209,9 +209,11 @@ const excerpt = computed(() => {
   border-radius: var(--radius-sm);
 }
 
-.pop-edit-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .pop-edit-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .pop-aliases {
@@ -291,7 +293,9 @@ const excerpt = computed(() => {
   border-top: 1px solid var(--border-subtle);
 }
 
-.pop-footer-link:hover {
-  color: var(--accent-hover);
+@media (hover: hover) and (pointer: fine) {
+  .pop-footer-link:hover {
+    color: var(--accent-hover);
+  }
 }
 </style>

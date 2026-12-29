@@ -281,8 +281,10 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-.chip-item.variant-tag:hover {
-  border-color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .chip-item.variant-tag:hover {
+    border-color: var(--accent);
+  }
 }
 
 .chip-item.variant-alias {
@@ -293,10 +295,12 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-subtle);
 }
 
-.chip-item.variant-alias:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .chip-item.variant-alias:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
 }
 
 .chip-placeholder {
@@ -326,11 +330,13 @@ onBeforeUnmount(() => {
   border-radius: 5px;
 }
 
-.chip-placeholder:hover {
-  opacity: 1;
-  color: var(--text-secondary);
-  border-color: var(--accent);
-  background: var(--bg-subtle);
+@media (hover: hover) and (pointer: fine) {
+  .chip-placeholder:hover {
+    opacity: 1;
+    color: var(--text-secondary);
+    border-color: var(--accent);
+    background: var(--bg-subtle);
+  }
 }
 
 .chip-popover {
@@ -380,9 +386,11 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
 }
 
-.chip-popover-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .chip-popover-close:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .chip-popover-textarea {
@@ -434,9 +442,11 @@ onBeforeUnmount(() => {
   transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 }
 
-.suggestion-chip:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .suggestion-chip:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .suggestion-chip.active {

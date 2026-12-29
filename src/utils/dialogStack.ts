@@ -3,6 +3,12 @@ export interface DialogStackEntry {
   getContainer: () => HTMLElement | null;
   canClose: () => boolean;
   onClose: () => void;
+  isLeaving?: () => boolean;
+}
+
+interface PopoverEntry {
+  id: number;
+  onClose: () => void;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -17,15 +23,27 @@ const FOCUSABLE_SELECTOR = [
 ].join(",");
 
 const stack: DialogStackEntry[] = [];
+const popovers: PopoverEntry[] = [];
 const listeners = new Set<(count: number) => void>();
 let nextDialogId = 1;
+let nextPopoverId = 1;
 let listenerAttached = false;
 
 function notifyStackListeners(): void {
-  const count = stack.length;
+  const count = stack.length + popovers.length;
   for (const listener of listeners) {
     listener(count);
   }
+}
+
+function findActiveTopDialog(): DialogStackEntry | undefined {
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    const entry = stack[i];
+    if (!entry.isLeaving?.()) {
+      return entry;
+    }
+  }
+  return undefined;
 }
 
 function isElementVisible(el: HTMLElement): boolean {
@@ -120,27 +138,60 @@ export function trapTabKey(event: KeyboardEvent, container: HTMLElement): void {
 }
 
 function handleGlobalKeydown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || stack.length === 0) return;
-  const top = stack[stack.length - 1];
-  if (!top) return;
+  if (event.defaultPrevented || (stack.length === 0 && popovers.length === 0)) return;
 
   if (event.key === "Escape") {
-    event.preventDefault();
-    tryCloseTopDialog();
+    if (tryCloseTopDialog()) {
+      event.preventDefault();
+    }
     return;
   }
 
   if (event.key === "Tab") {
-    const container = top.getContainer();
+    const top = findActiveTopDialog();
+    const container = top?.getContainer();
     if (container) {
       trapTabKey(event, container);
     }
   }
 }
 
+export function registerTopPopover(onClose: () => void): () => void {
+  const id = nextPopoverId++;
+  popovers.push({ id, onClose });
+  syncGlobalListener();
+  notifyStackListeners();
+  let removed = false;
+  return () => {
+    if (removed) return;
+    removed = true;
+    const idx = popovers.findIndex((item) => item.id === id);
+    if (idx >= 0) {
+      popovers.splice(idx, 1);
+      syncGlobalListener();
+      notifyStackListeners();
+    }
+  };
+}
+
+export function closeTopPopover(): boolean {
+  const top = popovers[popovers.length - 1];
+  if (!top) return false;
+  top.onClose();
+  return true;
+}
+
+export function closeAllPopovers(): void {
+  if (popovers.length === 0) return;
+  const snapshot = popovers.slice().reverse();
+  for (const entry of snapshot) {
+    entry.onClose();
+  }
+}
+
 export function tryCloseTopDialog(): boolean {
-  if (stack.length === 0) return false;
-  const top = stack[stack.length - 1];
+  if (closeTopPopover()) return true;
+  const top = findActiveTopDialog();
   if (!top) return false;
   if (top.canClose()) {
     top.onClose();
@@ -150,7 +201,7 @@ export function tryCloseTopDialog(): boolean {
 
 export function subscribeDialogStack(listener: (count: number) => void): () => void {
   listeners.add(listener);
-  listener(stack.length);
+  listener(stack.length + popovers.length);
   return () => {
     listeners.delete(listener);
   };
@@ -158,10 +209,11 @@ export function subscribeDialogStack(listener: (count: number) => void): () => v
 
 function syncGlobalListener(): void {
   if (typeof window === "undefined") return;
-  if (stack.length > 0 && !listenerAttached) {
+  const hasAny = stack.length > 0 || popovers.length > 0;
+  if (hasAny && !listenerAttached) {
     window.addEventListener("keydown", handleGlobalKeydown, false);
     listenerAttached = true;
-  } else if (stack.length === 0 && listenerAttached) {
+  } else if (!hasAny && listenerAttached) {
     window.removeEventListener("keydown", handleGlobalKeydown, false);
     listenerAttached = false;
   }
@@ -189,5 +241,5 @@ export function isTopDialog(id: number): boolean {
 }
 
 export function getActiveDialogCount(): number {
-  return stack.length;
+  return stack.filter((entry) => !entry.isLeaving?.()).length + popovers.length;
 }

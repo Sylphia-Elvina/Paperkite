@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -31,7 +31,7 @@ import SettingsTrashPage from "@/components/lobby/settings/SettingsTrashPage.vue
 import { formatShortDateTime } from "@/utils/dateFormat";
 import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
-import { formatBlankLineModeLabel, useUiStore, type FontPreset } from "@/stores/ui";
+import { formatBlankLineModeLabel, useUiStore, type FontPreset, type MeSubpage } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { formatErrorMessage } from "@/utils/error";
 import { formatNumberingPreview } from "@/utils/numbering";
@@ -51,13 +51,43 @@ const operationLock = useOperationLockStore();
 
 const showProfileModal = ref(false);
 const syncSubpageBusy = ref(false);
+const stageRef = ref<HTMLElement | null>(null);
 const trashPageRef = ref<InstanceType<typeof SettingsTrashPage> | null>(null);
+const paneScrollMap = new Map<MeSubpage, number>();
 const FALLBACK_APP_VERSION = __APP_VERSION__;
+
+function setSubpageBusy(source: MeSubpage, busy: boolean) {
+  if (ui.meSubpage !== source) return;
+  syncSubpageBusy.value = busy;
+}
 
 watch(
   () => ui.meSubpage,
-  () => {
+  async (next, prev) => {
     syncSubpageBusy.value = false;
+    if (prev && stageRef.value) {
+      const prevPane = stageRef.value.querySelector<HTMLElement>(`.me-pane[data-subpage="${prev}"]`);
+      if (prevPane) {
+        paneScrollMap.set(prev, prevPane.scrollTop);
+      }
+    }
+    const direction = ui.meSubpageDirection;
+    if (direction === "back") {
+      const savedTop = paneScrollMap.get(next) ?? 0;
+      if (next === "root") {
+        paneScrollMap.clear();
+      } else if (prev) {
+        paneScrollMap.delete(prev);
+      }
+      await nextTick();
+      if (ui.meSubpage !== next || !stageRef.value) return;
+      const nextPane = stageRef.value.querySelector<HTMLElement>(`.me-pane[data-subpage="${next}"]`);
+      if (nextPane) {
+        nextPane.scrollTop = savedTop;
+      }
+    } else {
+      paneScrollMap.delete(next);
+    }
   },
 );
 
@@ -66,6 +96,7 @@ watch(syncSubpageBusy, (busy) => {
 });
 
 onBeforeUnmount(() => {
+  paneScrollMap.clear();
   ui.meSubpageBackLocked = false;
 });
 
@@ -179,16 +210,16 @@ async function handleManualSync() {
         v-if="ui.meSubpage === 'trash' && ws.trashItems.length > 0"
         type="button"
         class="head-danger-btn"
-        :disabled="syncSubpageBusy || operationLock.isLocked"
+        :disabled="syncSubpageBusy || operationLock.isLocked || Boolean(trashPageRef?.isInteractionDisabled?.())"
         @click="trashPageRef?.handleEmpty()"
       >
         清空回收站
       </button>
     </div>
 
-    <div class="me-stage">
+    <div ref="stageRef" class="me-stage">
       <Transition :name="meTransitionName">
-        <div :key="ui.meSubpage" class="me-pane">
+        <div :key="ui.meSubpage" :data-subpage="ui.meSubpage" class="me-pane">
           <div class="me-scroll" :class="{ 'wide-scroll': ui.meSubpage === 'settings-editor' }">
             <!-- Level 1: Root "Me" View -->
             <template v-if="ui.meSubpage === 'root'">
@@ -380,7 +411,7 @@ async function handleManualSync() {
       <!-- Level 3B: Editor & Typography -->
       <SettingsEditorPage
         v-else-if="ui.meSubpage === 'settings-editor'"
-        @busy-change="syncSubpageBusy = $event"
+        @busy-change="setSubpageBusy('settings-editor', $event)"
       />
 
       <!-- Level 3C: Catalog Auto-Numbering -->
@@ -397,24 +428,24 @@ async function handleManualSync() {
 
       <SettingsSyncServerPage
         v-else-if="ui.meSubpage === 'sync-server'"
-        @busy-change="syncSubpageBusy = $event"
+        @busy-change="setSubpageBusy('sync-server', $event)"
       />
 
       <SettingsSyncPolicyPage
         v-else-if="ui.meSubpage === 'sync-policy'"
-        @busy-change="syncSubpageBusy = $event"
+        @busy-change="setSubpageBusy('sync-policy', $event)"
       />
 
       <SettingsSyncMaintenancePage
         v-else-if="ui.meSubpage === 'sync-maintenance'"
-        @busy-change="syncSubpageBusy = $event"
+        @busy-change="setSubpageBusy('sync-maintenance', $event)"
       />
 
       <!-- Level 2D: Trash -->
       <SettingsTrashPage
         v-else-if="ui.meSubpage === 'trash'"
         ref="trashPageRef"
-        @busy-change="syncSubpageBusy = $event"
+        @busy-change="setSubpageBusy('trash', $event)"
       />
 
             <!-- Level 2B: About -->

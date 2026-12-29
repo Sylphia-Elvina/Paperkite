@@ -1249,9 +1249,11 @@ defineExpose({
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.tiny-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .tiny-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .tiny-btn.active {
@@ -1354,9 +1356,11 @@ defineExpose({
   font-weight: 500;
 }
 
-.volume-row:hover,
-.catalog-item:hover {
-  background-color: var(--bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .volume-row:hover,
+  .catalog-item:hover {
+    background-color: var(--bg-hover);
+  }
 }
 
 .catalog-item.indented {
@@ -1468,9 +1472,11 @@ defineExpose({
   flex-shrink: 0;
 }
 
-.conflict-chip:hover {
-  background: var(--status-danger);
-  color: #ffffff;
+@media (hover: hover) and (pointer: fine) {
+  .conflict-chip:hover {
+    background: var(--status-danger);
+    color: #ffffff;
+  }
 }
 
 .row-more-btn,

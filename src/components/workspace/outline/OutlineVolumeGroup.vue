@@ -109,9 +109,11 @@ const emit = defineEmits<{
   transition: background-color 120ms ease;
 }
 
-.outline-row:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .outline-row:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .outline-row.active {

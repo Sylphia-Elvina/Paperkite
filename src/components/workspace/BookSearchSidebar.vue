@@ -22,6 +22,7 @@ import { useOperationLockStore } from "@/stores/operationLock";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { OutlineScope, SearchMatch, SearchScope } from "@/types/models";
+import { registerTopPopover } from "@/utils/dialogStack";
 import { resolveOutlineTarget as resolveOutlineTargetUtil } from "@/utils/outlineScope";
 
 const ui = useUiStore();
@@ -38,11 +39,13 @@ const replaceMode = ref(false);
 const caseSensitive = ref(false);
 const showFilterPopover = ref(false);
 const filterWrapRef = ref<HTMLElement | null>(null);
+let unregisterFilterPopover: (() => void) | null = null;
 
 const searching = ref(false);
 const replacing = ref(false);
 const searched = ref(false);
 const lastSearchedQuery = ref("");
+const lastCaseSensitive = ref(caseSensitive.value);
 const allMatches = ref<SearchMatch[]>([]);
 const collapsedKeys = ref<Set<string>>(new Set());
 const selectedTargetIds = ref<Set<string>>(new Set());
@@ -147,6 +150,7 @@ function clearSearch() {
   searching.value = false;
   query.value = "";
   lastSearchedQuery.value = "";
+  lastCaseSensitive.value = caseSensitive.value;
   allMatches.value = [];
   searched.value = false;
   collapsedKeys.value = new Set();
@@ -177,12 +181,14 @@ async function runSearch(): Promise<boolean> {
     allMatches.value = [];
     searched.value = false;
     lastSearchedQuery.value = "";
+    lastCaseSensitive.value = caseSensitive.value;
     selectedTargetIds.value = new Set();
     return false;
   }
   const seq = ++searchSeq;
   const bookId = ws.currentBook.id;
   const q = query.value;
+  const cs = caseSensitive.value;
   searching.value = true;
   try {
     const flushed = await ws.flushPendingSaves();
@@ -195,11 +201,12 @@ async function runSearch(): Promise<boolean> {
       bookId,
       query: q,
       scope: "all",
-      caseSensitive: caseSensitive.value,
+      caseSensitive: cs,
     });
     if (seq !== searchSeq || ws.currentBook?.id !== bookId) return false;
     allMatches.value = res;
     lastSearchedQuery.value = q;
+    lastCaseSensitive.value = cs;
     searched.value = true;
     collapsedKeys.value = new Set();
     selectedTargetIds.value = new Set(res.map((m) => m.targetId));
@@ -220,11 +227,17 @@ async function runReplaceSelected() {
   if (!ws.currentBook || !query.value.trim() || replacing.value) return;
   const bookId = ws.currentBook.id;
 
-  // Ensure search results reflect current query before selective replacement
-  if (!searched.value || lastSearchedQuery.value !== query.value) {
+  // Ensure search results reflect current query and case sensitivity before selective replacement
+  const needsRefresh =
+    !searched.value ||
+    lastSearchedQuery.value !== query.value ||
+    lastCaseSensitive.value !== caseSensitive.value;
+  if (needsRefresh) {
     const okSearch = await runSearch();
     if (!okSearch || !ws.currentBook || ws.currentBook.id !== bookId) return;
     if (allMatches.value.length === 0) return;
+    ws.showToast("已按新条件刷新结果，请核对后再次点击替换");
+    return;
   }
 
   const targetIds =
@@ -235,14 +248,19 @@ async function runReplaceSelected() {
     return;
   }
 
-  const targetSet = new Set(targetIds);
+  const q = query.value;
+  const repl = replacement.value;
+  const cs = lastCaseSensitive.value;
+  const ids = [...targetIds];
+
+  const targetSet = new Set(ids);
   const selectedOccurrences = allMatches.value
     .filter((m) => targetSet.has(m.targetId))
     .reduce((sum, m) => sum + m.matchCount, 0);
 
   const ok = await dialog.confirm({
     title: "确认批量替换",
-    message: `确定将已勾选的 ${targetIds.length} 份文档（共 ${selectedOccurrences} 处）中的「${query.value}」替换为「${replacement.value}」吗？\n替换章节正文前会自动创建历史快照留档。`,
+    message: `确定将已勾选的 ${ids.length} 份文档（共 ${selectedOccurrences} 处）中的「${q}」替换为「${repl}」吗？\n替换章节正文前会自动创建历史快照留档。`,
     confirmText: "确认替换",
     danger: false,
   });
@@ -263,11 +281,11 @@ async function runReplaceSelected() {
         }
         const rep = await api.replaceInBook({
           bookId,
-          query: query.value,
-          replacement: replacement.value,
+          query: q,
+          replacement: repl,
           scope: "all",
-          caseSensitive: caseSensitive.value,
-          targetIds,
+          caseSensitive: cs,
+          targetIds: ids,
         });
         await ws.refreshCurrentBookTree();
         if (ws.currentChapterId) {
@@ -381,12 +399,27 @@ watch(caseSensitive, () => {
   }
 });
 
+watch(showFilterPopover, (open) => {
+  if (open) {
+    if (!unregisterFilterPopover) {
+      unregisterFilterPopover = registerTopPopover(() => {
+        showFilterPopover.value = false;
+      });
+    }
+  } else if (unregisterFilterPopover) {
+    unregisterFilterPopover();
+    unregisterFilterPopover = null;
+  }
+});
+
 onMounted(() => {
   document.addEventListener("pointerdown", handleOutsideClick);
 });
 
 onBeforeUnmount(() => {
   searchSeq += 1;
+  unregisterFilterPopover?.();
+  unregisterFilterPopover = null;
   document.removeEventListener("pointerdown", handleOutsideClick);
 });
 </script>
@@ -476,6 +509,7 @@ onBeforeUnmount(() => {
         >
           <input
             type="checkbox"
+            :aria-label="activeScopeCheckState === 'all' ? '取消全选当前范围' : '全选当前范围'"
             :checked="activeScopeCheckState === 'all'"
             :indeterminate.prop="activeScopeCheckState === 'some'"
             :disabled="filteredMatches.length === 0"
@@ -485,7 +519,11 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Wrapping Scope Filter Tabs (vertical expansion, no horizontal scrolling) -->
-      <div class="pk-scope-tabs" role="tablist" aria-label="查找范围">
+      <div
+        class="pk-scope-tabs"
+        :role="replaceMode ? 'group' : 'tablist'"
+        aria-label="查找范围"
+      >
         <template v-for="tab in SCOPE_TABS" :key="tab.key">
           <div
             v-if="replaceMode && searched && matchesForScope(tab.key).length > 0"
@@ -502,9 +540,8 @@ onBeforeUnmount(() => {
             />
             <button
               type="button"
-              role="tab"
               class="pk-scope-tab-btn"
-              :aria-selected="activeScope === tab.key"
+              :aria-pressed="activeScope === tab.key"
               @click="activeScope = tab.key"
             >
               <span>{{ tab.label }}</span>
@@ -514,10 +551,11 @@ onBeforeUnmount(() => {
           <button
             v-else
             type="button"
-            role="tab"
+            :role="replaceMode ? undefined : 'tab'"
             class="pk-scope-chip"
             :class="{ active: activeScope === tab.key }"
-            :aria-selected="activeScope === tab.key"
+            :aria-selected="replaceMode ? undefined : activeScope === tab.key"
+            :aria-pressed="replaceMode ? activeScope === tab.key : undefined"
             @click="activeScope = tab.key"
           >
             <span>{{ tab.label }}</span>
@@ -564,6 +602,7 @@ onBeforeUnmount(() => {
             v-if="replaceMode"
             type="checkbox"
             class="doc-cb"
+            :aria-label="`选择替换 ${m.title}`"
             :checked="selectedTargetIds.has(m.targetId)"
             @click.stop
             @change="toggleDocSelection(m.targetId)"

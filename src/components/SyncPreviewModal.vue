@@ -4,7 +4,6 @@ import {
   AlertCircle,
   AlertTriangle,
   Archive,
-  ArrowLeft,
   Check,
   ChevronRight,
   CloudDownload,
@@ -57,7 +56,6 @@ const {
   handleExportZip,
   handleCancel,
   handleHeaderClose,
-  handleBackPress,
   isBusy,
 } = useSyncPreviewModal({
   onOpenConflicts: () => emit("openConflicts"),
@@ -102,7 +100,6 @@ function handleCategoryTabKeydown(index: number, event: KeyboardEvent) {
 
 defineExpose({
   isBusy,
-  handleBackPress,
 });
 
 onMounted(() => {
@@ -249,18 +246,8 @@ onUnmounted(() => {
 
       <!-- Detail Diff Sub-View -->
       <template v-else-if="isDetailView">
-        <div class="detail-toolbar">
-          <button
-            type="button"
-            class="back-list-btn"
-            :disabled="actionBusy"
-            @click="backToList"
-          >
-            <ArrowLeft :size="13" />
-            <span>返回变更列表</span>
-          </button>
-
-          <div v-if="detail && !detail.isBinary" class="detail-toggle">
+        <div v-if="detail && !detail.isBinary" class="detail-toolbar">
+          <div class="detail-toggle">
             <button
               type="button"
               class="toggle-chip"
@@ -644,27 +631,11 @@ onUnmounted(() => {
   padding: 8px 16px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
   flex-shrink: 0;
-}
-
-.back-list-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  font-size: 12px;
-  color: var(--text-primary);
-}
-
-.back-list-btn:active:not(:disabled) {
-  background: var(--bg-hover);
 }
 
 .detail-toggle {
@@ -877,6 +848,8 @@ onUnmounted(() => {
   border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background var(--transition-fast), opacity var(--transition-fast);
 }
 
@@ -920,10 +893,6 @@ onUnmounted(() => {
     border-color: var(--border-subtle);
   }
 
-  .back-list-btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-  }
-
   .diff-fold:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
@@ -947,15 +916,31 @@ onUnmounted(() => {
     padding: 8px 12px;
   }
 
+  .preview-foot-bar {
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+
   .foot-right {
     flex: 1;
+    min-width: 0;
     justify-content: flex-end;
+    gap: 6px;
   }
 
   .secondary-btn,
   .primary-btn {
-    padding: 0 11px;
-    font-size: 12.5px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 400px) {
+  .secondary-btn,
+  .primary-btn {
+    padding: 0 8px;
+    font-size: 11.5px;
+    gap: 4px;
   }
 }
 </style>

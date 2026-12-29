@@ -365,15 +365,23 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
     }
   }
 
+  let exportConfirmOpen = false;
+
   async function handleExportZip() {
-    if (actionBusy.value || !summary.value) return;
-    const ok = await dialog.confirm({
-      title: "另存云端变更并切换为手动同步",
-      message:
-        "将把本次待同步的云端变更打包为可读 .zip 文件另存至指定位置，不会改动本地工作区或云端文件。\n\n另存完成后将自动关闭 WebDAV 自动同步、切换为手动同步（保留服务器配置），避免后台自动同步再次弹窗。确认继续吗？",
-      confirmText: "选择保存位置",
-    });
-    if (!ok) return;
+    if (actionBusy.value || !summary.value || exportConfirmOpen) return;
+    exportConfirmOpen = true;
+    let ok = false;
+    try {
+      ok = await dialog.confirm({
+        title: "另存云端变更并切换为手动同步",
+        message:
+          "将把本次待同步的云端变更打包为可读 .zip 文件另存至指定位置，不会改动本地工作区或云端文件。\n\n另存完成后将自动关闭 WebDAV 自动同步、切换为手动同步（保留服务器配置），避免后台自动同步再次弹窗。确认继续吗？",
+        confirmText: "选择保存位置",
+      });
+    } finally {
+      exportConfirmOpen = false;
+    }
+    if (!ok || actionBusy.value || !summary.value) return;
 
     actionBusy.value = true;
     actionError.value = null;

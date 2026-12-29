@@ -20,6 +20,7 @@ import { useGlobalSearch } from "@/composables/useGlobalSearch";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { SearchScope, WorkspaceSearchMatch } from "@/types/models";
 import { splitHighlightSegments } from "@/utils/searchHighlight";
+import { registerTopPopover } from "@/utils/dialogStack";
 
 const emit = defineEmits<{
   (e: "close"): void;
@@ -30,6 +31,8 @@ const ws = useWorkspaceStore();
 const inputRef = ref<HTMLInputElement | null>(null);
 const filterWrapRef = ref<HTMLElement | null>(null);
 const showFilterPopover = ref(false);
+const navigatingAway = ref(false);
+let unregisterFilterPopover: (() => void) | null = null;
 
 const {
   query,
@@ -89,12 +92,29 @@ watch(caseSensitive, () => {
   }
 });
 
-function handleOutsideClick(event: MouseEvent) {
-  if (
-    showFilterPopover.value &&
-    filterWrapRef.value &&
-    !filterWrapRef.value.contains(event.target as Node)
-  ) {
+watch(showFilterPopover, (open) => {
+  if (open) {
+    if (!unregisterFilterPopover) {
+      unregisterFilterPopover = registerTopPopover(() => {
+        showFilterPopover.value = false;
+      });
+    }
+  } else if (unregisterFilterPopover) {
+    unregisterFilterPopover();
+    unregisterFilterPopover = null;
+  }
+});
+
+function handleNavigate(item: WorkspaceSearchMatch) {
+  navigatingAway.value = true;
+  showFilterPopover.value = false;
+  emit("navigate", item);
+}
+
+function handleOutsideClick(event: PointerEvent) {
+  if (!showFilterPopover.value) return;
+  const target = event.target as Node | null;
+  if (filterWrapRef.value && target && !filterWrapRef.value.contains(target)) {
     showFilterPopover.value = false;
   }
 }
@@ -106,6 +126,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   cancelPending();
+  unregisterFilterPopover?.();
+  unregisterFilterPopover = null;
   document.removeEventListener("pointerdown", handleOutsideClick);
 });
 </script>
@@ -117,6 +139,7 @@ onBeforeUnmount(() => {
     size="md"
     height="tall"
     :auto-focus="false"
+    :skip-focus-restore="navigatingAway"
     @close="emit('close')"
   >
     <template #icon>
@@ -221,6 +244,7 @@ onBeforeUnmount(() => {
               type="button"
               class="pk-search-fold-btn"
               :title="collapsedBookIds.has(group.bookId) ? '展开本书结果' : '折叠本书结果'"
+              :aria-label="collapsedBookIds.has(group.bookId) ? '展开本书结果' : '收起本书结果'"
               @click="toggleBookCollapse(group.bookId)"
             >
               <PlusSquare v-if="collapsedBookIds.has(group.bookId)" :size="13" />
@@ -244,7 +268,7 @@ onBeforeUnmount(() => {
               :key="`${item.bookId}-${item.scope}-${item.targetId}`"
               type="button"
               class="result-row"
-              @click="emit('navigate', item)"
+              @click="handleNavigate(item)"
             >
               <div class="row-top">
                 <FileText v-if="item.scope === 'chapters'" :size="13" class="scope-icon" />
