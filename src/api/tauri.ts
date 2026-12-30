@@ -9,6 +9,7 @@ import type {
   ChapterMeta,
   ClearRemoteSyncResult,
   ConflictItem,
+  ConflictResolutionChoice,
   CustomFontInfo,
   DailyStatsLog,
   EntityAppearance,
@@ -385,8 +386,8 @@ export const api = {
   getSyncStatus: () => invoke<SyncStatusSnapshot>("get_sync_status"),
   listConflicts: (bookId?: string | null) =>
     invoke<ConflictItem[]>("list_conflicts", { bookId: bookId ?? null }),
-  resolveConflict: (conflictId: string, resolvedContent: string) =>
-    invoke<void>("resolve_conflict", { conflictId, resolvedContent }),
+  resolveConflict: (conflictId: string, choice: ConflictResolutionChoice) =>
+    invoke<void>("resolve_conflict", { conflictId, choice }),
   discardConflict: (conflictId: string) =>
     invoke<void>("discard_conflict", { conflictId }),
   resetSyncBaseline: () => invoke<void>("reset_sync_baseline"),

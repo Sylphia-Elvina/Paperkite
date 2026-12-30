@@ -4,10 +4,106 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 
 use crate::error::PaperkiteResult;
+use crate::models::book::OutlineScope;
 use crate::storage::snapshot::parse_outline_scope_key;
 use crate::storage::validate_id;
 use crate::sync::conflict::is_conflict_filename;
 use crate::util::sha256_file_hex;
+
+/// Strongly-typed target for every text/JSON document in the sync whitelist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncTextDocTarget {
+    Chapter { book_id: String, chapter_id: String },
+    Outline { book_id: String, scope: OutlineScope },
+    Entity { book_id: String, entity_id: String },
+    Note { book_id: String, note_id: String },
+    BookMeta { book_id: String },
+    DailyStats { book_id: String },
+    WorkspaceIndex,
+    AuthorProfile,
+}
+
+impl SyncTextDocTarget {
+    pub(crate) fn book_id(&self) -> Option<&str> {
+        match self {
+            Self::Chapter { book_id, .. }
+            | Self::Outline { book_id, .. }
+            | Self::Entity { book_id, .. }
+            | Self::Note { book_id, .. }
+            | Self::BookMeta { book_id }
+            | Self::DailyStats { book_id } => Some(book_id.as_str()),
+            Self::WorkspaceIndex | Self::AuthorProfile => None,
+        }
+    }
+
+    pub(crate) fn is_core_index(&self) -> bool {
+        match self {
+            Self::WorkspaceIndex
+            | Self::AuthorProfile
+            | Self::BookMeta { .. }
+            | Self::DailyStats { .. } => true,
+            Self::Chapter { .. }
+            | Self::Outline { .. }
+            | Self::Entity { .. }
+            | Self::Note { .. } => false,
+        }
+    }
+
+    pub(crate) fn is_structural_index(&self) -> bool {
+        match self {
+            Self::WorkspaceIndex | Self::BookMeta { .. } => true,
+            Self::AuthorProfile
+            | Self::DailyStats { .. }
+            | Self::Chapter { .. }
+            | Self::Outline { .. }
+            | Self::Entity { .. }
+            | Self::Note { .. } => false,
+        }
+    }
+}
+
+/// Strongly-typed target for binary image assets in the sync whitelist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncBinaryAssetTarget {
+    Cover { book_id: String, ext: String },
+    Avatar { ext: String },
+}
+
+impl SyncBinaryAssetTarget {
+    pub(crate) fn book_id(&self) -> Option<&str> {
+        match self {
+            Self::Cover { book_id, .. } => Some(book_id.as_str()),
+            Self::Avatar { .. } => None,
+        }
+    }
+}
+
+/// Unified strongly-typed sync path target parsed once at the boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncPathTarget {
+    TextDoc(SyncTextDocTarget),
+    BinaryAsset(SyncBinaryAssetTarget),
+}
+
+impl SyncPathTarget {
+    pub(crate) fn book_id(&self) -> Option<&str> {
+        match self {
+            Self::TextDoc(doc) => doc.book_id(),
+            Self::BinaryAsset(asset) => asset.book_id(),
+        }
+    }
+
+    pub(crate) fn is_binary_asset(&self) -> bool {
+        matches!(self, Self::BinaryAsset(_))
+    }
+
+    pub(crate) fn into_text_doc(self) -> Option<SyncTextDocTarget> {
+        match self {
+            Self::TextDoc(doc) => Some(doc),
+            Self::BinaryAsset(_) => None,
+        }
+    }
+}
 
 /// Conservative safety window so same-second filesystem edits or clock skew never hit stale hashes.
 const HASH_CACHE_SAFE_AGE_SECS: i64 = 2;
@@ -30,18 +126,8 @@ pub(crate) struct LocalFileSnapshot {
     pub(crate) size: u64,
 }
 
-pub(crate) fn is_binary_asset_rel_path(rel_path: &str) -> bool {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 2 && parts[0] == "assets" && parts[1].starts_with("avatar.") {
-        return true;
-    }
-    if parts.len() == 3 && parts[0] == "books" && parts[2].starts_with("cover.") {
-        return true;
-    }
-    false
-}
-
-pub(crate) fn is_syncable_rel_path(rel_path: &str) -> bool {
+/// Single boundary parser for every syncable workspace relative path.
+pub(crate) fn parse_sync_path_target(rel_path: &str) -> Option<SyncPathTarget> {
     if rel_path.is_empty()
         || rel_path.starts_with('/')
         || rel_path.contains('\\')
@@ -54,54 +140,90 @@ pub(crate) fn is_syncable_rel_path(rel_path: &str) -> bool {
         || rel_path.ends_with(".tmp")
         || is_conflict_filename(rel_path)
     {
-        return false;
+        return None;
     }
 
-    if rel_path == "workspace.json" || rel_path == "profile.json" {
-        return true;
+    if rel_path == "workspace.json" {
+        return Some(SyncPathTarget::TextDoc(SyncTextDocTarget::WorkspaceIndex));
+    }
+    if rel_path == "profile.json" {
+        return Some(SyncPathTarget::TextDoc(SyncTextDocTarget::AuthorProfile));
     }
 
     let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 2 && parts[0] == "assets" && is_allowed_image_filename(parts[1], "avatar.") {
-        return true;
+    match parts.as_slice() {
+        ["assets", filename] => {
+            let ext = parse_allowed_image_ext(filename, "avatar.")?;
+            Some(SyncPathTarget::BinaryAsset(SyncBinaryAssetTarget::Avatar { ext }))
+        }
+        ["books", book_id, "book.json"] if validate_id(book_id).is_ok() => {
+            Some(SyncPathTarget::TextDoc(SyncTextDocTarget::BookMeta {
+                book_id: (*book_id).to_string(),
+            }))
+        }
+        ["books", book_id, filename] if validate_id(book_id).is_ok() => {
+            let ext = parse_allowed_image_ext(filename, "cover.")?;
+            Some(SyncPathTarget::BinaryAsset(SyncBinaryAssetTarget::Cover {
+                book_id: (*book_id).to_string(),
+                ext,
+            }))
+        }
+        ["books", book_id, "chapters", filename] if validate_id(book_id).is_ok() => {
+            let chapter_id = filename.strip_suffix(".txt")?;
+            validate_id(chapter_id).ok()?;
+            Some(SyncPathTarget::TextDoc(SyncTextDocTarget::Chapter {
+                book_id: (*book_id).to_string(),
+                chapter_id: chapter_id.to_string(),
+            }))
+        }
+        ["books", book_id, "outlines", filename] if validate_id(book_id).is_ok() => {
+            let scope_key = filename.strip_suffix(".md")?;
+            let scope = parse_outline_scope_key(scope_key).ok()?;
+            Some(SyncPathTarget::TextDoc(SyncTextDocTarget::Outline {
+                book_id: (*book_id).to_string(),
+                scope,
+            }))
+        }
+        ["books", book_id, "entities", filename] if validate_id(book_id).is_ok() => {
+            let entity_id = filename.strip_suffix(".json")?;
+            validate_id(entity_id).ok()?;
+            Some(SyncPathTarget::TextDoc(SyncTextDocTarget::Entity {
+                book_id: (*book_id).to_string(),
+                entity_id: entity_id.to_string(),
+            }))
+        }
+        ["books", book_id, "notes", filename] if validate_id(book_id).is_ok() => {
+            let note_id = filename.strip_suffix(".json")?;
+            validate_id(note_id).ok()?;
+            Some(SyncPathTarget::TextDoc(SyncTextDocTarget::Note {
+                book_id: (*book_id).to_string(),
+                note_id: note_id.to_string(),
+            }))
+        }
+        ["books", book_id, "stats", "daily-stats.json"] if validate_id(book_id).is_ok() => {
+            Some(SyncPathTarget::TextDoc(SyncTextDocTarget::DailyStats {
+                book_id: (*book_id).to_string(),
+            }))
+        }
+        _ => None,
     }
-    if parts.len() == 3
-        && parts[0] == "books"
-        && validate_id(parts[1]).is_ok()
-        && (parts[2] == "book.json" || is_allowed_image_filename(parts[2], "cover."))
-    {
-        return true;
-    }
-    if parts.len() == 4 && parts[0] == "books" && validate_id(parts[1]).is_ok() {
-        return match parts[2] {
-            "chapters" => parts[3]
-                .strip_suffix(".txt")
-                .is_some_and(|id| validate_id(id).is_ok()),
-            "outlines" => parts[3]
-                .strip_suffix(".md")
-                .is_some_and(|key| parse_outline_scope_key(key).is_ok()),
-            "entities" => parts[3]
-                .strip_suffix(".json")
-                .is_some_and(|id| validate_id(id).is_ok()),
-            "notes" => parts[3]
-                .strip_suffix(".json")
-                .is_some_and(|id| validate_id(id).is_ok()),
-            "stats" => parts[3] == "daily-stats.json",
-            _ => false,
-        };
-    }
-
-    false
 }
 
-fn is_allowed_image_filename(name: &str, prefix: &str) -> bool {
-    let Some(ext) = name.strip_prefix(prefix) else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "webp"
-    )
+pub(crate) fn parse_sync_text_doc_target(rel_path: &str) -> Option<SyncTextDocTarget> {
+    parse_sync_path_target(rel_path).and_then(SyncPathTarget::into_text_doc)
+}
+
+pub(crate) fn is_syncable_rel_path(rel_path: &str) -> bool {
+    parse_sync_path_target(rel_path).is_some()
+}
+
+fn parse_allowed_image_ext(name: &str, prefix: &str) -> Option<String> {
+    let ext = name.strip_prefix(prefix)?;
+    let lower = ext.to_ascii_lowercase();
+    match lower.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" => Some(lower),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -212,99 +334,10 @@ fn walk_sync_files_inner(
     Ok(())
 }
 
-pub(crate) fn parse_chapter_rel_path(rel_path: &str) -> Option<(String, String)> {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 4
-        && parts[0] == "books"
-        && parts[2] == "chapters"
-        && validate_id(parts[1]).is_ok()
-    {
-        let ch_id = parts[3].strip_suffix(".txt")?;
-        if validate_id(ch_id).is_ok() {
-            return Some((parts[1].to_string(), ch_id.to_string()));
-        }
-    }
-    None
-}
-
-pub(crate) fn parse_outline_rel_path(rel_path: &str) -> Option<(String, String)> {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 4
-        && parts[0] == "books"
-        && parts[2] == "outlines"
-        && validate_id(parts[1]).is_ok()
-    {
-        let scope_key = parts[3].strip_suffix(".md")?;
-        if parse_outline_scope_key(scope_key).is_ok() {
-            return Some((parts[1].to_string(), scope_key.to_string()));
-        }
-    }
-    None
-}
-
 pub(crate) fn is_valid_blob_remote_key(key: &str) -> bool {
     key.strip_prefix("blobs/").is_some_and(|hex| {
         hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
-}
-
-pub(crate) fn parse_book_entity_rel_path(rel_path: &str) -> Option<(String, String)> {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 4
-        && parts[0] == "books"
-        && parts[2] == "entities"
-        && validate_id(parts[1]).is_ok()
-    {
-        let entity_id = parts[3].strip_suffix(".json")?;
-        if validate_id(entity_id).is_ok() {
-            return Some((parts[1].to_string(), entity_id.to_string()));
-        }
-    }
-    None
-}
-
-pub(crate) fn parse_book_note_rel_path(rel_path: &str) -> Option<(String, String)> {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 4
-        && parts[0] == "books"
-        && parts[2] == "notes"
-        && validate_id(parts[1]).is_ok()
-    {
-        let note_id = parts[3].strip_suffix(".json")?;
-        if validate_id(note_id).is_ok() {
-            return Some((parts[1].to_string(), note_id.to_string()));
-        }
-    }
-    None
-}
-
-pub(crate) fn is_book_meta_path(rel_path: &str) -> Option<String> {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() == 3
-        && parts[0] == "books"
-        && parts[2] == "book.json"
-        && validate_id(parts[1]).is_ok()
-    {
-        return Some(parts[1].to_string());
-    }
-    None
-}
-
-pub(crate) fn is_daily_stats_path(rel_path: &str) -> bool {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    parts.len() == 4
-        && parts[0] == "books"
-        && validate_id(parts[1]).is_ok()
-        && parts[2] == "stats"
-        && parts[3] == "daily-stats.json"
-}
-
-pub(crate) fn extract_book_id_from_rel_path(rel_path: &str) -> Option<String> {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() >= 3 && parts[0] == "books" && validate_id(parts[1]).is_ok() {
-        return Some(parts[1].to_string());
-    }
-    None
 }
 
 #[cfg(test)]
@@ -394,5 +427,172 @@ mod tests {
         assert_eq!(out3["workspace.json"].sha256, "cached_fast_path_hash");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_sync_path_target_table_driven_covers_all_variants() {
+        let valid_cases: Vec<(&str, SyncPathTarget, Option<&str>)> = vec![
+            (
+                "workspace.json",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::WorkspaceIndex),
+                None,
+            ),
+            (
+                "profile.json",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::AuthorProfile),
+                None,
+            ),
+            (
+                "books/bk_01/book.json",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::BookMeta {
+                    book_id: "bk_01".into(),
+                }),
+                Some("bk_01"),
+            ),
+            (
+                "books/bk_01/stats/daily-stats.json",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::DailyStats {
+                    book_id: "bk_01".into(),
+                }),
+                Some("bk_01"),
+            ),
+            (
+                "books/bk_01/chapters/ch_01.txt",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::Chapter {
+                    book_id: "bk_01".into(),
+                    chapter_id: "ch_01".into(),
+                }),
+                Some("bk_01"),
+            ),
+            (
+                "books/bk_01/outlines/book_bo_01.md",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::Outline {
+                    book_id: "bk_01".into(),
+                    scope: OutlineScope::Book {
+                        outline_id: "bo_01".into(),
+                    },
+                }),
+                Some("bk_01"),
+            ),
+            (
+                "books/bk_01/outlines/vol_vol_01.md",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::Outline {
+                    book_id: "bk_01".into(),
+                    scope: OutlineScope::Volume {
+                        volume_id: "vol_01".into(),
+                    },
+                }),
+                Some("bk_01"),
+            ),
+            (
+                "books/bk_01/outlines/chap_ch_01.md",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::Outline {
+                    book_id: "bk_01".into(),
+                    scope: OutlineScope::Chapter {
+                        chapter_id: "ch_01".into(),
+                    },
+                }),
+                Some("bk_01"),
+            ),
+            (
+                "books/bk_01/entities/ent_01.json",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::Entity {
+                    book_id: "bk_01".into(),
+                    entity_id: "ent_01".into(),
+                }),
+                Some("bk_01"),
+            ),
+            (
+                "books/bk_01/notes/nt_01.json",
+                SyncPathTarget::TextDoc(SyncTextDocTarget::Note {
+                    book_id: "bk_01".into(),
+                    note_id: "nt_01".into(),
+                }),
+                Some("bk_01"),
+            ),
+            (
+                "books/bk_01/cover.PNG",
+                SyncPathTarget::BinaryAsset(SyncBinaryAssetTarget::Cover {
+                    book_id: "bk_01".into(),
+                    ext: "png".into(),
+                }),
+                Some("bk_01"),
+            ),
+            (
+                "assets/avatar.webp",
+                SyncPathTarget::BinaryAsset(SyncBinaryAssetTarget::Avatar {
+                    ext: "webp".into(),
+                }),
+                None,
+            ),
+        ];
+
+        for (raw, expected, expected_book) in valid_cases {
+            let parsed = parse_sync_path_target(raw)
+                .unwrap_or_else(|| panic!("expected valid sync target for {raw}"));
+            assert_eq!(parsed, expected, "mismatch for {raw}");
+            assert_eq!(parsed.book_id(), expected_book, "book_id mismatch for {raw}");
+            assert_eq!(
+                parse_sync_text_doc_target(raw).is_some(),
+                !parsed.is_binary_asset(),
+                "text doc vs binary mismatch for {raw}"
+            );
+        }
+
+        let invalid_cases = [
+            "",
+            "/workspace.json",
+            "books\\bk_01\\book.json",
+            "books/bk_01/outlines/unknown_1.md",
+            "books/bk_01/outlines/book_.md",
+            "books/bk_01/chapters/ch_01.conflict.remote.20261228T000000.000Z.txt",
+            "books/bk_01/entities/ent_01.json.corrupt.20261228T000000Z.bak",
+            "books/bk_01/chapters/ch_01.txt.tmp",
+            "assets/avatar.gif",
+            "books/bk_01/cover.svg",
+            "trash/tr_1/meta.json",
+            ".paperkite/sync-state.json",
+        ];
+        for raw in invalid_cases {
+            assert!(
+                parse_sync_path_target(raw).is_none(),
+                "expected invalid sync path to be rejected: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_guard_sync_modules_use_strongly_typed_path_dispatch() {
+        let sync_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sync");
+        let forbidden_patterns = [
+            "strip_prefix(\"chap_\")",
+            "strip_prefix(\"vol_\")",
+            "strip_prefix(\"book_\")",
+            "parts[2] == \"outlines\"",
+            "parts[2] == \"chapters\"",
+            "parts[2] == \"entities\"",
+            "parts[2] == \"notes\"",
+            "parse_outline_rel_path",
+        ];
+
+        for entry in fs::read_dir(&sync_dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if file_name == "path_filter.rs" || file_name.contains("test") {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            let prod_source = source.split("#[cfg(test)]").next().unwrap_or(&source);
+            for pat in forbidden_patterns {
+                assert!(
+                    !prod_source.contains(pat),
+                    "sync production module `{file_name}` must not use raw path string branching `{pat}`; use SyncPathTarget/SyncTextDocTarget instead"
+                );
+            }
+        }
     }
 }

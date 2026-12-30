@@ -27,14 +27,6 @@ export interface PreviewCategoryStats {
   conflictCount: number;
 }
 
-export interface DisplayDiffRow {
-  kind: "line" | "fold";
-  type?: DiffLine["type"];
-  text?: string;
-  foldKey?: string;
-  foldedCount?: number;
-}
-
 const CATEGORY_ORDER: ReadonlyArray<{ key: PreviewCategoryKey; label: string }> = [
   { key: "all", label: "全部" },
   { key: "chapter", label: "章节" },
@@ -96,7 +88,6 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
   const detailLoading = ref(false);
   const detailError = ref<string | null>(null);
   const onlyChangedLines = ref(true);
-  const expandedFoldKeys = ref<Set<string>>(new Set());
   const actionBusy = ref(false);
   const actionError = ref<string | null>(null);
 
@@ -183,73 +174,6 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
     return fullTextContent.value.replace(/\r\n?/g, "\n").split("\n");
   });
 
-  const displayDiffRows = computed<DisplayDiffRow[]>(() => {
-    const lines = diffResult.value.lines;
-    if (!onlyChangedLines.value) {
-      return lines.map((line) => ({ kind: "line", type: line.type, text: line.text }));
-    }
-
-    const hasChanges = lines.some((l) => l.type !== "same");
-    if (!hasChanges) {
-      return lines.map((line) => ({ kind: "line", type: line.type, text: line.text }));
-    }
-
-    const contextRadius = 1;
-    const visible = new Array<boolean>(lines.length).fill(false);
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i].type !== "same") {
-        const start = Math.max(0, i - contextRadius);
-        const end = Math.min(lines.length - 1, i + contextRadius);
-        for (let j = start; j <= end; j += 1) {
-          visible[j] = true;
-        }
-      }
-    }
-
-    const rows: DisplayDiffRow[] = [];
-    let runStart: number | null = null;
-    const flushHiddenRun = (endInclusive: number) => {
-      if (runStart === null) return;
-      const foldKey = `${runStart}-${endInclusive}`;
-      if (expandedFoldKeys.value.has(foldKey)) {
-        for (let k = runStart; k <= endInclusive; k += 1) {
-          rows.push({ kind: "line", type: lines[k].type, text: lines[k].text });
-        }
-      } else {
-        rows.push({
-          kind: "fold",
-          foldKey,
-          foldedCount: endInclusive - runStart + 1,
-        });
-      }
-      runStart = null;
-    };
-
-    for (let i = 0; i < lines.length; i += 1) {
-      if (visible[i]) {
-        flushHiddenRun(i - 1);
-        rows.push({ kind: "line", type: lines[i].type, text: lines[i].text });
-      } else if (runStart === null) {
-        runStart = i;
-      }
-    }
-    flushHiddenRun(lines.length - 1);
-    return rows;
-  });
-
-  function clearExpandedFolds() {
-    if (expandedFoldKeys.value.size > 0) {
-      expandedFoldKeys.value = new Set();
-    }
-  }
-
-  function expandFoldRange(foldKey: string) {
-    if (!foldKey || expandedFoldKeys.value.has(foldKey)) return;
-    const next = new Set(expandedFoldKeys.value);
-    next.add(foldKey);
-    expandedFoldKeys.value = next;
-  }
-
   watch(
     () => summary.value?.planId,
     () => {
@@ -261,7 +185,6 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
       detailLoading.value = false;
       actionError.value = null;
       onlyChangedLines.value = true;
-      clearExpandedFolds();
     },
   );
 
@@ -271,10 +194,6 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
     }
   });
 
-  watch(onlyChangedLines, () => {
-    clearExpandedFolds();
-  });
-
   async function openItemDetail(item: PendingSyncItemSummary) {
     if (actionBusy.value) return;
     selectedRelPath.value = item.relPath;
@@ -282,7 +201,6 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
     detailError.value = null;
     detailLoading.value = true;
     onlyChangedLines.value = true;
-    clearExpandedFolds();
 
     const seq = ++detailSeq;
     try {
@@ -312,7 +230,6 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
     detail.value = null;
     detailError.value = null;
     detailLoading.value = false;
-    clearExpandedFolds();
   }
 
   async function handleApply() {
@@ -339,7 +256,6 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
           detail.value = null;
           detailError.value = null;
           detailLoading.value = false;
-          clearExpandedFolds();
           operationLock.updateDetail(
             lockToken,
             "云端内容已更新，正在重新获取最新变更清单…",
@@ -460,15 +376,12 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
     detailLoading,
     detailError,
     onlyChangedLines,
-    expandedFoldKeys,
     actionBusy,
     actionError,
     diffResult,
-    displayDiffRows,
     fullTextContent,
     fullTextLines,
     isFullTextDeletedPreview,
-    expandFoldRange,
     openItemDetail,
     retryLoadDetail,
     backToList,

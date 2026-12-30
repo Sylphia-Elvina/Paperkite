@@ -25,6 +25,41 @@ use crate::util::safe_resolve_rel_path;
 
 pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 
+/// Backs up an unreadable/corrupt local JSON file beside its original path as
+/// `<filename>.corrupt.<ts>.bak` (excluded from sync whitelist) before overwriting.
+pub(crate) fn backup_corrupt_json_file(
+    path: &Path,
+    log_scope: &str,
+    cause: &PaperkiteError,
+) -> PaperkiteResult<Option<PathBuf>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read(path)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("corrupt.json");
+    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut backup_path = parent.join(format!("{file_name}.corrupt.{ts}.bak"));
+    let mut seq = 2u32;
+    while backup_path.exists() && seq < 1000 {
+        backup_path = parent.join(format!("{file_name}.corrupt.{ts}-{seq}.bak"));
+        seq += 1;
+    }
+    atomic_write_bytes(&backup_path, &raw)?;
+    crate::logging::log_backend_warn(
+        log_scope,
+        &format!(
+            "检测到损坏的本地 JSON 文件，已备份至 {} 后继续保存新内容（原错误: {}）",
+            backup_path.display(),
+            cause
+        ),
+    );
+    Ok(Some(backup_path))
+}
+
 /// Root manager for all local-first Paperkite files.
 /// Lock hierarchy (strict DAG, never re-enter same lock):
 /// `book_lock(book_id)` -> `workspace_lock` -> `snapshot_lock`.
@@ -299,10 +334,11 @@ impl WorkspaceStore {
 
     pub fn remove_sync_book_base(&self, book_id: &str) -> PaperkiteResult<()> {
         let path = self.sync_book_base_path(book_id)?;
-        if path.exists() {
-            let _ = fs::remove_file(&path);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(PaperkiteError::Io(err)),
         }
-        Ok(())
     }
 
     /// Hard-removes a newly created book (bypassing trash) when a multi-step import fails midway.

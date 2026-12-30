@@ -127,7 +127,9 @@ const syncStatusSummary = computed(() => {
   if (!sync.isConfigured) return "尚未配置";
   if (sync.uiState === "syncing") return "正在同步…";
   if (sync.uiState === "pending_pull") return `有 ${sync.pendingPullCount} 项云端更新待确认`;
-  if (sync.uiState === "conflict") return `发现 ${sync.conflictCount} 处冲突`;
+  if (sync.conflictCount > 0 || sync.uiState === "conflict") {
+    return `发现 ${sync.conflictCount} 处冲突（同步已暂停）`;
+  }
   if (sync.lastError) return "同步异常";
   if (sync.lastSyncedAt) {
     const t = formatShortDateTime(sync.lastSyncedAt);
@@ -194,6 +196,11 @@ function handleBackClick() {
 }
 
 async function handleManualSync() {
+  if (sync.conflictCount > 0) {
+    if (isNavBlocked.value) return;
+    emit("open-conflicts");
+    return;
+  }
   if (sync.hasPendingPull) {
     if (isNavBlocked.value) return;
     sync.openPendingPreview();
@@ -207,6 +214,10 @@ async function handleManualSync() {
     const flushed = await ws.flushPendingSaves();
     if (!flushed) {
       ws.setError("当前存在未保存成功的修改，请先重试保存后再同步");
+      return;
+    }
+    if (sync.conflictCount > 0) {
+      if (!isNavBlocked.value) emit("open-conflicts");
       return;
     }
     if (isNavBlocked.value || sync.manualCooldownActive) {
@@ -309,8 +320,8 @@ async function handleManualSync() {
               <div
                 class="entry-sub"
                 :class="{
-                  danger: sync.uiState === 'conflict',
-                  accent: sync.uiState === 'pending_pull',
+                  danger: sync.conflictCount > 0 || sync.uiState === 'conflict',
+                  accent: sync.conflictCount === 0 && sync.uiState === 'pending_pull',
                 }"
               >
                 {{ syncStatusSummary }}
@@ -337,8 +348,12 @@ async function handleManualSync() {
               <button
                 v-if="sync.isConfigured"
                 class="mini-icon-btn"
-                :disabled="isNavBlocked || sync.manualCooldownActive"
-                title="立即同步"
+                :disabled="isNavBlocked || sync.manualCooldownActive || sync.conflictCount > 0"
+                :title="
+                  sync.conflictCount > 0
+                    ? '当前存在未解决冲突，同步已暂停，请先点击冲突按钮处理'
+                    : '立即同步'
+                "
                 @click="handleManualSync"
               >
                 <RefreshCw :size="14" :class="{ spin: sync.syncing }" />

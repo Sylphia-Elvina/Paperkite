@@ -417,10 +417,10 @@ describe("useSyncPreviewModal", () => {
     expect(modal.onlyChangedLines.value).toBe(true);
   });
 
-  it("folds unchanged lines with contextRadius=1, expands single fold locally, and resets on switch/mode toggle", async () => {
+  it("computes line diffResult for opened detail and resets onlyChangedLines when switching items", async () => {
     const sync = useSyncStore();
     sync.config = makeConfig();
-    sync.pendingPlan = makeSummary("sp_fold");
+    sync.pendingPlan = makeSummary("sp_diff_mode");
     const modal = useSyncPreviewModal();
 
     const localLines = Array.from({ length: 12 }, (_, i) => `第${i + 1}行`);
@@ -440,38 +440,12 @@ describe("useSyncPreviewModal", () => {
     });
 
     await modal.openItemDetail(sync.pendingPlan.items[0]);
+    expect(modal.diffResult.value.lines.some((l) => l.type === "del" && l.text === "第6行")).toBe(true);
+    expect(modal.diffResult.value.lines.some((l) => l.type === "add" && l.text === "第6行已修改")).toBe(true);
 
-    // Diff lines: 0..4 same, 5 del, 6 add, 7..12 same (total 13 lines)
-    // contextRadius = 1 -> visible indices: 4, 5, 6, 7
-    // Fold 1: 0..3 (4 lines), Fold 2: 8..12 (5 lines)
-    const initialRows = modal.displayDiffRows.value;
-    const foldRows = initialRows.filter((r) => r.kind === "fold");
-    expect(foldRows).toHaveLength(2);
-    expect(foldRows[0]).toEqual({ kind: "fold", foldKey: "0-3", foldedCount: 4 });
-    expect(foldRows[1]).toEqual({ kind: "fold", foldKey: "8-12", foldedCount: 5 });
-
-    // Expand only first fold range
-    modal.expandFoldRange("0-3");
-    const afterExpand = modal.displayDiffRows.value;
-    expect(afterExpand.filter((r) => r.kind === "fold")).toEqual([
-      { kind: "fold", foldKey: "8-12", foldedCount: 5 },
-    ]);
-    expect(afterExpand[0]).toEqual({ kind: "line", type: "same", text: "第1行" });
-    expect(afterExpand[3]).toEqual({ kind: "line", type: "same", text: "第4行" });
-
-    // Toggle full text mode -> clears expanded folds
+    // Toggle full text mode, then switch detail item -> resets to diff mode
     modal.onlyChangedLines.value = false;
     await nextTick();
-    expect(modal.expandedFoldKeys.value.size).toBe(0);
-
-    // Back to diff mode -> both folds collapsed again
-    modal.onlyChangedLines.value = true;
-    await nextTick();
-    expect(modal.displayDiffRows.value.filter((r) => r.kind === "fold")).toHaveLength(2);
-
-    // Expand again, then switch detail item -> resets expanded folds
-    modal.expandFoldRange("0-3");
-    expect(modal.expandedFoldKeys.value.size).toBe(1);
     apiMocks.getPendingSyncItemDetail.mockResolvedValueOnce({
       relPath: "books/bk_1/chapters/ch_2.txt",
       action: "modify",
@@ -484,7 +458,7 @@ describe("useSyncPreviewModal", () => {
       note: null,
     });
     await modal.openItemDetail(sync.pendingPlan.items[1]);
-    expect(modal.expandedFoldKeys.value.size).toBe(0);
+    expect(modal.onlyChangedLines.value).toBe(true);
   });
 
   it("renders pure fullTextLines from remoteContent for non-delete items and localContent for delete items", async () => {

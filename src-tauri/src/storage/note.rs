@@ -87,7 +87,10 @@ impl WorkspaceStore {
             Some(p) => match read_json_file::<NoteItem>(p) {
                 Ok(note) => Some(note),
                 Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => return Err(err),
-                Err(_) => None,
+                Err(err) => {
+                    crate::storage::backup_corrupt_json_file(p, "storage:note", &err)?;
+                    None
+                }
             },
             None => None,
         };

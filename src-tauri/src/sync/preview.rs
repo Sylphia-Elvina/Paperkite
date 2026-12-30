@@ -16,7 +16,6 @@ use crate::models::stats::DailyStatsLog;
 use crate::models::sync::{SyncFileEntry, SyncManifest};
 use crate::models::workspace::{AuthorProfile, WorkspaceIndex};
 use crate::models::SCHEMA_VERSION;
-use crate::storage::snapshot::parse_outline_scope_key;
 use crate::storage::{read_json_bytes, WorkspaceStore};
 use crate::sync::engine::{
     entries_same, entry_exists, is_core_index_rel_path, merge_book_meta, merge_daily_stats,
@@ -25,15 +24,15 @@ use crate::sync::engine::{
     validate_downloaded_json_if_applicable, verify_downloaded_sha256, with_rel_path_lock,
     ExpectedRemoteManifestGuard, SyncReport,
 };
+use crate::sync::linkage::compute_sync_linkage_plan;
 use crate::sync::path_filter::{
-    extract_book_id_from_rel_path, is_binary_asset_rel_path, is_book_meta_path,
-    is_daily_stats_path, is_syncable_rel_path, parse_book_entity_rel_path,
-    parse_book_note_rel_path, parse_chapter_rel_path, parse_outline_rel_path,
-    walk_sync_files_with_cache, LocalFileSnapshot, SyncHashCache,
+    is_syncable_rel_path, parse_sync_path_target, parse_sync_text_doc_target,
+    walk_sync_files_with_cache, LocalFileSnapshot, SyncBinaryAssetTarget, SyncHashCache,
+    SyncPathTarget, SyncTextDocTarget,
 };
 use crate::sync::SyncProvider;
 use crate::transfer::{cleanup_stale_staging_files, staging_dir, StagedExportArtifact};
-use crate::util::safe_resolve_rel_path as rel_to_abs;
+use crate::util::{safe_resolve_rel_path as rel_to_abs, sha256_hex};
 
 pub(crate) const PREVIEW_MAX_BYTES: u64 = 48 * 1024 * 1024;
 pub(crate) const PREVIEW_MAX_FILES: usize = 500;
@@ -208,6 +207,8 @@ pub(crate) struct PendingPlanItemMeta {
     pub remote_entry: Option<SyncFileEntry>,
     pub local_size_bytes: u64,
     pub remote_size_bytes: u64,
+    /// Linkage-reconciled bytes for `workspace.json` / `book.json` when P0-1 survival rules ran (M2).
+    pub reconciled_bytes: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +218,7 @@ pub(crate) struct PendingSyncPlan {
     pub remote_rev: u64,
     pub manifest_missing_remotely: bool,
     pub remote_manifest: SyncManifest,
+    pub local_file_hashes: BTreeMap<String, String>,
     pub summary: PendingSyncSummary,
     pub items_meta: BTreeMap<String, PendingPlanItemMeta>,
     pub cached_remote_bytes: BTreeMap<String, Vec<u8>>,
@@ -238,6 +240,7 @@ impl PendingSyncPlan {
             rev: self.remote_rev,
             manifest_missing: self.manifest_missing_remotely,
             file_hashes,
+            local_file_hashes: self.local_file_hashes.clone(),
         }
     }
 }
@@ -308,7 +311,10 @@ impl TitleResolver {
             }
         }
         for (rel, bytes) in cached_remote {
-            if is_book_meta_path(rel).is_some() {
+            if matches!(
+                parse_sync_text_doc_target(rel),
+                Some(SyncTextDocTarget::BookMeta { .. })
+            ) {
                 if let Ok(book) = serde_json::from_slice::<BookMeta>(bytes) {
                     resolver.absorb_book_meta(&book);
                 }
@@ -326,178 +332,303 @@ impl TitleResolver {
 
     fn resolve_item_title(
         &self,
-        rel_path: &str,
-        kind: PendingSyncItemKind,
+        target: &SyncPathTarget,
         local_bytes: Option<&[u8]>,
         remote_bytes: Option<&[u8]>,
     ) -> (Option<String>, String, Option<String>) {
-        let book_id = extract_book_id_from_rel_path(rel_path);
-        let book_title = book_id.as_deref().map(|id| self.book_title(id));
+        let book_title = target.book_id().map(|id| self.book_title(id));
 
-        match kind {
-            PendingSyncItemKind::Chapter => {
-                if let Some((bid, cid)) = parse_chapter_rel_path(rel_path) {
+        match target {
+            SyncPathTarget::TextDoc(doc) => match doc {
+                SyncTextDocTarget::Chapter {
+                    book_id,
+                    chapter_id,
+                } => {
                     let title = self
                         .chapter_titles
-                        .get(&(bid, cid.clone()))
+                        .get(&(book_id.clone(), chapter_id.clone()))
                         .cloned()
-                        .unwrap_or_else(|| format!("章节 ({cid})"));
+                        .unwrap_or_else(|| format!("章节 ({chapter_id})"));
                     (book_title, title, Some("正文".to_string()))
-                } else {
-                    (book_title, rel_path.to_string(), None)
                 }
-            }
-            PendingSyncItemKind::Outline => {
-                if let Some((bid, scope_key)) = parse_outline_rel_path(rel_path) {
-                    let title = match parse_outline_scope_key(&scope_key) {
-                        Ok(OutlineScope::Book { outline_id }) => self
+                SyncTextDocTarget::Outline { book_id, scope } => {
+                    let title = match scope {
+                        OutlineScope::Book { outline_id } => self
                             .book_outline_titles
-                            .get(&(bid, outline_id.clone()))
+                            .get(&(book_id.clone(), outline_id.clone()))
                             .cloned()
                             .unwrap_or_else(|| "作品总纲".to_string()),
-                        Ok(OutlineScope::Volume { volume_id }) => {
+                        OutlineScope::Volume { volume_id } => {
                             let vol = self
                                 .volume_titles
-                                .get(&(bid, volume_id))
+                                .get(&(book_id.clone(), volume_id.clone()))
                                 .cloned()
                                 .unwrap_or_else(|| "分卷".to_string());
                             format!("{vol} · 卷纲")
                         }
-                        Ok(OutlineScope::Chapter { chapter_id }) => {
+                        OutlineScope::Chapter { chapter_id } => {
                             let ch = self
                                 .chapter_titles
-                                .get(&(bid, chapter_id))
+                                .get(&(book_id.clone(), chapter_id.clone()))
                                 .cloned()
                                 .unwrap_or_else(|| "章节".to_string());
                             format!("{ch} · 章纲")
                         }
-                        Err(_) => format!("大纲 ({scope_key})"),
                     };
                     (book_title, title, Some("大纲".to_string()))
-                } else {
-                    (book_title, rel_path.to_string(), None)
                 }
-            }
-            PendingSyncItemKind::Entity => {
-                let parsed_name = remote_bytes
-                    .and_then(|b| serde_json::from_slice::<EntityCard>(b).ok())
-                    .or_else(|| local_bytes.and_then(|b| serde_json::from_slice::<EntityCard>(b).ok()))
-                    .map(|c| c.name)
-                    .filter(|s| !s.trim().is_empty());
-                let title = parsed_name.unwrap_or_else(|| {
-                    parse_book_entity_rel_path(rel_path)
-                        .map(|(_, eid)| format!("设定 ({eid})"))
-                        .unwrap_or_else(|| rel_path.to_string())
-                });
-                (book_title, title, Some("设定".to_string()))
-            }
-            PendingSyncItemKind::Note => {
-                let parsed_title = remote_bytes
-                    .and_then(|b| serde_json::from_slice::<NoteItem>(b).ok())
-                    .or_else(|| local_bytes.and_then(|b| serde_json::from_slice::<NoteItem>(b).ok()))
-                    .map(|n| n.title)
-                    .filter(|s| !s.trim().is_empty());
-                let title = parsed_title.unwrap_or_else(|| {
-                    parse_book_note_rel_path(rel_path)
-                        .map(|(_, nid)| format!("笔记 ({nid})"))
-                        .unwrap_or_else(|| rel_path.to_string())
-                });
-                (book_title, title, Some("笔记".to_string()))
-            }
-            PendingSyncItemKind::Cover => (book_title, "作品封面".to_string(), Some("图片".to_string())),
-            PendingSyncItemKind::Avatar => (None, "作者头像".to_string(), Some("图片".to_string())),
-            PendingSyncItemKind::Profile => (None, "作者资料".to_string(), Some("资料".to_string())),
-            PendingSyncItemKind::Stats => (book_title, "写作统计记录".to_string(), Some("统计".to_string())),
-            PendingSyncItemKind::Index => {
-                if rel_path == "workspace.json" {
-                    (None, "书架与工作区索引".to_string(), Some("索引".to_string()))
-                } else {
+                SyncTextDocTarget::Entity { entity_id, .. } => {
+                    let parsed_name = remote_bytes
+                        .and_then(|b| serde_json::from_slice::<EntityCard>(b).ok())
+                        .or_else(|| {
+                            local_bytes.and_then(|b| serde_json::from_slice::<EntityCard>(b).ok())
+                        })
+                        .map(|c| c.name)
+                        .filter(|s| !s.trim().is_empty());
+                    let title = parsed_name.unwrap_or_else(|| format!("设定 ({entity_id})"));
+                    (book_title, title, Some("设定".to_string()))
+                }
+                SyncTextDocTarget::Note { note_id, .. } => {
+                    let parsed_title = remote_bytes
+                        .and_then(|b| serde_json::from_slice::<NoteItem>(b).ok())
+                        .or_else(|| {
+                            local_bytes.and_then(|b| serde_json::from_slice::<NoteItem>(b).ok())
+                        })
+                        .map(|n| n.title)
+                        .filter(|s| !s.trim().is_empty());
+                    let title = parsed_title.unwrap_or_else(|| format!("笔记 ({note_id})"));
+                    (book_title, title, Some("笔记".to_string()))
+                }
+                SyncTextDocTarget::BookMeta { .. } => {
                     (book_title, "书籍目录与元信息".to_string(), Some("索引".to_string()))
                 }
-            }
+                SyncTextDocTarget::DailyStats { .. } => {
+                    (book_title, "写作统计记录".to_string(), Some("统计".to_string()))
+                }
+                SyncTextDocTarget::WorkspaceIndex => {
+                    (None, "书架与工作区索引".to_string(), Some("索引".to_string()))
+                }
+                SyncTextDocTarget::AuthorProfile => {
+                    (None, "作者资料".to_string(), Some("资料".to_string()))
+                }
+            },
+            SyncPathTarget::BinaryAsset(asset) => match asset {
+                SyncBinaryAssetTarget::Cover { .. } => {
+                    (book_title, "作品封面".to_string(), Some("图片".to_string()))
+                }
+                SyncBinaryAssetTarget::Avatar { .. } => {
+                    (None, "作者头像".to_string(), Some("图片".to_string()))
+                }
+            },
         }
     }
 }
 
-fn classify_rel_path_kind(rel_path: &str) -> PendingSyncItemKind {
-    if rel_path == "workspace.json" || is_book_meta_path(rel_path).is_some() {
-        return PendingSyncItemKind::Index;
+fn classify_target_kind(target: &SyncPathTarget) -> PendingSyncItemKind {
+    match target {
+        SyncPathTarget::TextDoc(doc) => match doc {
+            SyncTextDocTarget::Chapter { .. } => PendingSyncItemKind::Chapter,
+            SyncTextDocTarget::Outline { .. } => PendingSyncItemKind::Outline,
+            SyncTextDocTarget::Entity { .. } => PendingSyncItemKind::Entity,
+            SyncTextDocTarget::Note { .. } => PendingSyncItemKind::Note,
+            SyncTextDocTarget::BookMeta { .. } | SyncTextDocTarget::WorkspaceIndex => {
+                PendingSyncItemKind::Index
+            }
+            SyncTextDocTarget::AuthorProfile => PendingSyncItemKind::Profile,
+            SyncTextDocTarget::DailyStats { .. } => PendingSyncItemKind::Stats,
+        },
+        SyncPathTarget::BinaryAsset(asset) => match asset {
+            SyncBinaryAssetTarget::Cover { .. } => PendingSyncItemKind::Cover,
+            SyncBinaryAssetTarget::Avatar { .. } => PendingSyncItemKind::Avatar,
+        },
     }
-    if rel_path == "profile.json" {
-        return PendingSyncItemKind::Profile;
-    }
-    if is_daily_stats_path(rel_path) {
-        return PendingSyncItemKind::Stats;
-    }
-    if parse_chapter_rel_path(rel_path).is_some() {
-        return PendingSyncItemKind::Chapter;
-    }
-    if parse_outline_rel_path(rel_path).is_some() {
-        return PendingSyncItemKind::Outline;
-    }
-    if parse_book_entity_rel_path(rel_path).is_some() {
-        return PendingSyncItemKind::Entity;
-    }
-    if parse_book_note_rel_path(rel_path).is_some() {
-        return PendingSyncItemKind::Note;
-    }
-    if rel_path.starts_with("assets/avatar.") {
-        return PendingSyncItemKind::Avatar;
-    }
-    PendingSyncItemKind::Cover
 }
 
-fn format_entity_readable(bytes: &[u8]) -> Option<String> {
+fn resolve_entity_icon_label(icon_id: &str) -> &str {
+    match icon_id {
+        "sparkles" => "默认",
+        "user" => "人物",
+        "users" => "群体",
+        "crown" => "皇室",
+        "map-pin" => "地点",
+        "castle" => "城邦",
+        "flag" => "势力",
+        "swords" => "兵器",
+        "shield" => "防具",
+        "wand" => "法术",
+        "gem" => "器物",
+        "flame" => "力量",
+        "book" => "典籍",
+        "scroll" => "事件",
+        "globe" => "世界",
+        "compass" => "秘境",
+        "feather" => "生灵",
+        other if !other.is_empty() => other,
+        _ => "默认",
+    }
+}
+
+fn resolve_entity_color_label(color_token: &str) -> &str {
+    match color_token {
+        "character" => "靛蓝",
+        "location" => "天青",
+        "faction" => "翠绿",
+        "artifact" => "琥珀",
+        other if !other.is_empty() => other,
+        _ => "靛蓝",
+    }
+}
+
+pub(crate) fn format_entity_readable(bytes: &[u8]) -> Option<String> {
     let card: EntityCard = serde_json::from_slice(bytes).ok()?;
     let mut lines = Vec::new();
-    lines.push(format!("名称：{}", card.name));
-    if !card.aliases.is_empty() {
-        lines.push(format!("别名：{}", card.aliases.join("、")));
-    }
-    if !card.tags.is_empty() {
-        lines.push(format!("标签：{}", card.tags.join("、")));
-    }
+    let name = card.name.trim();
+    lines.push(format!(
+        "名称：{}",
+        if name.is_empty() { "未命名设定" } else { name }
+    ));
+
+    let icon_id = card.icon.trim();
+    let icon_label = resolve_entity_icon_label(if icon_id.is_empty() {
+        "sparkles"
+    } else {
+        icon_id
+    });
+    let color_token = card.color_token.trim();
+    let color_label = resolve_entity_color_label(if color_token.is_empty() {
+        "character"
+    } else {
+        color_token
+    });
+    lines.push(format!("图标与色标：{icon_label} · {color_label}"));
     lines.push(format!(
         "正文高亮：{}",
         if card.highlight_enabled { "开启" } else { "关闭" }
     ));
-    if !card.summary_fields.is_empty() {
-        lines.push(String::new());
-        lines.push("【核心属性】".to_string());
-        for f in &card.summary_fields {
-            lines.push(format!("{}：{}", f.label, f.value));
+
+    let aliases: Vec<&str> = card
+        .aliases
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    lines.push(format!(
+        "别名：{}",
+        if aliases.is_empty() {
+            "无".to_string()
+        } else {
+            aliases.join("、")
+        }
+    ));
+
+    let tags: Vec<&str> = card
+        .tags
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    lines.push(format!(
+        "标签：{}",
+        if tags.is_empty() {
+            "无".to_string()
+        } else {
+            tags.join("、")
+        }
+    ));
+
+    let fields: Vec<(&str, &str)> = card
+        .summary_fields
+        .iter()
+        .map(|f| (f.label.trim(), f.value.trim()))
+        .filter(|(l, v)| !l.is_empty() || !v.is_empty())
+        .collect();
+    lines.push(String::new());
+    lines.push("【核心属性】".to_string());
+    if fields.is_empty() {
+        lines.push("（暂无核心属性）".to_string());
+    } else {
+        for (l, v) in fields {
+            let label = if l.is_empty() { "属性" } else { l };
+            let value = if v.is_empty() { "（空）" } else { v };
+            lines.push(format!("{label}：{value}"));
         }
     }
-    if !card.detail_markdown.trim().is_empty() {
-        lines.push(String::new());
-        lines.push("【详细设定】".to_string());
-        lines.push(card.detail_markdown);
-    }
+
+    let detail = card
+        .detail_markdown
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let detail_trimmed = detail.trim();
+    lines.push(String::new());
+    lines.push("【详细设定】".to_string());
+    lines.push(if detail_trimmed.is_empty() {
+        "（暂无详细设定）".to_string()
+    } else {
+        detail_trimmed.to_string()
+    });
     Some(lines.join("\n"))
 }
 
-fn format_note_readable(bytes: &[u8]) -> Option<String> {
+pub(crate) fn format_note_readable(bytes: &[u8]) -> Option<String> {
     let note: NoteItem = serde_json::from_slice(bytes).ok()?;
     let mut lines = Vec::new();
-    lines.push(format!("标题：{}", note.title));
-    if !note.tags.is_empty() {
-        lines.push(format!("标签：{}", note.tags.join("、")));
-    }
+    let title = note.title.trim();
+    lines.push(format!(
+        "标题：{}",
+        if title.is_empty() { "无标题笔记" } else { title }
+    ));
+    let tags: Vec<&str> = note
+        .tags
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    lines.push(format!(
+        "标签：{}",
+        if tags.is_empty() {
+            "无".to_string()
+        } else {
+            tags.join("、")
+        }
+    ));
+    let content = note.content.replace("\r\n", "\n").replace('\r', "\n");
+    let content_trimmed = content.trim();
     lines.push(String::new());
-    lines.push(note.content);
+    lines.push("【笔记正文】".to_string());
+    lines.push(if content_trimmed.is_empty() {
+        "（暂无正文）".to_string()
+    } else {
+        content_trimmed.to_string()
+    });
     Some(lines.join("\n"))
 }
 
-fn format_profile_readable(bytes: &[u8]) -> Option<String> {
+pub(crate) fn format_profile_readable(bytes: &[u8]) -> Option<String> {
     let profile: AuthorProfile = serde_json::from_slice(bytes).ok()?;
     let mut lines = Vec::new();
-    lines.push(format!("笔名：{}", profile.nickname));
-    if !profile.bio.trim().is_empty() {
-        lines.push(format!("简介：{}", profile.bio));
+    let nickname = profile.nickname.trim();
+    lines.push(format!(
+        "笔名：{}",
+        if nickname.is_empty() { "未设置" } else { nickname }
+    ));
+    match profile
+        .avatar_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(avatar) => lines.push(format!("头像文件：{avatar}")),
+        None => lines.push("头像文件：未设置".to_string()),
     }
-    if let Some(avatar) = profile.avatar_path {
-        lines.push(format!("头像路径：{avatar}"));
-    }
+    let bio = profile.bio.replace("\r\n", "\n").replace('\r', "\n");
+    let bio_trimmed = bio.trim();
+    lines.push(String::new());
+    lines.push("【个人签名】".to_string());
+    lines.push(if bio_trimmed.is_empty() {
+        "（暂无签名）".to_string()
+    } else {
+        bio_trimmed.to_string()
+    });
     Some(lines.join("\n"))
 }
 
@@ -612,66 +743,69 @@ fn format_byte_size_zh(bytes: u64) -> String {
 }
 
 fn summarize_structured_index(
-    rel_path: &str,
+    target: &SyncTextDocTarget,
     action: PendingSyncAction,
     local_bytes: Option<&[u8]>,
     remote_bytes: Option<&[u8]>,
 ) -> String {
-    if rel_path == "workspace.json" {
-        let local_ws = local_bytes.and_then(|b| serde_json::from_slice::<WorkspaceIndex>(b).ok());
-        let remote_ws = remote_bytes.and_then(|b| serde_json::from_slice::<WorkspaceIndex>(b).ok());
-        if let (Some(l), Some(r)) = (local_ws, remote_ws) {
-            let l_ids: HashSet<&str> = l.books.iter().map(|b| b.id.as_str()).collect();
-            let r_ids: HashSet<&str> = r.books.iter().map(|b| b.id.as_str()).collect();
-            let added = r_ids.difference(&l_ids).count();
-            let removed = l_ids.difference(&r_ids).count();
-            if added > 0 || removed > 0 {
-                return format!("书架更新（+{added} / -{removed} 本）");
+    match target {
+        SyncTextDocTarget::WorkspaceIndex => {
+            let local_ws =
+                local_bytes.and_then(|b| serde_json::from_slice::<WorkspaceIndex>(b).ok());
+            let remote_ws =
+                remote_bytes.and_then(|b| serde_json::from_slice::<WorkspaceIndex>(b).ok());
+            if let (Some(l), Some(r)) = (local_ws, remote_ws) {
+                let l_ids: HashSet<&str> = l.books.iter().map(|b| b.id.as_str()).collect();
+                let r_ids: HashSet<&str> = r.books.iter().map(|b| b.id.as_str()).collect();
+                let added = r_ids.difference(&l_ids).count();
+                let removed = l_ids.difference(&r_ids).count();
+                if added > 0 || removed > 0 {
+                    return format!("书架更新（+{added} / -{removed} 本）");
+                }
+                return match action {
+                    PendingSyncAction::Merge => "书架结构自动合并".to_string(),
+                    _ => "书架顺序或作品信息更新".to_string(),
+                };
             }
-            return match action {
+            match action {
+                PendingSyncAction::Add => "新建书架索引".to_string(),
                 PendingSyncAction::Merge => "书架结构自动合并".to_string(),
-                _ => "书架顺序或作品信息更新".to_string(),
-            };
-        }
-        return match action {
-            PendingSyncAction::Add => "新建书架索引".to_string(),
-            PendingSyncAction::Merge => "书架结构自动合并".to_string(),
-            _ => "书架索引更新".to_string(),
-        };
-    }
-
-    if is_book_meta_path(rel_path).is_some() {
-        let local_b = local_bytes.and_then(|b| serde_json::from_slice::<BookMeta>(b).ok());
-        let remote_b = remote_bytes.and_then(|b| serde_json::from_slice::<BookMeta>(b).ok());
-        if let (Some(l), Some(r)) = (local_b, remote_b) {
-            let l_chs: HashSet<&str> = l.chapters.iter().map(|c| c.id.as_str()).collect();
-            let r_chs: HashSet<&str> = r.chapters.iter().map(|c| c.id.as_str()).collect();
-            let added = r_chs.difference(&l_chs).count();
-            let removed = l_chs.difference(&r_chs).count();
-            if added > 0 || removed > 0 {
-                return format!("目录结构更新（+{added} / -{removed} 章）");
+                _ => "书架索引更新".to_string(),
             }
-            return match action {
-                PendingSyncAction::Merge => "书籍目录自动合并".to_string(),
-                _ => "书籍目录或元信息更新".to_string(),
-            };
         }
-        return match action {
-            PendingSyncAction::Add => "新增作品目录".to_string(),
-            PendingSyncAction::Delete => "移除作品目录".to_string(),
-            PendingSyncAction::Merge => "书籍目录自动合并".to_string(),
-            _ => "书籍目录更新".to_string(),
-        };
-    }
-
-    if is_daily_stats_path(rel_path) {
-        return match action {
+        SyncTextDocTarget::BookMeta { .. } => {
+            let local_b = local_bytes.and_then(|b| serde_json::from_slice::<BookMeta>(b).ok());
+            let remote_b = remote_bytes.and_then(|b| serde_json::from_slice::<BookMeta>(b).ok());
+            if let (Some(l), Some(r)) = (local_b, remote_b) {
+                let l_chs: HashSet<&str> = l.chapters.iter().map(|c| c.id.as_str()).collect();
+                let r_chs: HashSet<&str> = r.chapters.iter().map(|c| c.id.as_str()).collect();
+                let added = r_chs.difference(&l_chs).count();
+                let removed = l_chs.difference(&r_chs).count();
+                if added > 0 || removed > 0 {
+                    return format!("目录结构更新（+{added} / -{removed} 章）");
+                }
+                return match action {
+                    PendingSyncAction::Merge => "书籍目录自动合并".to_string(),
+                    _ => "书籍目录或元信息更新".to_string(),
+                };
+            }
+            match action {
+                PendingSyncAction::Add => "新增作品目录".to_string(),
+                PendingSyncAction::Delete => "移除作品目录".to_string(),
+                PendingSyncAction::Merge => "书籍目录自动合并".to_string(),
+                _ => "书籍目录更新".to_string(),
+            }
+        }
+        SyncTextDocTarget::DailyStats { .. } => match action {
             PendingSyncAction::Merge => "写作字数统计自动合并".to_string(),
             _ => "写作字数统计更新".to_string(),
-        };
+        },
+        SyncTextDocTarget::Chapter { .. }
+        | SyncTextDocTarget::Outline { .. }
+        | SyncTextDocTarget::Entity { .. }
+        | SyncTextDocTarget::Note { .. }
+        | SyncTextDocTarget::AuthorProfile => "元数据更新".to_string(),
     }
-
-    "元数据更新".to_string()
 }
 
 pub(crate) fn prepare_sync_plan_with_provider(
@@ -740,12 +874,74 @@ pub(crate) fn prepare_sync_plan_with_provider(
         }
     }
 
+    // M2-3: Pre-fetch differing structural indices (workspace.json & book.json) when interactive,
+    // or minimally in background `skip_pull_if_pending` mode whenever deletion-vs-edit linkage is possible.
+    let has_delete_vs_edit_risk = if skip_pull_if_pending {
+        let mut any_missing_one_side = false;
+        let mut any_present_changed = false;
+        for rel_path in &all_paths {
+            let local_snap = local_files.get(rel_path);
+            let base_entry = base_manifest.files.get(rel_path);
+            let remote_entry = remote_manifest.files.get(rel_path);
+            if same_as_entry(local_snap, remote_entry) {
+                continue;
+            }
+            let local_exists = local_snap.is_some();
+            let remote_exists = entry_exists(remote_entry).is_some();
+            let local_changed = !same_as_entry(local_snap, base_entry);
+            let remote_changed = !entries_same(remote_entry, base_entry);
+            if local_exists != remote_exists && (local_changed || remote_changed) {
+                any_missing_one_side = true;
+            }
+            if (local_exists && local_changed) || (remote_exists && remote_changed) {
+                any_present_changed = true;
+            }
+        }
+        any_missing_one_side && any_present_changed
+    } else {
+        false
+    };
+
+    let mut prefetched_indices: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    if !skip_pull_if_pending || has_delete_vs_edit_risk {
+        for rel_path in &all_paths {
+            let is_structural =
+                parse_sync_text_doc_target(rel_path).is_some_and(|t| t.is_structural_index());
+            if !is_structural {
+                continue;
+            }
+            let local_snap = local_files.get(rel_path);
+            let remote_entry = remote_manifest.files.get(rel_path);
+            if same_as_entry(local_snap, remote_entry) {
+                continue;
+            }
+            if let Some(re) = entry_exists(remote_entry) {
+                let remote_key = resolve_download_remote_key(rel_path, re)?;
+                let bytes = provider.download_file(&remote_key)?;
+                verify_downloaded_sha256(rel_path, &bytes, &re.sha256)?;
+                validate_downloaded_json_if_applicable(rel_path, &bytes)?;
+                prefetched_indices.insert(rel_path.clone(), bytes);
+            }
+        }
+    }
+
+    let linkage = compute_sync_linkage_plan(
+        store,
+        &all_paths,
+        &local_files,
+        &base_manifest,
+        &remote_manifest,
+        &prefetched_indices,
+    );
+
     struct RawPullItem {
         rel_path: String,
+        target: SyncPathTarget,
         action: PendingSyncAction,
         kind: PendingSyncItemKind,
         remote_entry: Option<SyncFileEntry>,
         local_snap: Option<LocalFileSnapshot>,
+        reconciled_bytes: Option<Vec<u8>>,
     }
 
     let mut pull_items: Vec<RawPullItem> = Vec::new();
@@ -753,9 +949,71 @@ pub(crate) fn prepare_sync_plan_with_provider(
     let mut local_delete_remote_count = 0usize;
 
     for rel_path in all_paths {
+        let Some(target) = parse_sync_path_target(&rel_path) else {
+            continue;
+        };
         let local_snap = local_files.get(&rel_path);
         let base_entry = base_manifest.files.get(&rel_path);
         let remote_entry = remote_manifest.files.get(&rel_path);
+        let kind = classify_target_kind(&target);
+
+        // M2-2: Only surface linkage-reconciled workspace.json/book.json as Merge when it actually
+        // changes local disk bytes; otherwise treat pure remote backfill as local upload.
+        match &target {
+            SyncPathTarget::TextDoc(SyncTextDocTarget::WorkspaceIndex) => {
+                if let Some(ref reconciled_ws) = linkage.reconciled_workspace {
+                    let merged_bytes = serde_json::to_vec_pretty(reconciled_ws)?;
+                    let merged_sha = sha256_hex(&merged_bytes);
+                    if local_snap.map(|l| l.sha256.as_str()) != Some(merged_sha.as_str()) {
+                        pull_items.push(RawPullItem {
+                            rel_path,
+                            target,
+                            action: PendingSyncAction::Merge,
+                            kind,
+                            remote_entry: entry_exists(remote_entry).cloned(),
+                            local_snap: local_snap.cloned(),
+                            reconciled_bytes: Some(merged_bytes),
+                        });
+                    } else if entry_exists(remote_entry).map(|e| e.sha256.as_str())
+                        != Some(merged_sha.as_str())
+                    {
+                        local_upload_count += 1;
+                    }
+                    continue;
+                }
+            }
+            SyncPathTarget::TextDoc(SyncTextDocTarget::BookMeta { book_id }) => {
+                if let Some(reconciled_book) = linkage.reconciled_books.get(book_id) {
+                    let merged_bytes = serde_json::to_vec_pretty(reconciled_book)?;
+                    let merged_sha = sha256_hex(&merged_bytes);
+                    if local_snap.map(|l| l.sha256.as_str()) != Some(merged_sha.as_str()) {
+                        pull_items.push(RawPullItem {
+                            rel_path,
+                            target,
+                            action: PendingSyncAction::Merge,
+                            kind,
+                            remote_entry: entry_exists(remote_entry).cloned(),
+                            local_snap: local_snap.cloned(),
+                            reconciled_bytes: Some(merged_bytes),
+                        });
+                    } else if entry_exists(remote_entry).map(|e| e.sha256.as_str())
+                        != Some(merged_sha.as_str())
+                    {
+                        local_upload_count += 1;
+                    }
+                    continue;
+                }
+            }
+            SyncPathTarget::TextDoc(
+                SyncTextDocTarget::Chapter { .. }
+                | SyncTextDocTarget::Outline { .. }
+                | SyncTextDocTarget::Entity { .. }
+                | SyncTextDocTarget::Note { .. }
+                | SyncTextDocTarget::DailyStats { .. }
+                | SyncTextDocTarget::AuthorProfile,
+            )
+            | SyncPathTarget::BinaryAsset(_) => {}
+        }
 
         if same_as_entry(local_snap, remote_entry) {
             continue;
@@ -764,42 +1022,66 @@ pub(crate) fn prepare_sync_plan_with_provider(
         let local_unchanged = same_as_entry(local_snap, base_entry);
         let remote_unchanged = entries_same(remote_entry, base_entry);
 
-        // Case 2: Only local changed -> remote upload / remote delete (does not mutate local workspace)
+        // Case 2: Only local changed -> remote upload / remote delete (with P0-1 survival check)
         if remote_unchanged && !local_unchanged {
             if local_snap.is_some() {
                 local_upload_count += 1;
+            } else if let Some(re) = entry_exists(remote_entry) {
+                if linkage.should_restore_from_remote_instead_of_delete_remote(&target) {
+                    pull_items.push(RawPullItem {
+                        rel_path,
+                        target,
+                        action: PendingSyncAction::Add,
+                        kind,
+                        remote_entry: Some(re.clone()),
+                        local_snap: None,
+                        reconciled_bytes: None,
+                    });
+                } else {
+                    local_delete_remote_count += 1;
+                }
             } else {
                 local_delete_remote_count += 1;
             }
             continue;
         }
 
-        let kind = classify_rel_path_kind(&rel_path);
-
         // Case 1: Only remote changed
         if local_unchanged && !remote_unchanged {
             match (local_snap, entry_exists(remote_entry)) {
                 (None, Some(re)) => pull_items.push(RawPullItem {
                     rel_path,
+                    target,
                     action: PendingSyncAction::Add,
                     kind,
                     remote_entry: Some(re.clone()),
                     local_snap: None,
+                    reconciled_bytes: None,
                 }),
                 (Some(ls), Some(re)) => pull_items.push(RawPullItem {
                     rel_path,
+                    target,
                     action: PendingSyncAction::Modify,
                     kind,
                     remote_entry: Some(re.clone()),
                     local_snap: Some(ls.clone()),
+                    reconciled_bytes: None,
                 }),
-                (Some(ls), None) => pull_items.push(RawPullItem {
-                    rel_path,
-                    action: PendingSyncAction::Delete,
-                    kind,
-                    remote_entry: None,
-                    local_snap: Some(ls.clone()),
-                }),
+                (Some(ls), None) => {
+                    if linkage.should_reupload_from_local_instead_of_delete_local(&target) {
+                        local_upload_count += 1;
+                    } else {
+                        pull_items.push(RawPullItem {
+                            rel_path,
+                            target,
+                            action: PendingSyncAction::Delete,
+                            kind,
+                            remote_entry: None,
+                            local_snap: Some(ls.clone()),
+                            reconciled_bytes: None,
+                        });
+                    }
+                }
                 (None, None) => {}
             }
             continue;
@@ -807,23 +1089,56 @@ pub(crate) fn prepare_sync_plan_with_provider(
 
         // Case 3: Both sides diverged
         match (local_snap, entry_exists(remote_entry)) {
-            (Some(ls), Some(re)) => {
-                let action = if rel_path == "workspace.json"
-                    || is_book_meta_path(&rel_path).is_some()
-                    || is_daily_stats_path(&rel_path)
-                {
-                    PendingSyncAction::Merge
-                } else {
-                    PendingSyncAction::Conflict
-                };
-                pull_items.push(RawPullItem {
-                    rel_path,
-                    action,
-                    kind,
-                    remote_entry: Some(re.clone()),
-                    local_snap: Some(ls.clone()),
-                });
-            }
+            (Some(ls), Some(re)) => match &target {
+                SyncPathTarget::TextDoc(
+                    SyncTextDocTarget::WorkspaceIndex
+                    | SyncTextDocTarget::BookMeta { .. }
+                    | SyncTextDocTarget::DailyStats { .. },
+                ) => {
+                    pull_items.push(RawPullItem {
+                        rel_path,
+                        target,
+                        action: PendingSyncAction::Merge,
+                        kind,
+                        remote_entry: Some(re.clone()),
+                        local_snap: Some(ls.clone()),
+                        reconciled_bytes: None,
+                    });
+                }
+                SyncPathTarget::BinaryAsset(_) => {
+                    // M2-4: Mirror engine.rs LWW rule (`re.updated_at > ls.updated_at`).
+                    if re.updated_at > ls.updated_at {
+                        pull_items.push(RawPullItem {
+                            rel_path,
+                            target,
+                            action: PendingSyncAction::Modify,
+                            kind,
+                            remote_entry: Some(re.clone()),
+                            local_snap: Some(ls.clone()),
+                            reconciled_bytes: None,
+                        });
+                    } else {
+                        local_upload_count += 1;
+                    }
+                }
+                SyncPathTarget::TextDoc(
+                    SyncTextDocTarget::Chapter { .. }
+                    | SyncTextDocTarget::Outline { .. }
+                    | SyncTextDocTarget::Entity { .. }
+                    | SyncTextDocTarget::Note { .. }
+                    | SyncTextDocTarget::AuthorProfile,
+                ) => {
+                    pull_items.push(RawPullItem {
+                        rel_path,
+                        target,
+                        action: PendingSyncAction::Conflict,
+                        kind,
+                        remote_entry: Some(re.clone()),
+                        local_snap: Some(ls.clone()),
+                        reconciled_bytes: None,
+                    });
+                }
+            },
             (Some(_), None) => {
                 // Local exists, remote deleted -> engine preserves local & re-uploads
                 local_upload_count += 1;
@@ -832,10 +1147,12 @@ pub(crate) fn prepare_sync_plan_with_provider(
                 // Local deleted, remote modified -> restore remote to local
                 pull_items.push(RawPullItem {
                     rel_path,
+                    target,
                     action: PendingSyncAction::Add,
                     kind,
                     remote_entry: Some(re.clone()),
                     local_snap: None,
+                    reconciled_bytes: None,
                 });
             }
             (None, None) => {}
@@ -852,7 +1169,7 @@ pub(crate) fn prepare_sync_plan_with_provider(
     let total_remote_bytes: u64 = pull_items
         .iter()
         .filter_map(|item| item.remote_entry.as_ref().map(|e| e.size))
-        .sum();
+        .fold(0u64, |acc, size| acc.saturating_add(size));
     let over_bytes = total_remote_bytes > limits.max_bytes;
     let over_files = pull_items.len() > limits.max_files;
     let lightweight_mode = skip_pull_if_pending || over_bytes || over_files;
@@ -871,23 +1188,31 @@ pub(crate) fn prepare_sync_plan_with_provider(
     // Collect relevant book IDs for readable title resolution
     let mut book_ids: BTreeSet<String> = BTreeSet::new();
     for item in &pull_items {
-        if let Some(bid) = extract_book_id_from_rel_path(&item.rel_path) {
-            book_ids.insert(bid);
+        if let Some(bid) = item.target.book_id() {
+            book_ids.insert(bid.to_string());
         }
     }
 
     // Pre-fetch remote bytes:
     // - In normal mode: download all remote items needed for preview & verify SHA-256 + JSON
     // - In lightweight mode (not skipped): pre-fetch only core index JSONs (workspace.json / book.json) for readable titles
-    // - In skip_pull_if_pending mode: zero remote content downloads
-    let mut cached_remote_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    // - In skip_pull_if_pending mode: zero extra remote content downloads
+    let mut cached_remote_bytes: BTreeMap<String, Vec<u8>> = prefetched_indices;
     if !skip_pull_if_pending {
         for item in &pull_items {
+            if cached_remote_bytes.contains_key(&item.rel_path) {
+                continue;
+            }
             let Some(re) = item.remote_entry.as_ref() else {
                 continue;
             };
             let should_fetch = if lightweight_mode {
-                item.rel_path == "workspace.json" || is_book_meta_path(&item.rel_path).is_some()
+                matches!(
+                    item.target,
+                    SyncPathTarget::TextDoc(
+                        SyncTextDocTarget::WorkspaceIndex | SyncTextDocTarget::BookMeta { .. }
+                    )
+                )
             } else {
                 true
             };
@@ -923,9 +1248,11 @@ pub(crate) fn prepare_sync_plan_with_provider(
             PendingSyncAction::Conflict => conflict_count += 1,
         }
 
-        let is_binary = is_binary_asset_rel_path(&item.rel_path);
+        let is_binary = item.target.is_binary_asset();
         let remote_bytes_opt = cached_remote_bytes.get(&item.rel_path).map(|v| v.as_slice());
-        let content_cached = item.remote_entry.is_none() || remote_bytes_opt.is_some();
+        let content_cached = item.remote_entry.is_none()
+            || remote_bytes_opt.is_some()
+            || item.reconciled_bytes.is_some();
 
         // Read local file bytes only when needed for title/line-diff (never read binary assets just for diff)
         let local_bytes_opt = if !skip_pull_if_pending && !is_binary {
@@ -950,12 +1277,11 @@ pub(crate) fn prepare_sync_plan_with_provider(
         };
 
         let (book_title, title, subtitle) = resolver.resolve_item_title(
-            &item.rel_path,
-            item.kind,
+            &item.target,
             local_bytes_opt.as_deref(),
             remote_bytes_opt,
         );
-        let book_id = extract_book_id_from_rel_path(&item.rel_path);
+        let book_id = item.target.book_id().map(str::to_string);
         let local_size_bytes = item.local_snap.as_ref().map(|s| s.size).unwrap_or(0);
         let remote_size_bytes = item.remote_entry.as_ref().map(|e| e.size).unwrap_or(0);
 
@@ -975,12 +1301,15 @@ pub(crate) fn prepare_sync_plan_with_provider(
             (None, None, Some(text))
         } else if is_core_index_rel_path(&item.rel_path) && item.kind != PendingSyncItemKind::Profile
         {
-            let text = summarize_structured_index(
-                &item.rel_path,
-                item.action,
-                local_bytes_opt.as_deref(),
-                remote_bytes_opt,
-            );
+            let text = match &item.target {
+                SyncPathTarget::TextDoc(doc) => summarize_structured_index(
+                    doc,
+                    item.action,
+                    local_bytes_opt.as_deref(),
+                    item.reconciled_bytes.as_deref().or(remote_bytes_opt),
+                ),
+                SyncPathTarget::BinaryAsset(_) => "元数据更新".to_string(),
+            };
             (None, None, Some(text))
         } else if !content_cached {
             (
@@ -1015,6 +1344,7 @@ pub(crate) fn prepare_sync_plan_with_provider(
                 remote_entry: item.remote_entry,
                 local_size_bytes,
                 remote_size_bytes,
+                reconciled_bytes: item.reconciled_bytes,
             },
         );
 
@@ -1076,12 +1406,18 @@ pub(crate) fn prepare_sync_plan_with_provider(
         ));
     }
 
+    let local_file_hashes: BTreeMap<String, String> = local_files
+        .iter()
+        .map(|(k, v)| (k.clone(), v.sha256.clone()))
+        .collect();
+
     let plan = PendingSyncPlan {
         plan_id,
         remote_etag,
         remote_rev: remote_manifest.rev,
         manifest_missing_remotely,
         remote_manifest,
+        local_file_hashes,
         summary: summary.clone(),
         items_meta,
         cached_remote_bytes,
@@ -1134,7 +1470,7 @@ pub(crate) fn build_item_detail(
     let (remote_content, note) = match meta.action {
         PendingSyncAction::Delete => (
             String::new(),
-            Some("云端已删除该文件，确认应用后将从本机移除（正文、大纲与笔记在移除前会自动创建同步前快照）。".to_string()),
+            Some("云端已删除该文件，确认应用后将从本机移除（正文、大纲、设定卡与笔记在移除前会自动创建同步前快照）。".to_string()),
         ),
         PendingSyncAction::Merge => {
             let merged_preview = compute_merge_preview_text(
@@ -1142,6 +1478,7 @@ pub(crate) fn build_item_detail(
                 &meta.rel_path,
                 local_bytes.as_deref(),
                 remote_bytes,
+                meta.reconciled_bytes.as_deref(),
             );
             let content = merged_preview.unwrap_or_else(|| {
                 remote_bytes
@@ -1154,7 +1491,7 @@ pub(crate) fn build_item_detail(
             remote_bytes
                 .map(|b| format_bytes_for_diff(&meta.rel_path, meta.kind, b))
                 .unwrap_or_default(),
-            Some("本机与云端同时修改了该内容：应用后将保留较新版本并自动落盘冲突副本，随后可在冲突合并窗口逐块合并。".to_string()),
+            Some("本机与云端同时修改了该内容：应用后本地文件保持不动，云端版本将保存为冲突副本，随后请在冲突窗口中完成「本地 / 云端」二选一。".to_string()),
         ),
         PendingSyncAction::Add | PendingSyncAction::Modify => (
             remote_bytes
@@ -1182,29 +1519,40 @@ fn compute_merge_preview_text(
     rel_path: &str,
     local_bytes: Option<&[u8]>,
     remote_bytes: Option<&[u8]>,
+    reconciled_bytes: Option<&[u8]>,
 ) -> Option<String> {
+    if let Some(bytes) = reconciled_bytes {
+        return Some(pretty_json_or_utf8(bytes));
+    }
     let (local_b, remote_b) = (local_bytes?, remote_bytes?);
-    if rel_path == "workspace.json" {
-        let l = read_json_bytes::<WorkspaceIndex>(local_b).ok()?;
-        let r = read_json_bytes::<WorkspaceIndex>(remote_b).ok()?;
-        let base = store.read_sync_workspace_base();
-        let merged = merge_workspace_index(&l, base.as_ref(), &r);
-        return serde_json::to_string_pretty(&merged).ok();
+    let target = parse_sync_text_doc_target(rel_path)?;
+    match target {
+        SyncTextDocTarget::WorkspaceIndex => {
+            let l = read_json_bytes::<WorkspaceIndex>(local_b).ok()?;
+            let r = read_json_bytes::<WorkspaceIndex>(remote_b).ok()?;
+            let base = store.read_sync_workspace_base();
+            let merged = merge_workspace_index(&l, base.as_ref(), &r);
+            serde_json::to_string_pretty(&merged).ok()
+        }
+        SyncTextDocTarget::BookMeta { book_id } => {
+            let l = read_json_bytes::<BookMeta>(local_b).ok()?;
+            let r = read_json_bytes::<BookMeta>(remote_b).ok()?;
+            let base = store.read_sync_book_base(&book_id);
+            let merged = merge_book_meta(&l, base.as_ref(), &r);
+            serde_json::to_string_pretty(&merged).ok()
+        }
+        SyncTextDocTarget::DailyStats { .. } => {
+            let l = read_json_bytes::<DailyStatsLog>(local_b).ok()?;
+            let r = read_json_bytes::<DailyStatsLog>(remote_b).ok()?;
+            let merged = merge_daily_stats(&l, &r);
+            serde_json::to_string_pretty(&merged).ok()
+        }
+        SyncTextDocTarget::Chapter { .. }
+        | SyncTextDocTarget::Outline { .. }
+        | SyncTextDocTarget::Entity { .. }
+        | SyncTextDocTarget::Note { .. }
+        | SyncTextDocTarget::AuthorProfile => None,
     }
-    if let Some(book_id) = is_book_meta_path(rel_path) {
-        let l = read_json_bytes::<BookMeta>(local_b).ok()?;
-        let r = read_json_bytes::<BookMeta>(remote_b).ok()?;
-        let base = store.read_sync_book_base(&book_id);
-        let merged = merge_book_meta(&l, base.as_ref(), &r);
-        return serde_json::to_string_pretty(&merged).ok();
-    }
-    if is_daily_stats_path(rel_path) {
-        let l = read_json_bytes::<DailyStatsLog>(local_b).ok()?;
-        let r = read_json_bytes::<DailyStatsLog>(remote_b).ok()?;
-        let merged = merge_daily_stats(&l, &r);
-        return serde_json::to_string_pretty(&merged).ok();
-    }
-    None
 }
 
 pub(crate) fn commit_pending_plan_with_provider(
@@ -1405,7 +1753,43 @@ pub(crate) fn build_pending_sync_zip_artifact(
                 continue;
             }
 
-            let raw_bytes: Vec<u8> = if let Some(cached) = cached_remote_bytes.get(&meta.rel_path) {
+            let raw_bytes: Vec<u8> = if meta.action == PendingSyncAction::Merge {
+                if let Some(reconciled) = meta.reconciled_bytes.as_ref() {
+                    reconciled.clone()
+                } else {
+                    let remote_b = if let Some(cached) = cached_remote_bytes.get(&meta.rel_path) {
+                        Some(cached.clone())
+                    } else if let (Some(re), Some(prov)) = (meta.remote_entry.as_ref(), provider) {
+                        let remote_key = resolve_download_remote_key(&meta.rel_path, re)?;
+                        let fetched = prov.download_file(&remote_key)?;
+                        verify_downloaded_sha256(&meta.rel_path, &fetched, &re.sha256)?;
+                        validate_downloaded_json_if_applicable(&meta.rel_path, &fetched)?;
+                        Some(fetched)
+                    } else {
+                        None
+                    };
+                    let abs = rel_to_abs(store.root(), &meta.rel_path)?;
+                    let local_b = with_rel_path_lock(store, &meta.rel_path, || {
+                        read_file_if_exists(&abs)
+                    })?;
+                    if let Some(merged_text) = compute_merge_preview_text(
+                        store,
+                        &meta.rel_path,
+                        local_b.as_deref(),
+                        remote_b.as_deref(),
+                        None,
+                    ) {
+                        merged_text.into_bytes()
+                    } else if let Some(rb) = remote_b {
+                        rb
+                    } else {
+                        return Err(PaperkiteError::Sync(format!(
+                            "无法获取云端文件 {} 的内容用于打包",
+                            meta.rel_path
+                        )));
+                    }
+                }
+            } else if let Some(cached) = cached_remote_bytes.get(&meta.rel_path) {
                 cached.clone()
             } else if let (Some(re), Some(prov)) = (meta.remote_entry.as_ref(), provider) {
                 let remote_key = resolve_download_remote_key(&meta.rel_path, re)?;

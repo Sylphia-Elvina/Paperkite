@@ -72,10 +72,16 @@ const policySummary = computed(() => {
   return `已启用 · ${modeText}${previewText}`;
 });
 
-const canSyncNow = computed(() => sync.isConfigured && sync.hasSavedTarget);
+const canSyncNow = computed(
+  () => sync.isConfigured && sync.hasSavedTarget && sync.conflictCount === 0,
+);
 
 async function handleSyncNow() {
   if (operationLock.isLocked) {
+    return;
+  }
+  if (sync.conflictCount > 0) {
+    emit("open-conflicts");
     return;
   }
   if (sync.hasPendingPull) {
@@ -94,6 +100,10 @@ async function handleSyncNow() {
       return;
     }
     if (operationLock.isLocked || sync.syncing) {
+      return;
+    }
+    if (sync.conflictCount > 0) {
+      emit("open-conflicts");
       return;
     }
     if (sync.hasPendingPull) {
@@ -165,7 +175,16 @@ onMounted(async () => {
         <button
           type="button"
           class="btn-outline"
-          :disabled="isBusy || (!sync.hasPendingPull && (sync.manualCooldownActive || !canSyncNow))"
+          :disabled="
+            isBusy ||
+            sync.conflictCount > 0 ||
+            (!sync.hasPendingPull && (sync.manualCooldownActive || !canSyncNow))
+          "
+          :title="
+            sync.conflictCount > 0
+              ? '当前存在未解决冲突，同步已暂停，请先点击冲突按钮处理'
+              : undefined
+          "
           @click="handleSyncNow"
         >
           <RefreshCw :size="13" :class="{ spin: syncingNow || sync.syncing }" />
@@ -180,6 +199,11 @@ onMounted(async () => {
           </span>
         </button>
       </div>
+    </div>
+
+    <div v-if="sync.conflictCount > 0" class="result-banner warn">
+      <AlertTriangle :size="14" class="banner-icon" />
+      <span>当前存在 {{ sync.conflictCount }} 处未解决冲突，同步已暂停，请先点击冲突按钮处理</span>
     </div>
 
     <div v-if="actionError || sync.lastError" class="status-err">

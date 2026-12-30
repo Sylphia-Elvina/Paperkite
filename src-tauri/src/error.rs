@@ -30,6 +30,9 @@ pub enum PaperkiteError {
     #[error("Sync plan stale: {0}")]
     SyncPlanStale(String),
 
+    #[error("Sync paused due to unresolved conflicts: {0}")]
+    SyncConflictsPending(String),
+
     #[error("Network error: {0}")]
     Network(String),
 
@@ -59,6 +62,7 @@ impl PaperkiteError {
             PaperkiteError::Sync(_) => "SYNC_ERROR",
             PaperkiteError::SyncPreconditionFailed(_) => "SYNC_PRECONDITION_FAILED",
             PaperkiteError::SyncPlanStale(_) => "SYNC_PLAN_STALE",
+            PaperkiteError::SyncConflictsPending(_) => "SYNC_CONFLICTS_PENDING",
             PaperkiteError::Network(_) => "NETWORK_ERROR",
             PaperkiteError::RateLimited { .. } => "RATE_LIMITED",
         }

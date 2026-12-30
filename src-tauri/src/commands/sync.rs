@@ -5,7 +5,7 @@ use crate::commands::transfer::save_export_artifact_native;
 use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::storage::WorkspaceStore;
 use crate::sync::config::{SaveSyncConfigInput, SyncConfigView, TestSyncConnectionInput};
-use crate::sync::conflict::ConflictItem;
+use crate::sync::conflict::{ConflictItem, ConflictResolutionChoice};
 use crate::sync::engine::SyncReport;
 use crate::sync::preview::{PendingSyncItemDetail, SyncPrepareOutcome};
 use crate::sync::{
@@ -126,7 +126,7 @@ pub async fn resolve_conflict(
     sync: State<'_, SyncManager>,
     health: State<'_, StartupHealth>,
     conflict_id: String,
-    resolved_content: String,
+    choice: ConflictResolutionChoice,
 ) -> PaperkiteResult<()> {
     if let Err(err) = health.ensure_healthy() {
         return log_cmd_result(Err(err));
@@ -134,7 +134,7 @@ pub async fn resolve_conflict(
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        sync_arc.resolve_conflict(&store_owned, &conflict_id, resolved_content)
+        sync_arc.resolve_conflict(&store_owned, &conflict_id, choice)
     })
     .await
     .map_err(|e| PaperkiteError::Sync(format!("解决同步冲突任务异常: {e}")))

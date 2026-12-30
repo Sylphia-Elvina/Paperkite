@@ -131,17 +131,22 @@ sequenceDiagram
         App->>Cloud: 仅 PUT 变更文件并更新 sync-manifest.json
     else 双端离线修改同一文件
         App->>Cloud: GET 远端版本
-        App->>App: 结构化 JSON 执行字段级合并；正文保留较新版并将另一端落盘 .conflict.* 待 Diff 合并
+        App->>App: 结构化 JSON 字段级合并；正文/设定/笔记/大纲严格冻结本地，云端落盘 .conflict.remote.* 并暂停同步待二选一
     end
 
     App->>LocalState: 3. 更新本地同步基线
 ```
 
-- **两阶段拉取预览与确认交互**：默认开启 `confirmBeforePull`，仅本地上传时静默完成；存在需写入/修改/删除/合并/冲突本地的远端变更时，先在后端内存暂存计划（超限自动退化轻量清单按需单文件拉取），确认前零触碰本地数据；手动/启动拉取弹出预览确认窗，写作中途后台同步仅挂起 `pending_pull` 提醒不打断输入，离开兜底跳过拉取。预览列表按固定顺序分分类选项卡（`全部 / 章节 / 设定 / 大纲 / 笔记 / 其他`，0 项隐藏，`merge` 在 UI 统一归入 `修改`），详情页提供「仅看变动行」（上下 1 段上下文 + 点击折叠条局部展开）与「查看全文」（无红绿标记纯净通读）双模式，并支持确认应用（过期自动刷新）、另存可读 `.zip` 或取消并切回手动同步。
-- **内容寻址、并发安全与防误删护栏**：
+- **两阶段拉取预览与确认交互**：默认开启 `confirmBeforePull`，仅本地上传时静默完成；存在需写入/修改/删除/合并/冲突本地的远端变更时，先在后端内存暂存计划并一并记录本地同步文件哈希摘要（超限自动退化轻量清单按需单文件拉取），确认前零触碰本地数据；确认提交时若远端清单或本地任意同步文件发生变动均返回 `SYNC_PLAN_STALE` 自动刷新预览。手动/启动拉取弹出预览确认窗，写作中途后台同步仅挂起 `pending_pull` 提醒不打断输入，离开兜底跳过拉取。预览列表按固定顺序分分类选项卡（`全部 / 章节 / 设定 / 大纲 / 笔记 / 其他`，0 项隐藏，`merge` 在 UI 统一归入 `修改`，二进制图片双端变更归入 `修改`），详情页与冲突窗共享公共单栏折叠 Diff 原语（`UnifiedLineDiffViewer`）及设定卡/笔记/作者资料中文可读排版，支持「仅看变动行」与「查看全文」双模式、确认应用、另存可读 `.zip` 或取消并切回手动同步（`plan_id` 不匹配时绝不误关 `auto_sync`）。
+- **严格冲突冻结、全库同步暂停、源头禁删与完整二选一**：
+  - 同步路径在边界 `path_filter.rs` 一次性解析为强类型 `SyncPathTarget` / `SyncTextDocTarget`（含 `OutlineScope`）并全程穷尽 `match` 分派；`profile.json` 在冲突列表归入 `kind: "other"` 并按路径映射为作者资料可读排版。
+  - 文本/JSON 文档发生三路冲突（含首次无基线同名异内容）时，**本地主文件一字不动**，云端版本仅下载落盘为防碰撞 `.conflict.remote.<ts>.*` 副本，云端 `sync-manifest.json` 保持云端原条目不变，同时在 `.paperkite/sync-state.json` 的 `pending_conflicts` 中持久化对应云端 `SyncFileEntry`（本机 `base_manifest` 对该文件维持旧基线）。
+  - 只要工作区存在未解决冲突，前后端统一**暂停全库自动同步与手动同步**（`conflict` 状态优先级高于 `pending_pull`；后端 `trigger_sync`/`prepare_sync_plan`/`commit_sync_plan` 返回 `SYNC_CONFLICTS_PENDING` 硬拦截；6 处业务删除入口——删书/删卷/删章/删总纲/删设定/删笔记——命中关联冲突同样返回 `SYNC_CONFLICTS_PENDING` 源头禁删；日常状态刷新仅消费 `status.conflictCount`，打开冲突窗时再按需调用 `list_conflicts` 拉取全文；所有冲突窗入口统一前置 `flushPendingSaves()`，失败阻断打开）。
+  - 冲突弹窗统一采用**「本地 / 云端」（本地在左）**完整二选一（`resolve_conflict(conflictId, "local" | "remote")`），支持 **D1 单栏红绿折叠 Diff** 与 **F1 全文通读（桌面双栏 / 移动分段切换）**，移除按段勾选、手改合并与常规丢弃副本；`pre-conflict-resolve` 保护快照覆盖章节/大纲/设定/笔记四类核心文档（失败中止裁决），选云端覆写全部结构化元数据（含 `workspace.json`/`book.json`/`profile.json`/`daily-stats.json`）均执行高版本 `schemaVersion` 拒降级、损坏留底与 `sync-bases` 更新，且仅在同目标最后一份冲突副本移除后才推进 `base_manifest`；逃生舱 `discard_conflict` 严格收紧为仅当双侧皆不可采用（`!canAdoptLocal && !canAdoptRemote`）时放行，仅删本地 `.conflict.*` 副本、不留暗 `.bak`、绝不推进基线。全部冲突清空关窗后，自动同步模式立即触发后台同步推上云，手动模式解除冻结并提示。
+- **内容寻址、CAS 先提交后落盘与目录删除联动一致性**：
   - 支持自动/手动模式、停笔防抖、最小推送间隔与 `429`/`503` 有上限指数退避；`remoteBasePath` 必填非空，公网 WebDAV 强制 HTTPS 并禁跨源重定向。
-  - 清单写入附带 `If-Match`/`If-None-Match` 乐观并发锁，下载强校验实测 SHA-256 并在写锁内复核防 TOCTOU 覆盖实时输入；新对象上传至不可变路径 `blobs/<sha256>`，同步末尾不做即时自动删除，避免跨端 GC 误删活跃对象。
-  - 结构化索引基于 `.paperkite/sync-bases/` 执行字段级真三路合并，正文冲突落盘 `.conflict.*` 并由本地实时派生角标；切换同步目标自动重置本地基线，未切换但远端清单缺失或为空且本地基线非空时中止同步防清空书库。
+  - 同步前先基于内存中的全量文件与索引变更预计算 `workspace.json` / `book.json` 联动保活约束（`linkage.rs`）：一端删整书/分卷/整章而另一端改动对应卷名或任意子文件（含卷纲/章纲/总纲/设定卡/笔记/重命名）时，双向保活整书、分卷与整章并补齐未改动子文件（含 `preview.rs` 预览一致化），杜绝整书空壳、有卷无卷纲与幽灵孤儿；本地损坏 JSON 禁止 Case 2 上传污染云端；Phase B 按 `(rel_path, expected_sha)` 去重预建 `pre-sync` 快照并拦截高版本 `schemaVersion`（fail-closed 且 CAS 成功前零写 `.corrupt.*.bak`），结构化合并与不可变对象（`blobs/<sha256>`）上传均留在内存，**仅在 `put_manifest` CAS 提交成功后**才在 Phase D 锁内执行损坏留底、原子落盘本地文件/冲突副本（中途 I/O 失败保底持久化已落盘 `pending_conflicts`）、`sync-bases` 与 `sync-state.json`。
+  - 清单写入附带 `If-Match`/`If-None-Match` 乐观并发锁，识别弱 ETag (`W/`) 明确报错防死循环 `412`，无 ETag 网盘复检遇远端清单消失或 `rev.saturating_add(1) != target` 均中止盲写并保留复检强 ETag；下载强校验实测 SHA-256 并在写锁内复核防 TOCTOU；`webdav.rs` 仅采信 2xx/207 响应的 HTTP `Date` 头，`prune_remote_blobs` 与 `get_remote_storage_usage` 共用服务端时钟与 5 分钟未来偏差拦截（回退本机时钟时记告警并保守校验墓碑）；切换同步目标自动重置本地基线，未切换但远端清单缺失或为空且本地基线非空时中止同步防清空书库。
 - **多级原生设置与维护操作**：WebDAV 设置收口在「我的 → WebDAV 云同步」原生多级设置页（总页 + 服务器与账号配置 / 同步策略设置 / 同步维护与数据清理三子页），同步或全局操作锁活跃期间禁用表单与子页跳转并锁返回，高危维护二次确认弹窗期间全程暂停后台自动同步；后端只读探活（`test_connection`、`get_remote_storage_usage`）通过 `run_lock.try_lock()` 非阻塞防并发限流；维护页提供只读 2 请求「查询云端占用」、宽限期手动「清理历史对象」（含过期墓碑 CAS 清理）、「重置同步基线」（先清排队定时器），以及保留云端同步根目录壳子的「清空云端全部同步数据」（`PROPFIND` 动态枚举子项且后删 `sync-manifest.json`，遇目录整删受限时带数量上限递归兜底防限流，成功后联动重置本机基线并关闭同步）。拉取同步删除文档后自动裁剪桌面端已删 Tab（并同步刷新存活 Tab 标题）、清空已删移动端左抽屉记忆，若当前顶页被删则清空返回栈退回书籍主页并提示。
 
 ---

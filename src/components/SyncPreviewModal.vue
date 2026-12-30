@@ -14,7 +14,7 @@ import {
 } from "@lucide/vue";
 import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import AppWorkflowShell from "@/components/common/AppWorkflowShell.vue";
-import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
+import UnifiedLineDiffViewer from "@/components/common/UnifiedLineDiffViewer.vue";
 import {
   actionLabel,
   displayActionKind,
@@ -36,6 +36,7 @@ const {
   categoryTabs,
   filteredItems,
   activeCategoryStats,
+  selectedRelPath,
   selectedItem,
   isDetailView,
   detail,
@@ -45,10 +46,8 @@ const {
   actionBusy,
   actionError,
   diffResult,
-  displayDiffRows,
   fullTextLines,
   isFullTextDeletedPreview,
-  expandFoldRange,
   openItemDetail,
   retryLoadDetail,
   backToList,
@@ -286,39 +285,20 @@ onUnmounted(() => {
             <span>{{ detail.note }}</span>
           </div>
 
-          <DiffDegradedBanner v-if="!detail.isBinary && onlyChangedLines && diffResult.degraded" />
-
           <div v-if="detail.isBinary" class="detail-state">
             <Image :size="24" class="binary-icon" />
             <span>{{ detail.note ?? "二进制图片文件不支持文本差异预览" }}</span>
           </div>
 
-          <div v-else-if="onlyChangedLines" class="diff-viewer">
-            <template
-              v-for="(row, idx) in displayDiffRows"
-              :key="row.kind === 'fold' ? `fold-${row.foldKey}` : `line-${idx}`"
-            >
-              <button
-                v-if="row.kind === 'fold'"
-                type="button"
-                class="diff-row diff-fold"
-                @click="row.foldKey && expandFoldRange(row.foldKey)"
-              >
-                <span class="diff-sign">⋯</span>
-                <span class="diff-text">已折叠 {{ row.foldedCount }} 行未变动内容（点击展开）</span>
-              </button>
-              <div
-                v-else
-                class="diff-row"
-                :class="`diff-${row.type}`"
-              >
-                <span class="diff-sign">
-                  {{ row.type === "add" ? "+" : row.type === "del" ? "-" : " " }}
-                </span>
-                <span class="diff-text">{{ row.text || " " }}</span>
-              </div>
-            </template>
-          </div>
+          <UnifiedLineDiffViewer
+            v-else-if="onlyChangedLines"
+            :lines="diffResult.lines"
+            :degraded="diffResult.degraded"
+            :fold-unchanged="true"
+            :reset-key="selectedRelPath ?? ''"
+            legend-del-label="本地当前"
+            legend-add-label="云端待写入"
+          />
 
           <div v-else class="fulltext-viewer">
             <div v-if="isFullTextDeletedPreview" class="fulltext-deleted-hint">
@@ -703,72 +683,6 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-.diff-viewer {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 8px 0;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
-.diff-row {
-  display: flex;
-  align-items: flex-start;
-  padding: 1px 14px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.diff-sign {
-  width: 18px;
-  flex-shrink: 0;
-  user-select: none;
-  color: var(--text-muted);
-}
-
-.diff-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.diff-add {
-  background: rgba(22, 163, 74, 0.12);
-}
-
-.diff-add .diff-sign {
-  color: var(--status-ok);
-  font-weight: 700;
-}
-
-.diff-del {
-  background: rgba(220, 38, 38, 0.12);
-}
-
-.diff-del .diff-sign {
-  color: var(--status-danger);
-  font-weight: 700;
-}
-
-.diff-fold {
-  width: 100%;
-  border: none;
-  text-align: left;
-  background: var(--bg-subtle);
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  padding: 5px 14px;
-  margin: 4px 0;
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
-}
-
-.diff-fold:active {
-  opacity: 0.85;
-}
-
 .fulltext-viewer {
   flex: 1;
   min-height: 0;
@@ -893,11 +807,6 @@ onUnmounted(() => {
   .change-row:hover:not(:disabled) {
     background: var(--bg-hover);
     border-color: var(--border-subtle);
-  }
-
-  .diff-fold:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
   }
 
   .secondary-btn:hover:not(:disabled) {

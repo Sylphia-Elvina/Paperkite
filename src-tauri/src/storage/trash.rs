@@ -143,6 +143,8 @@ impl WorkspaceStore {
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let _ws_guard = self.lock_workspace();
 
+        crate::sync::conflict::ensure_no_conflict_in_book(self.root(), book_id)?;
+
         let book = self.get_book_tree(book_id)?;
         let mut ws: crate::models::workspace::WorkspaceIndex =
             read_json_file(&self.workspace_index_path())?;
@@ -216,6 +218,14 @@ impl WorkspaceStore {
         let (item, total_words) = {
             let book_lock = self.book_mutex(book_id)?;
             let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+            crate::sync::conflict::ensure_no_conflict_for_paths(
+                self.root(),
+                &[
+                    format!("books/{book_id}/chapters/{chapter_id}.txt"),
+                    format!("books/{book_id}/outlines/chap_{chapter_id}.md"),
+                ],
+                "该章节（含章纲）",
+            )?;
             let mut book = self.get_book_tree(book_id)?;
             let idx = book
                 .chapters
@@ -258,6 +268,12 @@ impl WorkspaceStore {
         let book_lock = self.book_mutex(book_id)?;
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let _ws_guard = self.lock_workspace();
+
+        crate::sync::conflict::ensure_no_conflict_for_paths(
+            self.root(),
+            &[format!("books/{book_id}/entities/{entity_id}.json")],
+            "该设定卡",
+        )?;
 
         let book = self.get_book_tree(book_id)?;
         let entity_path = self.entity_path(book_id, entity_id)?;
@@ -304,6 +320,12 @@ impl WorkspaceStore {
         let book_lock = self.book_mutex(bid)?;
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let _ws_guard = self.lock_workspace();
+
+        crate::sync::conflict::ensure_no_conflict_for_paths(
+            self.root(),
+            &[format!("books/{bid}/notes/{note_id}.json")],
+            "该笔记",
+        )?;
 
         let book = self.get_book_tree(bid)?;
         let path = self.book_note_path(bid, note_id)?;

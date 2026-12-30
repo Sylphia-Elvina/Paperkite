@@ -124,9 +124,22 @@ function openEntityFromPopover(entityId: string) {
   void ws.openEntityTab(entityId);
 }
 
-function openConflictMerger(chapterId: string | null = null) {
-  focusedConflictChapterId.value = chapterId;
-  showConflictModal.value = true;
+let openingConflictMerger = false;
+
+async function openConflictMerger(chapterId: string | null = null) {
+  if (openingConflictMerger || operationLock.isLocked) return;
+  openingConflictMerger = true;
+  try {
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      ws.setError("当前存在未保存成功的修改，请先重试保存后再处理冲突");
+      return;
+    }
+    focusedConflictChapterId.value = chapterId;
+    showConflictModal.value = true;
+  } finally {
+    openingConflictMerger = false;
+  }
 }
 
 async function handleStatusSyncClick() {
@@ -135,8 +148,8 @@ async function handleStatusSyncClick() {
     sync.openPendingPreview();
     return;
   }
-  if (sync.uiState === "conflict") {
-    openConflictMerger(null);
+  if (sync.uiState === "conflict" || sync.conflictCount > 0) {
+    await openConflictMerger(null);
     return;
   }
   if (!sync.isConfigured) {

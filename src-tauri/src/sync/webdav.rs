@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reqwest::blocking::{Client, RequestBuilder, Response};
-use reqwest::header::{CONTENT_TYPE, ETAG, IF_MATCH, IF_NONE_MATCH, RETRY_AFTER};
+use reqwest::header::{CONTENT_TYPE, DATE, ETAG, IF_MATCH, IF_NONE_MATCH, RETRY_AFTER};
 use reqwest::{redirect, Method, StatusCode, Url};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
@@ -75,6 +75,7 @@ pub struct WebDavProvider {
     username: String,
     password: String,
     known_dirs: Mutex<HashSet<String>>,
+    last_server_time: Mutex<Option<DateTime<Utc>>>,
 }
 
 impl WebDavProvider {
@@ -118,7 +119,22 @@ impl WebDavProvider {
             username: username.trim().to_string(),
             password,
             known_dirs: Mutex::new(HashSet::new()),
+            last_server_time: Mutex::new(None),
         })
+    }
+
+    fn record_server_date(&self, resp: &Response) {
+        let status = resp.status();
+        if !(status.is_success() || status == StatusCode::MULTI_STATUS) {
+            return;
+        }
+        if let Some(raw) = resp.headers().get(DATE).and_then(|v| v.to_str().ok()) {
+            if let Some(dt) = parse_dav_last_modified(raw) {
+                if let Ok(mut guard) = self.last_server_time.lock() {
+                    *guard = Some(dt);
+                }
+            }
+        }
     }
 
     fn build_url(&self, rel_path: &str, trailing_slash: bool) -> String {
@@ -152,6 +168,7 @@ impl WebDavProvider {
             let req = make_req(&self.client).basic_auth(&self.username, Some(&self.password));
             match req.send() {
                 Ok(resp) => {
+                    self.record_server_date(&resp);
                     let status = resp.status();
                     if status == StatusCode::TOO_MANY_REQUESTS
                         || status == StatusCode::SERVICE_UNAVAILABLE
@@ -574,8 +591,36 @@ impl SyncProvider for WebDavProvider {
         expected_etag: Option<&str>,
         create_only: bool,
     ) -> PaperkiteResult<Option<String>> {
+        let mut cas_etag_owned = validate_etag_for_cas(expected_etag)?.map(|s| s.to_string());
+        if !create_only && cas_etag_owned.is_none() {
+            // M4: Server omitted ETag -> re-fetch manifest right before PUT, refuse blind write
+            // if manifest disappeared or rev diverged/regressed, and adopt strong ETag if now returned.
+            let Some((remote_latest, remote_etag)) = self.fetch_manifest()? else {
+                return Err(PaperkiteError::SyncPreconditionFailed(
+                    "远端同步清单在无 ETag 复检时已不存在，已中止写入以防覆盖清空状态".into(),
+                ));
+            };
+            if let Some(strong_etag) = validate_etag_for_cas(remote_etag.as_deref())? {
+                cas_etag_owned = Some(strong_etag.to_string());
+            }
+            if remote_latest.rev.saturating_add(1) != manifest.rev {
+                return Err(PaperkiteError::SyncPreconditionFailed(format!(
+                    "远端同步清单版本已变化（无 ETag 复检：remote rev={}，目标 rev={}）",
+                    remote_latest.rev, manifest.rev
+                )));
+            }
+        }
         let bytes = serde_json::to_vec_pretty(manifest)?;
-        self.put_bytes_conditional(MANIFEST_FILENAME, &bytes, expected_etag, create_only)
+        self.put_bytes_conditional(
+            MANIFEST_FILENAME,
+            &bytes,
+            cas_etag_owned.as_deref(),
+            create_only,
+        )
+    }
+
+    fn last_server_time(&self) -> Option<DateTime<Utc>> {
+        self.last_server_time.lock().ok().and_then(|g| *g)
     }
 
     fn download_file(&self, remote_path: &str) -> PaperkiteResult<Vec<u8>> {
@@ -1051,6 +1096,23 @@ fn extract_blob_props_from_response(resp_body: &str) -> (Option<u64>, Option<Dat
     }
 
     (size_bytes, last_modified)
+}
+
+fn is_weak_etag(etag: &str) -> bool {
+    let trimmed = etag.trim();
+    trimmed.starts_with("W/") || trimmed.starts_with("w/")
+}
+
+pub(crate) fn validate_etag_for_cas(etag: Option<&str>) -> PaperkiteResult<Option<&str>> {
+    let Some(raw) = etag.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if is_weak_etag(raw) {
+        return Err(PaperkiteError::Sync(
+            "WebDAV 服务器返回了弱 ETag (W/...)，无法进行安全并发锁校验。请在反向代理或网盘配置中关闭 sync-manifest.json 的自动压缩（gzip/br）后重试".into(),
+        ));
+    }
+    Ok(Some(raw))
 }
 
 fn parse_dav_last_modified(raw: &str) -> Option<DateTime<Utc>> {

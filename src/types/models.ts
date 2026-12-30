@@ -576,6 +576,8 @@ export interface RemoteStorageUsage {
 
 export type ConflictKind = "chapter" | "outline" | "entity" | "note" | "other";
 
+export type ConflictResolutionChoice = "local" | "remote";
+
 export interface ConflictItem {
   id: string;
   targetPath: string;
@@ -584,6 +586,7 @@ export interface ConflictItem {
   bookTitle: string | null;
   chapterId: string | null;
   chapterTitle: string | null;
+  itemTitle?: string | null;
   conflictFileName: string;
   createdAt: string;
   currentContent: string;
@@ -592,6 +595,10 @@ export interface ConflictItem {
   conflictWordCount: number;
   targetMissing?: boolean;
   readError?: string | null;
+  localError?: string | null;
+  remoteError?: string | null;
+  canAdoptLocal?: boolean;
+  canAdoptRemote?: boolean;
 }
 
 export type UpdateCheckStatus = "up_to_date" | "update_available" | "no_release";

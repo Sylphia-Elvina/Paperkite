@@ -2,6 +2,7 @@ pub mod config;
 pub mod conflict;
 pub mod credentials;
 pub mod engine;
+pub mod linkage;
 pub mod merge;
 pub mod path_filter;
 pub mod preview;
@@ -19,7 +20,7 @@ use crate::sync::config::{
     normalize_endpoint, normalize_remote_base_path, SaveSyncConfigInput, SyncConfigView,
     TestSyncConnectionInput,
 };
-use crate::sync::conflict::ConflictItem;
+use crate::sync::conflict::{ConflictItem, ConflictResolutionChoice};
 use crate::sync::credentials::{CredentialStore, SystemCredentialStore};
 use crate::sync::engine::{run_incremental_sync_with_cache, SyncReport};
 #[cfg(test)]
@@ -101,6 +102,10 @@ pub trait SyncProvider: Send + Sync {
         Err(PaperkiteError::Sync("当前同步提供方不支持清空云端目录".into()))
     }
     fn list_blobs(&self) -> PaperkiteResult<Vec<RemoteBlobEntry>>;
+    /// Returns the server's latest observed UTC time (from HTTP `Date` header), if available.
+    fn last_server_time(&self) -> Option<DateTime<Utc>> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +168,16 @@ impl SyncManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *guard = None;
+    }
+
+    fn ensure_no_unresolved_conflicts(store: &WorkspaceStore) -> PaperkiteResult<()> {
+        let pending = conflict::count_conflicts(store, None)?;
+        if pending > 0 {
+            return Err(PaperkiteError::SyncConflictsPending(format!(
+                "当前有 {pending} 处未解决的同步冲突，请先在冲突窗口中完成二选一后再继续同步"
+            )));
+        }
+        Ok(())
     }
 
     fn build_webdav_provider(&self, store: &WorkspaceStore) -> PaperkiteResult<WebDavProvider> {
@@ -302,10 +317,10 @@ impl SyncManager {
         let configured = cfg.is_configured();
         let status_str = if !cfg.enabled || !configured {
             "unconfigured"
-        } else if has_pending_pull {
-            "pending_pull"
         } else if conflict_count > 0 {
             "conflict"
+        } else if has_pending_pull {
+            "pending_pull"
         } else if state
             .next_retry_after
             .map(|t| t > Utc::now())
@@ -338,6 +353,8 @@ impl SyncManager {
             .lock()
             .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
         let _active = self.mark_active();
+
+        Self::ensure_no_unresolved_conflicts(store)?;
 
         let cfg = store.load_sync_config()?;
         if !cfg.enabled || !cfg.is_configured() {
@@ -374,16 +391,23 @@ impl SyncManager {
             password,
         )?;
 
-        let mut hash_cache_guard = self
-            .hash_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        match run_incremental_sync_with_cache(
+        let mut local_hash_cache = {
+            self.hash_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        };
+        let sync_res = run_incremental_sync_with_cache(
             store,
             &provider,
             &device.device_id,
-            Some(&mut hash_cache_guard),
-        ) {
+            Some(&mut local_hash_cache),
+        );
+        {
+            let mut guard = self.hash_cache.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = local_hash_cache;
+        }
+        match sync_res {
             Ok(report) => {
                 self.clear_pending_plan_inner();
                 Ok(report)
@@ -416,6 +440,8 @@ impl SyncManager {
             .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
         let _active = self.mark_active();
 
+        Self::ensure_no_unresolved_conflicts(store)?;
+
         let cfg = store.load_sync_config()?;
         if !cfg.enabled || !cfg.is_configured() {
             return Err(PaperkiteError::InvalidInput(
@@ -438,20 +464,28 @@ impl SyncManager {
 
         let provider = self.build_webdav_provider(store)?;
         let device = store.get_or_create_device_info()?;
-        let mut hash_cache_guard = self
-            .hash_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut local_hash_cache = {
+            self.hash_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        };
 
-        match prepare_sync_plan_with_provider(
+        let prep_res = prepare_sync_plan_with_provider(
             store,
             &provider,
             &device.device_id,
             cfg.confirm_before_pull,
             skip_pull_if_pending,
-            Some(&mut hash_cache_guard),
+            Some(&mut local_hash_cache),
             PreviewLimits::default(),
-        ) {
+        );
+        {
+            let mut guard = self.hash_cache.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = local_hash_cache;
+        }
+
+        match prep_res {
             Ok((outcome, plan_opt)) => {
                 if let Some(plan) = plan_opt {
                     let mut plan_guard = self
@@ -572,6 +606,8 @@ impl SyncManager {
             .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
         let _active = self.mark_active();
 
+        Self::ensure_no_unresolved_conflicts(store)?;
+
         let plan = {
             let mut plan_guard = self
                 .pending_plan
@@ -589,18 +625,25 @@ impl SyncManager {
         let result = (|| -> PaperkiteResult<SyncReport> {
             let provider = self.build_webdav_provider(store)?;
             let device = store.get_or_create_device_info()?;
-            let mut hash_cache_guard = self
-                .hash_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut local_hash_cache = {
+                self.hash_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            };
 
-            commit_pending_plan_with_provider(
+            let commit_res = commit_pending_plan_with_provider(
                 store,
                 &provider,
                 &device.device_id,
                 &plan,
-                Some(&mut hash_cache_guard),
-            )
+                Some(&mut local_hash_cache),
+            );
+            {
+                let mut guard = self.hash_cache.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = local_hash_cache;
+            }
+            commit_res
         })();
 
         match result {
@@ -690,7 +733,8 @@ impl SyncManager {
             .run_lock
             .lock()
             .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
-        {
+        let _active = self.mark_active();
+        let matched = {
             let mut guard = self
                 .pending_plan
                 .lock()
@@ -698,13 +742,15 @@ impl SyncManager {
             let should_clear = match (guard.as_ref(), plan_id) {
                 (Some(_), None) => true,
                 (Some(p), Some(target)) => p.plan_id == target,
-                (None, _) => false,
+                (None, None) => true,
+                (None, Some(_)) => false,
             };
             if should_clear {
                 *guard = None;
             }
-        }
-        if disable_auto_sync {
+            should_clear
+        };
+        if disable_auto_sync && matched {
             store.disable_auto_sync()?;
         }
         self.get_config(store)
@@ -722,14 +768,14 @@ impl SyncManager {
         &self,
         store: &WorkspaceStore,
         conflict_id: &str,
-        resolved_content: String,
+        choice: ConflictResolutionChoice,
     ) -> PaperkiteResult<()> {
         let _guard = self
             .run_lock
             .lock()
             .map_err(|_| PaperkiteError::Sync("同步互斥锁异常".into()))?;
         let _active = self.mark_active();
-        conflict::resolve_conflict(store, conflict_id, resolved_content)
+        conflict::resolve_conflict(store, conflict_id, choice)
     }
 
     pub fn discard_conflict(
@@ -822,7 +868,9 @@ impl SyncManager {
             cfg.username,
             password,
         )?;
-        let res = clear_remote_sync_data_impl(store, &provider, &cfg.remote_base_path)?;
+        let res = clear_remote_sync_data_with_hook(store, &provider, &cfg.remote_base_path, || {
+            self.clear_pending_plan_inner();
+        })?;
         self.clear_pending_plan_inner();
         Ok(res)
     }
@@ -878,6 +926,45 @@ impl SyncManager {
     }
 }
 
+/// Shared clock resolution & 5-minute future-skew guard (M5) used by both
+/// `get_remote_storage_usage_impl` and `prune_remote_blobs_impl`.
+/// Returns `(effective_now, used_server_time)`.
+fn resolve_clock_and_check_blob_skew(
+    provider: &dyn SyncProvider,
+    blobs: &[RemoteBlobEntry],
+    fallback_now: DateTime<Utc>,
+    action_label: &str,
+) -> PaperkiteResult<(DateTime<Utc>, bool)> {
+    let (effective_now, used_server_time) = match provider.last_server_time() {
+        Some(server_now) => (server_now, true),
+        None => {
+            crate::logging::log_backend_warn(
+                "sync:clock",
+                &format!(
+                    "WebDAV 服务端未返回有效 Date 响应头，{action_label}已回退使用本机系统时间并启用保守时钟偏差校验"
+                ),
+            );
+            (fallback_now, false)
+        }
+    };
+
+    let max_future_skew = Duration::minutes(5);
+    for entry in blobs {
+        if !is_valid_blob_remote_key(&entry.remote_key) {
+            continue;
+        }
+        if let Some(last_modified) = entry.last_modified {
+            if last_modified.signed_duration_since(effective_now) > max_future_skew {
+                return Err(PaperkiteError::Sync(format!(
+                    "检测到云端对象修改时间晚于当前基准时间超过 5 分钟，可能存在系统或服务端时钟偏差，已中止{action_label}以防误判"
+                )));
+            }
+        }
+    }
+
+    Ok((effective_now, used_server_time))
+}
+
 pub(crate) fn get_remote_storage_usage_impl(
     provider: &dyn SyncProvider,
     grace_duration: Duration,
@@ -908,6 +995,10 @@ pub(crate) fn get_remote_storage_usage_impl(
         })
         .unwrap_or_default();
 
+    let blobs = provider.list_blobs()?;
+    let (effective_now, _) =
+        resolve_clock_and_check_blob_skew(provider, &blobs, now, "统计云端存储占用")?;
+
     let mut seen_keys = BTreeSet::new();
     let mut active_objects = 0usize;
     let mut active_bytes = 0u64;
@@ -916,7 +1007,7 @@ pub(crate) fn get_remote_storage_usage_impl(
     let mut prunable_objects = 0usize;
     let mut prunable_bytes = 0u64;
 
-    for entry in provider.list_blobs()? {
+    for entry in blobs {
         if !is_valid_blob_remote_key(&entry.remote_key) {
             continue;
         }
@@ -933,7 +1024,7 @@ pub(crate) fn get_remote_storage_usage_impl(
             if manifest_non_empty
                 && entry
                     .last_modified
-                    .is_some_and(|lm| now.signed_duration_since(lm) >= grace_duration)
+                    .is_some_and(|lm| effective_now.signed_duration_since(lm) >= grace_duration)
             {
                 prunable_objects += 1;
                 prunable_bytes = prunable_bytes.saturating_add(size);
@@ -961,13 +1052,15 @@ pub(crate) fn get_remote_storage_usage_impl(
     })
 }
 
-pub(crate) fn clear_remote_sync_data_impl(
+pub(crate) fn clear_remote_sync_data_with_hook<F: FnOnce()>(
     store: &WorkspaceStore,
     provider: &dyn SyncProvider,
     remote_base_path: &str,
+    on_remote_cleared: F,
 ) -> PaperkiteResult<ClearRemoteSyncResult> {
     let normalized_path = normalize_remote_base_path(remote_base_path)?;
     provider.delete_remote_root()?;
+    on_remote_cleared();
     store.reset_sync_baseline()?;
     store.disable_sync_enabled()?;
     Ok(ClearRemoteSyncResult {
@@ -977,11 +1070,37 @@ pub(crate) fn clear_remote_sync_data_impl(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn clear_remote_sync_data_impl(
+    store: &WorkspaceStore,
+    provider: &dyn SyncProvider,
+    remote_base_path: &str,
+) -> PaperkiteResult<ClearRemoteSyncResult> {
+    clear_remote_sync_data_with_hook(store, provider, remote_base_path, || {})
+}
+
 fn build_pruned_manifest(
     manifest: &SyncManifest,
     grace_duration: Duration,
     now: DateTime<Utc>,
+    used_server_time: bool,
 ) -> Option<(SyncManifest, usize)> {
+    // M5: When falling back to local wall clock (no server Date header), abort tombstone pruning
+    // if any tombstone timestamp is > 5 minutes ahead of `now` (indicates local clock lag/skew).
+    let max_future_skew = Duration::minutes(5);
+    if !used_server_time
+        && manifest
+            .files
+            .values()
+            .any(|e| e.deleted && e.updated_at.signed_duration_since(now) > max_future_skew)
+    {
+        crate::logging::log_backend_warn(
+            "sync:prune",
+            "无服务端 Date 基准且检测到远端墓碑时间戳晚于本机超过 5 分钟，已跳过本轮过期墓碑清理",
+        );
+        return None;
+    }
+
     let mut expired_keys: Vec<(&String, DateTime<Utc>)> = manifest
         .files
         .iter()
@@ -1047,6 +1166,10 @@ pub(crate) fn prune_remote_blobs_impl(
         .map(|key| key.to_string())
         .collect();
 
+    let blobs = provider.list_blobs()?;
+    let (effective_now, used_server_time) =
+        resolve_clock_and_check_blob_skew(provider, &blobs, now, "清理历史对象")?;
+
     let mut seen_keys = BTreeSet::new();
     let mut scanned = 0usize;
     let mut deleted = 0usize;
@@ -1055,7 +1178,7 @@ pub(crate) fn prune_remote_blobs_impl(
     let mut skipped_unknown_time = 0usize;
     let mut failed = 0usize;
 
-    for entry in provider.list_blobs()? {
+    for entry in blobs {
         if !is_valid_blob_remote_key(&entry.remote_key) {
             continue;
         }
@@ -1070,7 +1193,7 @@ pub(crate) fn prune_remote_blobs_impl(
             skipped_unknown_time += 1;
             continue;
         };
-        if now.signed_duration_since(last_modified) < grace_duration {
+        if effective_now.signed_duration_since(last_modified) < grace_duration {
             skipped_recent += 1;
             continue;
         }
@@ -1090,7 +1213,7 @@ pub(crate) fn prune_remote_blobs_impl(
     let mut current_etag = remote_etag;
     for attempt in 0..2 {
         let Some((next_manifest, candidate_pruned)) =
-            build_pruned_manifest(&current_manifest, grace_duration, now)
+            build_pruned_manifest(&current_manifest, grace_duration, effective_now, used_server_time)
         else {
             break;
         };
@@ -1300,15 +1423,21 @@ mod tests {
         let ch1_meta = book_b.chapters.iter().find(|c| c.id == ch1_id).unwrap();
         assert!(ch1_meta.has_conflict);
 
-        // 4. Inspect conflict list & resolve it cleanly.
+        // 4. Inspect conflict list & resolve it cleanly via strict two-way choice.
         let conflicts = conflict::list_conflicts(&store_b, Some(&book_id)).unwrap();
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].chapter_id.as_deref(), Some(ch1_id.as_str()));
+        // Strict freeze: local primary file on B stays untouched until resolved.
+        assert_eq!(
+            store_b.read_chapter(&book_id, &ch1_id).unwrap().content,
+            "设备B离线改写的另一版本。"
+        );
+        assert_eq!(conflicts[0].conflict_content, "设备A离线改写的版本。");
 
         conflict::resolve_conflict(
             &store_b,
             &conflicts[0].id,
-            "手工合并后的最终完美版本。".into(),
+            ConflictResolutionChoice::Remote,
         )
         .unwrap();
 
@@ -1325,7 +1454,7 @@ mod tests {
         assert!(!ch1_after.has_conflict);
         assert_eq!(
             store_b.read_chapter(&book_id, &ch1_id).unwrap().content,
-            "手工合并后的最终完美版本。"
+            "设备A离线改写的版本。"
         );
 
         let _ = fs::remove_dir_all(&root_a);
@@ -1474,11 +1603,26 @@ mod tests {
             format!("books/{}/outlines/book_{}.conflict.remote.20261224T000000Z.md", book.id, bo.id);
         let note_conflict_rel =
             format!("books/{}/notes/{}.conflict.remote.20261224T000000Z.json", book.id, note.id);
-        crate::storage::atomic_write_bytes(&store.root().join(&outline_conflict_rel), b"remote outline").unwrap();
-        crate::storage::atomic_write_bytes(&store.root().join(&note_conflict_rel), b"{}").unwrap();
+        crate::storage::atomic_write_bytes(
+            &store.root().join(&outline_conflict_rel),
+            "第一行\r\n第二行\r第三行".as_bytes(),
+        )
+        .unwrap();
+        let mut updated_note = note.clone();
+        updated_note.content = "合并后的笔记".into();
+        let note_json = serde_json::to_string_pretty(&updated_note).unwrap();
+        crate::storage::atomic_write_bytes(
+            &store.root().join(&note_conflict_rel),
+            note_json.as_bytes(),
+        )
+        .unwrap();
 
-        conflict::resolve_conflict(&store, &outline_conflict_rel, "第一行\r\n第二行\r第三行".into())
-            .unwrap();
+        conflict::resolve_conflict(
+            &store,
+            &outline_conflict_rel,
+            ConflictResolutionChoice::Remote,
+        )
+        .unwrap();
         let outline_after = store.read_outline(&book.id, scope.clone()).unwrap();
         assert_eq!(outline_after.content, "第一行\n第二行\n第三行");
         let outline_snaps = store
@@ -1489,10 +1633,12 @@ mod tests {
             .unwrap();
         assert!(outline_snaps.iter().any(|s| s.reason == "pre-conflict-resolve"));
 
-        let mut updated_note = note.clone();
-        updated_note.content = "合并后的笔记".into();
-        let note_json = serde_json::to_string_pretty(&updated_note).unwrap();
-        conflict::resolve_conflict(&store, &note_conflict_rel, note_json).unwrap();
+        conflict::resolve_conflict(
+            &store,
+            &note_conflict_rel,
+            ConflictResolutionChoice::Remote,
+        )
+        .unwrap();
         let note_snaps = store
             .list_snapshots_for_target(
                 &book.id,
@@ -1863,13 +2009,13 @@ mod tests {
         assert!(conflict::resolve_conflict(
             &store,
             "books/C:/chapters/ch_1.conflict.dev.20261228T000000Z.txt",
-            "x".into()
+            ConflictResolutionChoice::Remote
         )
         .is_err());
         assert!(conflict::resolve_conflict(
             &store,
             ".paperkite/sync-config.conflict.dev.20261228T000000Z.json",
-            "{}".into()
+            ConflictResolutionChoice::Remote
         )
         .is_err());
 
@@ -1877,8 +2023,14 @@ mod tests {
             "books/{}/entities/ent_1.conflict.remote.20261228T000000Z.json",
             book.id
         );
-        crate::storage::atomic_write_bytes(&store.root().join(&bad_ent_conflict), b"{}").unwrap();
-        assert!(conflict::resolve_conflict(&store, &bad_ent_conflict, "not json".into()).is_err());
+        crate::storage::atomic_write_bytes(&store.root().join(&bad_ent_conflict), b"not json")
+            .unwrap();
+        assert!(conflict::resolve_conflict(
+            &store,
+            &bad_ent_conflict,
+            ConflictResolutionChoice::Remote
+        )
+        .is_err());
 
         // Binary cover image conflict must reject plain-text overwrite and preserve original bytes.
         let cover_rel = format!("books/{}/cover.png", book.id);
@@ -1889,9 +2041,12 @@ mod tests {
         let png_bytes = b"\x89PNG\r\n\x1a\nfake-image";
         crate::storage::atomic_write_bytes(&store.root().join(&cover_rel), png_bytes).unwrap();
         crate::storage::atomic_write_bytes(&store.root().join(&cover_conflict), b"other").unwrap();
-        assert!(
-            conflict::resolve_conflict(&store, &cover_conflict, "corrupt text".into()).is_err()
-        );
+        assert!(conflict::resolve_conflict(
+            &store,
+            &cover_conflict,
+            ConflictResolutionChoice::Remote
+        )
+        .is_err());
         assert_eq!(fs::read(store.root().join(&cover_rel)).unwrap(), png_bytes);
 
         // Malformed book.json conflict must reject invalid JSON.
@@ -1899,8 +2054,14 @@ mod tests {
             "books/{}/book.conflict.remote.20261228T000000Z.json",
             book.id
         );
-        crate::storage::atomic_write_bytes(&store.root().join(&bad_book_conflict), b"{}").unwrap();
-        assert!(conflict::resolve_conflict(&store, &bad_book_conflict, "not json".into()).is_err());
+        crate::storage::atomic_write_bytes(&store.root().join(&bad_book_conflict), b"not json")
+            .unwrap();
+        assert!(conflict::resolve_conflict(
+            &store,
+            &bad_book_conflict,
+            ConflictResolutionChoice::Remote
+        )
+        .is_err());
 
         // SyncManager::wait_until_idle returns promptly when idle.
         let mgr = SyncManager::new();
@@ -2253,7 +2414,12 @@ mod tests {
         let wrong_book_json = serde_json::to_string_pretty(&wrong_book).unwrap();
         fs::write(&book_conflict_abs, &wrong_book_json).unwrap();
 
-        let err = conflict::resolve_conflict(&store, &book_conflict_rel, wrong_book_json).unwrap_err();
+        let err = conflict::resolve_conflict(
+            &store,
+            &book_conflict_rel,
+            ConflictResolutionChoice::Remote,
+        )
+        .unwrap_err();
         assert!(matches!(err, PaperkiteError::InvalidInput(_)), "got {err:?}");
         assert!(book_conflict_abs.exists());
         assert_eq!(store.get_book_tree(&book_b.id).unwrap().title, "测试作品乙");
@@ -2285,7 +2451,11 @@ mod tests {
         let bad_ent_json = serde_json::to_string_pretty(&bad_ent).unwrap();
         fs::write(root.join(&ent_conflict_rel), &bad_ent_json).unwrap();
         assert!(matches!(
-            conflict::resolve_conflict(&store, &ent_conflict_rel, bad_ent_json),
+            conflict::resolve_conflict(
+                &store,
+                &ent_conflict_rel,
+                ConflictResolutionChoice::Remote
+            ),
             Err(PaperkiteError::InvalidInput(_))
         ));
 
@@ -2301,7 +2471,12 @@ mod tests {
         let profile_json = serde_json::to_string_pretty(&profile).unwrap();
         let prof_conflict_rel = "profile.conflict.remote.20261228T000000Z.json";
         fs::write(root.join(prof_conflict_rel), &profile_json).unwrap();
-        conflict::resolve_conflict(&store, prof_conflict_rel, profile_json).unwrap();
+        conflict::resolve_conflict(
+            &store,
+            prof_conflict_rel,
+            ConflictResolutionChoice::Remote,
+        )
+        .unwrap();
         assert!(!root.join(prof_conflict_rel).exists());
         assert_eq!(store.get_author_profile().unwrap().nickname, "测试作者");
 
@@ -3345,15 +3520,40 @@ mod tests {
         crate::storage::atomic_write_bytes(&root.join(&note_conflict), note_json.as_bytes()).unwrap();
         crate::storage::atomic_write_bytes(&root.join(&bad_utf8_conflict), &[0xff, 0xfe, 0x80]).unwrap();
 
-        // Deleting chapter marks its conflict target_missing == true; non-UTF-8 reports read_error.
+        // H4: Deleting chapter or book while unresolved conflicts exist must be blocked.
+        assert!(matches!(
+            store.move_chapter_to_trash(&book.id, &ch.id),
+            Err(PaperkiteError::SyncConflictsPending(_))
+        ));
+        assert!(matches!(
+            store.move_book_to_trash(&book.id),
+            Err(PaperkiteError::SyncConflictsPending(_))
+        ));
+
+        // Remove conflict files first to test catalog-missing orphan conflicts created externally.
+        fs::remove_file(root.join(&ch_conflict)).unwrap();
+        fs::remove_file(root.join(&outline_conflict)).unwrap();
+        fs::remove_file(root.join(&ent_conflict)).unwrap();
+        fs::remove_file(root.join(&note_conflict)).unwrap();
+        fs::remove_file(root.join(&bad_utf8_conflict)).unwrap();
+
+        // Deleting chapter then dropping an external conflict copy marks target_missing == true;
+        // non-UTF-8 conflict reports read_error.
         store.move_chapter_to_trash(&book.id, &ch.id).unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&ch_conflict), b"remote ch").unwrap();
+        crate::storage::atomic_write_bytes(&root.join(&bad_utf8_conflict), &[0xff, 0xfe, 0x80]).unwrap();
         let listed = conflict::list_conflicts(&store, Some(&book.id)).unwrap();
         let ch_item = listed.iter().find(|c| c.id == ch_conflict).unwrap();
         assert!(ch_item.target_missing);
+        assert!(!ch_item.can_adopt_local);
+        assert!(!ch_item.can_adopt_remote);
         let bad_item = listed.iter().find(|c| c.id == bad_utf8_conflict).unwrap();
         assert!(bad_item.read_error.is_some());
 
-        // Move parent book to trash; recreate standalone orphan conflict copies outside the trashed book.
+        // Clear remaining conflicts so the parent book can be moved to trash, then recreate
+        // standalone orphan conflict copies outside the trashed book.
+        conflict::discard_conflict(&store, &ch_conflict).unwrap();
+        fs::remove_file(root.join(&bad_utf8_conflict)).unwrap();
         store.move_book_to_trash(&book.id).unwrap();
         crate::storage::atomic_write_bytes(&root.join(&outline_conflict), b"orphan outline").unwrap();
         crate::storage::atomic_write_bytes(&root.join(&ent_conflict), ent_json.as_bytes()).unwrap();
@@ -3364,9 +3564,24 @@ mod tests {
         assert!(orphans.iter().all(|c| c.target_missing));
 
         // resolve_conflict must refuse writing back into a deleted book directory.
-        assert!(conflict::resolve_conflict(&store, &outline_conflict, "x".into()).is_err());
-        assert!(conflict::resolve_conflict(&store, &ent_conflict, ent_json).is_err());
-        assert!(conflict::resolve_conflict(&store, &note_conflict, note_json).is_err());
+        assert!(conflict::resolve_conflict(
+            &store,
+            &outline_conflict,
+            ConflictResolutionChoice::Remote
+        )
+        .is_err());
+        assert!(conflict::resolve_conflict(
+            &store,
+            &ent_conflict,
+            ConflictResolutionChoice::Remote
+        )
+        .is_err());
+        assert!(conflict::resolve_conflict(
+            &store,
+            &note_conflict,
+            ConflictResolutionChoice::Remote
+        )
+        .is_err());
         assert!(!store
             .outline_path(
                 &book.id,
@@ -4632,3 +4847,9 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+mod audit_batch3_tests;
+
+#[cfg(test)]
+mod audit_batch3_review_tests;

@@ -1,15 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { toRef } from "vue";
 import { AlertTriangle, Check, GitMerge, Trash2 } from "@lucide/vue";
-import { useDialogStore } from "@/stores/dialog";
-import { useModalLauncherStore } from "@/stores/modalLauncher";
-import { useSyncStore } from "@/stores/sync";
-import { useWorkspaceStore } from "@/stores/workspace";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import AppWorkflowShell from "@/components/common/AppWorkflowShell.vue";
-import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
-import type { ConflictItem } from "@/types/models";
-import { formatShortDateTime } from "@/utils/dateFormat";
-import { computeSideBySideBlocksResult } from "@/utils/diff";
+import UnifiedLineDiffViewer from "@/components/common/UnifiedLineDiffViewer.vue";
+import { useConflictMergeModal } from "@/composables/useConflictMergeModal";
 
 const props = defineProps<{
   focusChapterId?: string | null;
@@ -19,497 +14,310 @@ const emit = defineEmits<{
   (e: "close"): void;
 }>();
 
-const sync = useSyncStore();
-const ws = useWorkspaceStore();
-const dialog = useDialogStore();
-const launcher = useModalLauncherStore();
-
-const selectedId = ref<string | null>(null);
-const viewMode = ref<"split" | "editor">("split");
-const choices = ref<Record<number, "left" | "right" | "both">>({});
-const mergedDraft = ref("");
-const manualEdited = ref(false);
-const resolving = ref(false);
-const syncBusy = computed(() => sync.syncing);
-const actionLocked = computed(() => resolving.value || syncBusy.value);
-let userSelectedConflict = false;
-let closeConfirmOpen = false;
-
-const selectedConflict = computed<ConflictItem | null>(
-  () => sync.conflicts.find((c) => c.id === selectedId.value) ?? sync.conflicts[0] ?? null,
-);
-
-const diffResult = computed(() => {
-  if (!selectedConflict.value) return { blocks: [], degraded: false };
-  return computeSideBySideBlocksResult(
-    selectedConflict.value.currentContent,
-    selectedConflict.value.conflictContent,
-  );
-});
-
-const blocks = computed(() => diffResult.value.blocks);
-const diffDegraded = computed(() => diffResult.value.degraded);
-
-const KIND_LABELS: Record<string, string> = {
-  chapter: "正文",
-  outline: "大纲",
-  entity: "设定",
-  note: "笔记",
-  other: "文件",
-};
-
-function rebuildMergedFromChoices() {
-  const out: string[] = [];
-  for (const b of blocks.value) {
-    if (b.kind === "same") {
-      out.push(...b.leftLines);
-    } else {
-      const pick = choices.value[b.id] ?? "left";
-      if (pick === "left") {
-        out.push(...b.leftLines);
-      } else if (pick === "right") {
-        out.push(...b.rightLines);
-      } else {
-        out.push(...b.leftLines, ...b.rightLines);
-      }
-    }
-  }
-  mergedDraft.value = out.join("\n");
-  manualEdited.value = false;
-}
-
-watch(
-  () => selectedConflict.value?.id ?? null,
-  (nextId) => {
-    choices.value = {};
-    if (nextId && selectedConflict.value) {
-      selectedId.value = nextId;
-      rebuildMergedFromChoices();
-    } else {
-      mergedDraft.value = "";
-      manualEdited.value = false;
-    }
-  },
-  { immediate: true },
-);
-
-async function confirmOverwriteManualEdit(): Promise<boolean> {
-  if (!manualEdited.value) return true;
-  return dialog.confirm({
-    title: "覆盖手动编辑内容",
-    message: "你已在「最终合并结果编辑」中手动修改内容，继续按段采用或全选将覆盖手改内容，是否继续？",
-    confirmText: "继续覆盖",
-    danger: true,
-  });
-}
-
-async function selectConflictItem(conflictId: string) {
-  if (resolving.value || conflictId === selectedConflict.value?.id) return;
-  if (manualEdited.value) {
-    const ok = await dialog.confirm({
-      title: "切换冲突项",
-      message: "你已在「最终合并结果编辑」中手动修改了当前冲突内容，切换冲突项将丢失未提交的手改内容，是否继续？",
-      confirmText: "放弃并切换",
-      danger: true,
-    });
-    if (!ok || resolving.value) return;
-  }
-  userSelectedConflict = true;
-  selectedId.value = conflictId;
-}
-
-async function pickBlock(blockId: number, pick: "left" | "right" | "both") {
-  if (resolving.value) return;
-  if (!(await confirmOverwriteManualEdit()) || resolving.value) return;
-  choices.value = { ...choices.value, [blockId]: pick };
-  rebuildMergedFromChoices();
-}
-
-async function adoptAll(side: "left" | "right") {
-  if (resolving.value) return;
-  if (!(await confirmOverwriteManualEdit()) || resolving.value) return;
-  const next: Record<number, "left" | "right" | "both"> = {};
-  for (const b of blocks.value) {
-    if (b.kind === "diff") {
-      next[b.id] = side;
-    }
-  }
-  choices.value = next;
-  rebuildMergedFromChoices();
-}
-
-async function handleResolve() {
-  const conflict = selectedConflict.value;
-  if (!conflict || actionLocked.value || conflict.targetMissing || conflict.readError) return;
-  // Snapshot merged content before any async flush so selection/UI mutations cannot cross-write.
-  const resolvedText = mergedDraft.value;
-  resolving.value = true;
-  try {
-    const flushed = await ws.flushPendingSaves();
-    if (!flushed) {
-      ws.setError("当前存在未保存成功的修改，请先重试保存后再合并冲突");
-      return;
-    }
-    await sync.resolveConflict(conflict.id, resolvedText);
-
-    if (
-      conflict.kind === "chapter" &&
-      conflict.bookId &&
-      conflict.chapterId &&
-      ws.currentBook?.id === conflict.bookId
-    ) {
-      if (ws.currentChapterId === conflict.chapterId) {
-        ws.applyRestoredChapterContent(resolvedText);
-      }
-      launcher.notifyChapterRestored(conflict.chapterId);
-      await ws.refreshCurrentBookTree();
-    } else if (conflict.kind === "outline") {
-      const outlineMatch = /^books\/[^/]+\/outlines\/([^/.]+)\.md$/.exec(conflict.targetPath);
-      const chapMatch = /^books\/[^/]+\/outlines\/chap_([^/.]+)\.md$/.exec(conflict.targetPath);
-      if (
-        chapMatch &&
-        conflict.bookId &&
-        ws.currentBook?.id === conflict.bookId &&
-        ws.currentChapterId === chapMatch[1]
-      ) {
-        ws.syncChapterOutlineFromTab(chapMatch[1], resolvedText, {
-          bookId: conflict.bookId,
-          force: true,
-        });
-      }
-      if (outlineMatch) {
-        launcher.notifyOutlineRestored(outlineMatch[1]);
-      } else {
-        launcher.notifyAllOutlinesUpdated();
-      }
-    } else if (conflict.kind === "note") {
-      if (conflict.bookId && ws.currentBook?.id === conflict.bookId) {
-        await ws.refreshBookNotes();
-      }
-      const noteMatch = /^books\/[^/]+\/notes\/([^/.]+)\.json$/.exec(conflict.targetPath);
-      if (noteMatch) {
-        launcher.notifyNoteRestored(noteMatch[1]);
-      } else {
-        launcher.notifyAllNotesUpdated();
-      }
-    } else if (conflict.kind === "entity") {
-      if (conflict.bookId && ws.currentBook?.id === conflict.bookId) {
-        await ws.refreshEntities();
-      }
-      const entityMatch = /^books\/[^/]+\/entities\/([^/.]+)\.json$/.exec(conflict.targetPath);
-      if (entityMatch) {
-        launcher.notifyEntityRestored(entityMatch[1]);
-      } else {
-        launcher.notifyEntityRestored("*");
-      }
-    }
-
-    ws.showToast("冲突已合并并清理副本（原主文件已自动快照备份）");
-    if (sync.conflicts.length === 0) {
-      emit("close");
-    }
-  } catch (err) {
-    ws.setError(err);
-  } finally {
-    resolving.value = false;
-  }
-}
-
-async function handleDiscard() {
-  const conflict = selectedConflict.value;
-  if (!conflict || actionLocked.value) return;
-  const ok = await dialog.confirm({
-    title: "丢弃冲突副本",
-    message: conflict.targetMissing
-      ? `原文件（${conflict.targetPath}）或所属作品已不存在。确认直接删除此冲突副本吗？此操作不可撤销。`
-      : `确认放弃冲突副本「${conflict.conflictFileName}」并保留当前主文件吗？此操作不可撤销。`,
-    confirmText: "丢弃副本",
-    danger: true,
-  });
-  if (!ok || actionLocked.value) return;
-  resolving.value = true;
-  try {
-    await sync.discardConflict(conflict.id);
-    ws.showToast("已丢弃冲突副本");
-    if (sync.conflicts.length === 0) {
-      emit("close");
-    }
-  } catch (err) {
-    ws.setError(err);
-  } finally {
-    resolving.value = false;
-  }
-}
-
-function formatTime(iso: string): string {
-  return formatShortDateTime(iso);
-}
-
-async function handleRequestClose() {
-  if (resolving.value || closeConfirmOpen) return;
-  if (manualEdited.value) {
-    closeConfirmOpen = true;
-    let ok = false;
-    try {
-      ok = await dialog.confirm({
-        title: "放弃未保存的合并内容",
-        message: "当前手动编辑的合并结果尚未保存，关闭后将丢失修改，确定放弃并关闭吗？",
-        confirmText: "放弃并关闭",
-        danger: true,
-      });
-    } finally {
-      closeConfirmOpen = false;
-    }
-    if (!ok || resolving.value) return;
-  }
-  emit("close");
-}
-
-let unmounted = false;
-
-onMounted(async () => {
-  sync.pauseAutoSync();
-  await sync.refreshStatusAndConflicts();
-  if (unmounted) return;
-  if (props.focusChapterId && !userSelectedConflict) {
-    const target = sync.conflicts.find((c) => c.chapterId === props.focusChapterId);
-    if (target) {
-      selectedId.value = target.id;
-    }
-  }
-});
-
-onUnmounted(() => {
-  unmounted = true;
-  sync.resumeAutoSync();
+const {
+  sync,
+  viewMode,
+  mobileFulltextSide,
+  loading,
+  loadError,
+  resolving,
+  syncBusy,
+  closeDisabled,
+  actionLocked,
+  selectedConflict,
+  diffResult,
+  localFulltextLines,
+  remoteFulltextLines,
+  canAdoptLocal,
+  canAdoptRemote,
+  showAbnormalCleanup,
+  abnormalNoticeText,
+  supportsSnapshotBackup,
+  getItemKindLabel,
+  getItemDisplayTitle,
+  hasItemAbnormalState,
+  selectConflictItem,
+  handleChoose,
+  handleAbnormalCleanup,
+  loadConflictList,
+  formatTime,
+  handleRequestClose,
+} = useConflictMergeModal({
+  focusChapterId: toRef(props, "focusChapterId"),
+  onClose: () => emit("close"),
 });
 </script>
 
 <template>
   <AppWorkflowShell
-    :title="`冲突副本对比与合并 (${sync.conflicts.length})`"
-    aria-label="合并冲突"
+    :title="`同步冲突处理 (${sync.conflicts.length})`"
+    aria-label="同步冲突处理"
     size="wide"
     height="tall"
     :z-index-offset="10"
-    :close-disabled="resolving"
+    :close-disabled="closeDisabled"
     @close="handleRequestClose"
   >
     <template #icon>
       <GitMerge :size="16" class="warn-icon" />
     </template>
 
-    <div v-if="sync.conflicts.length === 0" class="empty-all">
-      <p>当前没有任何未解决的同步冲突，所有稿件均已保持一致。</p>
+    <div v-if="loading && sync.conflicts.length === 0" class="state-wrap">
+      <AppStateNotice
+        variant="loading"
+        title="正在读取冲突内容…"
+        message="正在核对本地主文件与云端冲突副本，请稍候"
+      />
+    </div>
+
+    <div v-else-if="loadError && sync.conflicts.length === 0" class="state-wrap">
+      <AppStateNotice variant="error" title="读取冲突列表失败" :message="loadError">
+        <template #action>
+          <button type="button" class="secondary-btn" @click="void loadConflictList()">
+            重新加载
+          </button>
+        </template>
+      </AppStateNotice>
+    </div>
+
+    <div v-else-if="sync.conflicts.length === 0" class="empty-all">
+      <p>当前没有任何未解决的同步冲突，云同步已恢复可用。</p>
       <button type="button" class="secondary-btn" @click="emit('close')">关闭</button>
     </div>
 
     <div v-else class="modal-body">
-        <aside class="conflict-list">
-          <button
-            v-for="item in sync.conflicts"
-            :key="item.id"
-            type="button"
-            class="conflict-item"
-            :class="{ active: selectedConflict?.id === item.id }"
-            :disabled="resolving"
-            @click="void selectConflictItem(item.id)"
-          >
-            <div class="c-top">
-              <span class="c-kind">{{ KIND_LABELS[item.kind] ?? "文件" }}</span>
-              <span class="c-time">{{ formatTime(item.createdAt) }}</span>
-            </div>
-            <div class="c-title">
-              {{ item.chapterTitle || item.targetPath }}
-            </div>
-            <div class="c-sub">
-              {{ item.bookTitle ? `《${item.bookTitle}》 · ` : "" }}
-              主 {{ item.currentWordCount }} 字 / 副本 {{ item.conflictWordCount }} 字
-            </div>
-          </button>
-        </aside>
+      <aside class="conflict-list">
+        <button
+          v-for="item in sync.conflicts"
+          :key="item.id"
+          type="button"
+          class="conflict-item"
+          :class="{ active: selectedConflict?.id === item.id }"
+          :disabled="actionLocked"
+          @click="selectConflictItem(item.id)"
+        >
+          <div class="c-top">
+            <span class="c-kind">{{ getItemKindLabel(item) }}</span>
+            <span class="c-time">{{ formatTime(item.createdAt) }}</span>
+          </div>
+          <div class="c-title">
+            {{ getItemDisplayTitle(item) }}
+          </div>
+          <div class="c-meta-row">
+            <span v-if="item.bookTitle" class="c-book">{{ item.bookTitle }}</span>
+            <span v-if="hasItemAbnormalState(item)" class="c-abnormal-tag">异常</span>
+          </div>
+        </button>
+      </aside>
 
-        <section v-if="selectedConflict" class="merge-stage">
-          <div class="stage-toolbar">
-            <div class="seg">
-              <button
-                type="button"
-                class="seg-btn"
-                :class="{ active: viewMode === 'split' }"
-                :disabled="resolving"
-                @click="viewMode = 'split'"
-              >
-                左右差异对比（按段采用）
-              </button>
-              <button
-                type="button"
-                class="seg-btn"
-                :class="{ active: viewMode === 'editor' }"
-                :disabled="resolving"
-                @click="viewMode = 'editor'"
-              >
-                最终合并结果编辑{{ manualEdited ? " *" : "" }}
-              </button>
-            </div>
-
-            <div class="quick-adopt">
-              <button type="button" class="secondary-btn" :disabled="resolving" @click="adoptAll('left')">
-                全选左侧（当前）
-              </button>
-              <button type="button" class="secondary-btn" :disabled="resolving" @click="adoptAll('right')">
-                全选右侧（副本）
-              </button>
-            </div>
+      <section v-if="selectedConflict" class="merge-workspace">
+        <div class="workspace-toolbar">
+          <div class="mode-tabs" role="tablist" aria-label="对比视图模式">
+            <button
+              type="button"
+              role="tab"
+              class="mode-tab"
+              :aria-selected="viewMode === 'diff'"
+              :class="{ active: viewMode === 'diff' }"
+              :disabled="actionLocked"
+              @click="viewMode = 'diff'"
+            >
+              差异对比
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="mode-tab"
+              :aria-selected="viewMode === 'fulltext'"
+              :class="{ active: viewMode === 'fulltext' }"
+              :disabled="actionLocked"
+              @click="viewMode = 'fulltext'"
+            >
+              查看全文
+            </button>
           </div>
 
-          <div v-if="syncBusy" class="conflict-sync-banner">
-            <AlertTriangle :size="14" />
-            <span>后台同步正在进行中，为避免读写冲突已暂禁合并操作，请等待同步完成。</span>
-          </div>
-
-          <div
-            v-if="selectedConflict.readError || selectedConflict.targetMissing"
-            class="conflict-alert-banner"
-          >
-            <AlertTriangle :size="14" />
-            <span>
-              {{
-                selectedConflict.readError
-                  ? `${selectedConflict.readError}，已禁止直接合并写入，建议确认后丢弃此冲突副本。`
-                  : "对应的主文件或所属作品已被删除，无法合并写回原位置，请直接丢弃此冲突副本。"
+          <div class="toolbar-summary">
+            <span class="side-stat local">
+              本地：{{
+                selectedConflict.targetMissing
+                  ? "缺失"
+                  : selectedConflict.localError
+                    ? "异常"
+                    : `${selectedConflict.currentWordCount} 字`
               }}
             </span>
+            <span class="side-sep">·</span>
+            <span class="side-stat remote">
+              云端：{{ selectedConflict.remoteError ? "异常" : `${selectedConflict.conflictWordCount} 字` }}
+            </span>
+          </div>
+        </div>
+
+        <div v-if="syncBusy" class="sync-busy-banner">
+          <AlertTriangle :size="15" />
+          <span>当前正在执行同步任务，请等待完成后再进行冲突裁决。</span>
+        </div>
+
+        <div v-if="abnormalNoticeText" class="abnormal-banner">
+          <AlertTriangle :size="15" class="abnormal-icon" />
+          <span>{{ abnormalNoticeText }}</span>
+        </div>
+
+        <!-- D1: Unified single-column red/green folded line diff -->
+        <div v-if="viewMode === 'diff'" class="diff-container">
+          <UnifiedLineDiffViewer
+            :lines="diffResult.lines"
+            :degraded="diffResult.degraded"
+            :fold-unchanged="true"
+            :reset-key="selectedConflict.id"
+            legend-del-label="本地独有"
+            legend-add-label="云端独有"
+            empty-text="（本地与云端内容一致，无行级差异）"
+          />
+        </div>
+
+        <!-- F1: Fulltext view (Desktop side-by-side / Mobile segmented switcher) -->
+        <div v-else class="fulltext-container">
+          <div class="mobile-side-switch" role="tablist" aria-label="移动端全文版本切换">
+            <button
+              type="button"
+              role="tab"
+              class="side-switch-btn"
+              :aria-selected="mobileFulltextSide === 'local'"
+              :class="{ active: mobileFulltextSide === 'local' }"
+              :disabled="actionLocked"
+              @click="mobileFulltextSide = 'local'"
+            >
+              本地版本
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="side-switch-btn"
+              :aria-selected="mobileFulltextSide === 'remote'"
+              :class="{ active: mobileFulltextSide === 'remote' }"
+              :disabled="actionLocked"
+              @click="mobileFulltextSide = 'remote'"
+            >
+              云端版本
+            </button>
           </div>
 
-          <DiffDegradedBanner v-if="viewMode === 'split' && diffDegraded" />
-
-          <div v-if="viewMode === 'split'" class="diff-scroll">
-            <div class="split-header">
-              <div class="col-head left">
-                当前主版本（{{ selectedConflict.currentWordCount }} 字）
-              </div>
-              <div class="col-head right">
-                冲突副本：{{ selectedConflict.conflictFileName }}（{{
-                  selectedConflict.conflictWordCount
-                }}
-                字）
-              </div>
-            </div>
-
-            <div v-for="b in blocks" :key="b.id" class="diff-block" :class="b.kind">
-              <div v-if="b.kind === 'diff'" class="block-bar">
-                <span class="block-tag">
-                  <AlertTriangle :size="12" />
-                  <span>存在差异</span>
+          <div class="fulltext-columns">
+            <article
+              class="fulltext-pane"
+              :class="{ 'mobile-hidden': mobileFulltextSide !== 'local' }"
+            >
+              <header class="pane-header">
+                <span class="pane-badge local">本地版本</span>
+                <span class="pane-meta">
+                  {{
+                    selectedConflict.targetMissing
+                      ? "文件缺失"
+                      : selectedConflict.localError
+                        ? "文件异常"
+                        : `${selectedConflict.currentWordCount} 字`
+                  }}
                 </span>
-                <div class="block-actions">
-                  <button
-                    type="button"
-                    class="pick-btn"
-                    :class="{ active: (choices[b.id] ?? 'left') === 'left' }"
-                    :disabled="resolving"
-                    @click="pickBlock(b.id, 'left')"
-                  >
-                    采用左侧
-                  </button>
-                  <button
-                    type="button"
-                    class="pick-btn"
-                    :class="{ active: choices[b.id] === 'right' }"
-                    :disabled="resolving"
-                    @click="pickBlock(b.id, 'right')"
-                  >
-                    采用右侧
-                  </button>
-                  <button
-                    type="button"
-                    class="pick-btn"
-                    :class="{ active: choices[b.id] === 'both' }"
-                    :disabled="resolving"
-                    @click="pickBlock(b.id, 'both')"
-                  >
-                    两侧保留
-                  </button>
-                </div>
-              </div>
-
-              <div class="split-row">
-                <div
-                  class="col-pane left-pane"
-                  :class="{
-                    picked:
-                      b.kind === 'diff' &&
-                      ((choices[b.id] ?? 'left') === 'left' || choices[b.id] === 'both'),
-                  }"
-                >
-                  <div v-for="(line, i) in b.leftLines" :key="i" class="code-line">
-                    {{ line || " " }}
-                  </div>
-                  <div v-if="b.leftLines.length === 0" class="empty-line">（此侧无新增段落）</div>
+              </header>
+              <div class="pane-scroll">
+                <div v-if="selectedConflict.targetMissing" class="fulltext-empty">
+                  （本地主文件已缺失）
                 </div>
                 <div
-                  class="col-pane right-pane"
-                  :class="{
-                    picked:
-                      b.kind === 'diff' &&
-                      (choices[b.id] === 'right' || choices[b.id] === 'both'),
-                  }"
+                  v-else-if="selectedConflict.localError && localFulltextLines.length === 0"
+                  class="fulltext-empty"
                 >
-                  <div v-for="(line, i) in b.rightLines" :key="i" class="code-line">
-                    {{ line || " " }}
-                  </div>
-                  <div v-if="b.rightLines.length === 0" class="empty-line">（此侧无新增段落）</div>
+                  （本地文件读取异常）
+                </div>
+                <div v-else-if="localFulltextLines.length === 0" class="fulltext-empty">
+                  （内容为空）
+                </div>
+                <div v-else class="fulltext-body">
+                  <p v-for="(line, idx) in localFulltextLines" :key="idx" class="fulltext-line">
+                    {{ line || "\u00a0" }}
+                  </p>
                 </div>
               </div>
-            </div>
+            </article>
+
+            <article
+              class="fulltext-pane"
+              :class="{ 'mobile-hidden': mobileFulltextSide !== 'remote' }"
+            >
+              <header class="pane-header">
+                <span class="pane-badge remote">云端版本</span>
+                <span class="pane-meta">
+                  {{
+                    selectedConflict.remoteError
+                      ? "副本异常"
+                      : `${selectedConflict.conflictWordCount} 字`
+                  }}
+                </span>
+              </header>
+              <div class="pane-scroll">
+                <div
+                  v-if="selectedConflict.remoteError && remoteFulltextLines.length === 0"
+                  class="fulltext-empty"
+                >
+                  （云端副本读取异常）
+                </div>
+                <div v-else-if="remoteFulltextLines.length === 0" class="fulltext-empty">
+                  （内容为空）
+                </div>
+                <div v-else class="fulltext-body">
+                  <p v-for="(line, idx) in remoteFulltextLines" :key="idx" class="fulltext-line">
+                    {{ line || "\u00a0" }}
+                  </p>
+                </div>
+              </div>
+            </article>
           </div>
+        </div>
+      </section>
+    </div>
 
-          <div v-else class="final-editor-wrap">
-            <div class="editor-tip">
-              这里展示按上方选择拼装出的最终结果，您也可以直接自由增删改写；确认后将原子写入主文件并移除冲突副本。
-            </div>
-            <textarea
-              v-model="mergedDraft"
-              class="final-textarea"
-              :disabled="resolving"
-              @input="manualEdited = true"
-            />
-          </div>
-
-        </section>
-      </div>
-
-    <template v-if="selectedConflict" #footer>
-      <div class="stage-foot">
-        <span class="foot-note">
-          确认前会自动为当前主版本留存一份本地快照，确保永不丢稿。
+    <template #footer>
+      <div v-if="selectedConflict" class="footer-bar">
+        <span class="footer-hint">
+          {{
+            supportsSnapshotBackup
+              ? "选择任一版本后，另一版本会自动存入历史快照，随时可回溯。"
+              : "选择任一版本后将直接采用并解除冲突冻结。"
+          }}
         </span>
-        <div class="foot-actions">
+
+        <div class="footer-actions">
           <button
+            v-if="showAbnormalCleanup"
             type="button"
-            class="danger-ghost-btn"
+            class="danger-outline-btn"
             :disabled="actionLocked"
-            @click="handleDiscard"
+            @click="void handleAbnormalCleanup()"
           >
-            <Trash2 :size="13" />
-            <span>丢弃冲突副本</span>
+            <Trash2 :size="14" />
+            <span>清理异常冲突副本</span>
           </button>
+
           <button
             type="button"
-            class="primary-btn"
-            :disabled="actionLocked || selectedConflict.targetMissing || Boolean(selectedConflict.readError)"
-            @click="handleResolve"
+            class="choice-btn local-btn"
+            :disabled="actionLocked || !canAdoptLocal"
+            @click="void handleChoose('local')"
           >
             <Check :size="14" />
-            <span>
-              {{
-                resolving
-                  ? "写入中…"
-                  : syncBusy
-                    ? "等待后台同步完成…"
-                    : "确认合并并解决此冲突"
-              }}
-            </span>
+            <span>{{ resolving ? "正在处理…" : "采用本地版本" }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="choice-btn remote-btn"
+            :disabled="actionLocked || !canAdoptRemote"
+            @click="void handleChoose('remote')"
+          >
+            <Check :size="14" />
+            <span>{{ resolving ? "正在处理…" : "采用云端版本" }}</span>
           </button>
         </div>
       </div>
@@ -519,9 +327,11 @@ onUnmounted(() => {
 
 <style scoped>
 .warn-icon {
-  color: var(--status-danger);
+  color: var(--status-warn);
+  flex-shrink: 0;
 }
 
+.state-wrap,
 .empty-all {
   flex: 1;
   display: flex;
@@ -529,425 +339,449 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   gap: 14px;
+  padding: 36px 20px;
   color: var(--text-secondary);
+  font-size: 13.5px;
+  text-align: center;
 }
 
 .modal-body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 250px 1fr;
+  grid-template-columns: 248px 1fr;
 }
 
 .conflict-list {
   border-right: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
   overflow-y: auto;
   padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  background: var(--bg-sidebar);
 }
 
 .conflict-item {
-  width: 100%;
   text-align: left;
-  padding: 10px;
+  padding: 10px 11px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-
-.conflict-item:active:not(:disabled) {
-  background: var(--bg-hover);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
 }
 
 .conflict-item.active {
-  background: var(--bg-canvas);
-  border-color: var(--status-danger);
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+.conflict-item:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .c-top {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 11px;
 }
 
 .c-kind {
-  color: var(--status-danger);
-  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  color: var(--text-secondary);
+  font-weight: 500;
 }
 
-.c-time,
-.c-sub {
-  font-size: 11.5px;
+.c-time {
   color: var(--text-muted);
 }
 
 .c-title {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.merge-stage {
+.c-meta-row {
   display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 16px;
 }
 
-.stage-toolbar {
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-subtle);
+.c-book {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-abnormal-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--status-danger);
+  background: rgba(220, 38, 38, 0.1);
+}
+
+.merge-workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.workspace-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
   flex-wrap: wrap;
 }
 
-.seg {
-  display: flex;
-  gap: 4px;
+.mode-tabs {
+  display: inline-flex;
   background: var(--bg-subtle);
   padding: 3px;
   border-radius: var(--radius-sm);
+  gap: 3px;
 }
 
-.seg-btn {
-  padding: 4px 10px;
-  font-size: 12px;
-  border-radius: 4px;
+.mode-tab {
+  padding: 5px 12px;
+  border: none;
+  background: transparent;
   color: var(--text-secondary);
+  font-size: 12.5px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.seg-btn.active {
-  background: var(--bg-canvas);
+.mode-tab.active {
+  background: var(--bg-elevated);
   color: var(--text-primary);
-  font-weight: 500;
-}
-
-.quick-adopt {
-  display: flex;
-  gap: 6px;
-}
-
-.diff-scroll {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.split-header {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  font-size: 12px;
   font-weight: 600;
-  color: var(--text-secondary);
 }
 
-.col-head {
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-sidebar);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.diff-block {
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  overflow: hidden;
-}
-
-.diff-block.diff {
-  border-color: rgba(217, 119, 6, 0.45);
-}
-
-.block-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 5px 10px;
-  background: rgba(217, 119, 6, 0.1);
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 12px;
-}
-
-.block-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--status-warn);
-  font-weight: 500;
-}
-
-.block-actions {
-  display: flex;
-  gap: 4px;
-}
-
-.pick-btn {
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 11.5px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  color: var(--text-secondary);
-}
-
-.pick-btn.active {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-.split-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-}
-
-.col-pane {
-  padding: 8px 12px;
-  font-size: 13px;
-  line-height: 1.75;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.left-pane {
-  border-right: 1px solid var(--border-subtle);
-}
-
-.col-pane.picked {
-  background: rgba(22, 163, 74, 0.08);
-}
-
-.code-line {
-  min-height: 1.5em;
-}
-
-.empty-line {
-  font-size: 12px;
-  color: var(--text-muted);
-  font-style: italic;
-}
-
-.final-editor-wrap {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 12px 14px;
-  gap: 8px;
-}
-
-.editor-tip {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.final-textarea {
-  flex: 1;
-  width: 100%;
-  resize: none;
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  font-size: 14px;
-  line-height: 1.85;
-}
-
-.final-textarea:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.stage-foot {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.foot-note {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.foot-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.conflict-sync-banner {
-  margin: 10px 14px 0;
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--status-warn);
-  background: var(--bg-sidebar);
-  color: var(--status-warn);
-  font-size: 12.5px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.conflict-alert-banner {
-  margin: 10px 14px 0;
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--status-danger);
-  background: var(--bg-sidebar);
-  color: var(--status-danger);
-  font-size: 12.5px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.danger-ghost-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 11px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
-  color: var(--status-danger);
-  font-size: 12px;
-}
-
-.danger-ghost-btn:active:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--status-danger);
-}
-
-.danger-ghost-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.secondary-btn {
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
-  font-size: 12px;
-}
-
-.secondary-btn:active:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.primary-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #ffffff;
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.primary-btn:active:not(:disabled) {
-  background: var(--accent-hover);
-}
-
-.primary-btn:disabled {
+.mode-tab:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
+.toolbar-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.side-sep {
+  color: var(--text-muted);
+}
+
+.sync-busy-banner,
+.abnormal-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 14px 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.sync-busy-banner {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
+.abnormal-banner {
+  background: rgba(220, 38, 38, 0.1);
+  border: 1px solid var(--status-danger);
+  color: var(--status-danger);
+}
+
+.abnormal-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.diff-container,
+.fulltext-container {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mobile-side-switch {
+  display: none;
+}
+
+.fulltext-columns {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.fulltext-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-canvas);
+}
+
+.fulltext-pane + .fulltext-pane {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.pane-badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.pane-badge.local {
+  background: rgba(220, 38, 38, 0.1);
+  color: var(--status-danger);
+}
+
+.pane-badge.remote {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pane-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.pane-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.fulltext-empty {
+  padding: 28px 18px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.fulltext-body {
+  padding: 16px 20px 24px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.85;
+  color: var(--text-primary);
+}
+
+.fulltext-line {
+  margin: 0 0 0.45em;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.fulltext-line:last-child {
+  margin-bottom: 0;
+}
+
+.footer-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.footer-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.choice-btn,
+.secondary-btn,
+.danger-outline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.local-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.remote-btn {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.secondary-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.danger-outline-btn {
+  border: 1px solid var(--status-danger);
+  background: transparent;
+  color: var(--status-danger);
+}
+
+.choice-btn:disabled,
+.secondary-btn:disabled,
+.danger-outline-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 @media (hover: hover) and (pointer: fine) {
-  .conflict-item:hover {
+  .conflict-item:hover:not(:disabled) {
     background: var(--bg-hover);
   }
-
-  .danger-ghost-btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-    border-color: var(--status-danger);
-  }
-
+  .local-btn:hover:not(:disabled),
   .secondary-btn:hover:not(:disabled) {
     background: var(--bg-hover);
   }
-
-  .primary-btn:hover:not(:disabled) {
-    background: var(--accent-hover);
+  .remote-btn:hover:not(:disabled) {
+    opacity: 0.92;
+  }
+  .danger-outline-btn:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.1);
   }
 }
 
 @media (max-width: 767px) {
   .modal-body {
     grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
   }
 
   .conflict-list {
-    max-height: 132px;
     border-right: none;
     border-bottom: 1px solid var(--border-subtle);
+    max-height: 124px;
+    padding: 8px 10px;
   }
 
-  .stage-toolbar {
-    flex-wrap: wrap;
-    gap: 8px;
+  .mobile-side-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    flex-shrink: 0;
   }
 
-  .split-row {
+  .side-switch-btn {
+    padding: 7px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .side-switch-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .side-switch-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .fulltext-columns {
     grid-template-columns: 1fr;
   }
 
-  .left-pane {
-    border-right: none;
-    border-bottom: 1px dashed var(--border-subtle);
+  .fulltext-pane + .fulltext-pane {
+    border-left: none;
   }
 
-  .left-pane::before {
-    content: "当前主文件";
-    display: block;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text-muted);
-    margin-bottom: 4px;
+  .fulltext-pane.mobile-hidden {
+    display: none;
   }
 
-  .right-pane::before {
-    content: "冲突副本";
-    display: block;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--status-warn);
-    margin-bottom: 4px;
+  .footer-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
   }
 
-  .block-bar {
-    flex-wrap: wrap;
-    gap: 6px;
+  .footer-actions {
+    width: 100%;
+    margin-left: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
   }
 
-  .stage-foot {
-    flex-wrap: wrap;
-  }
-
-  .foot-actions {
-    margin-left: auto;
+  .danger-outline-btn {
+    grid-column: 1 / -1;
   }
 }
 </style>

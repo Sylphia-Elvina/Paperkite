@@ -35,6 +35,7 @@ import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { ChapterMeta, EntityCard, SnapshotModalRequest } from "@/types/models";
 import { formatErrorMessage } from "@/utils/error";
+import { getSyncStatusTooltip } from "@/utils/syncStatusTooltip";
 
 const emit = defineEmits<{
   (e: "open-snapshots", request?: SnapshotModalRequest): void;
@@ -49,6 +50,16 @@ const sync = useSyncStore();
 const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 const launcher = useModalLauncherStore();
+
+const syncTooltip = computed(() =>
+  getSyncStatusTooltip({
+    uiState: sync.uiState,
+    lastError: sync.lastError,
+    isConfigured: sync.isConfigured,
+    pendingPullCount: sync.pendingPullCount,
+    conflictCount: sync.conflictCount,
+  }),
+);
 
 const { onStageTouchStart, onStageTouchMove, onStageTouchEnd } = useMobileEdgeSwipe();
 
@@ -308,7 +319,7 @@ defineExpose({
         <button
           class="mb-icon-btn mb-sync-btn"
           :class="`state-${sync.uiState}`"
-          :title="sync.uiState === 'pending_pull' ? '有云端更新待确认' : '立即同步'"
+          :title="syncTooltip"
           @click="emit('trigger-sync')"
         >
           <RefreshCw :size="17" :class="{ spin: sync.uiState === 'syncing' }" />

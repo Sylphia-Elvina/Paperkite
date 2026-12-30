@@ -6,7 +6,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PaperkiteError, PaperkiteResult};
-use crate::models::sync::{DeviceInfo, SyncManifest};
+use crate::models::sync::{DeviceInfo, SyncFileEntry, SyncManifest};
 use crate::models::{default_schema_version, Extensions, SCHEMA_VERSION};
 use crate::storage::{atomic_write_json, new_prefixed_id, read_json_file, WorkspaceStore};
 use crate::sync::credentials::{CredentialStore, SystemCredentialStore};
@@ -163,6 +163,10 @@ pub struct LocalSyncState {
     pub consecutive_failures: u32,
     #[serde(default)]
     pub next_retry_after: Option<DateTime<Utc>>,
+    /// Remote manifest entries captured when strict conflict copies were created,
+    /// keyed by conflict copy relative POSIX path, enabling exact offline baseline alignment.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_conflicts: BTreeMap<String, SyncFileEntry>,
     #[serde(default)]
     pub extensions: Extensions,
 }
@@ -182,6 +186,7 @@ impl Default for LocalSyncState {
             last_synced_at: None,
             consecutive_failures: 0,
             next_retry_after: None,
+            pending_conflicts: BTreeMap::new(),
             extensions: Extensions::new(),
         }
     }

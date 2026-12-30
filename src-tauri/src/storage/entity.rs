@@ -92,7 +92,10 @@ impl WorkspaceStore {
                     Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => {
                         return Err(err);
                     }
-                    Err(_) => None,
+                    Err(err) => {
+                        crate::storage::backup_corrupt_json_file(&path, "storage:entity", &err)?;
+                        None
+                    }
                 };
                 let created = existing.as_ref().map(|c| c.created_at).unwrap_or(now);
                 let ord = existing.as_ref().and_then(|c| c.order);

@@ -230,11 +230,13 @@ describe("SyncPreviewModal", () => {
     await flushPromises();
     expect(wrapper.find(".detail-state.error").text()).toContain("网络超时");
 
-    // Retry recovers detail
+    // Retry recovers detail and displays semantic diff legend labels (M10)
     await wrapper.find(".detail-state.error button").trigger("click");
     await flushPromises();
     expect(loadSpy).toHaveBeenCalledTimes(2);
     expect(wrapper.find(".diff-degraded-banner").exists()).toBe(true);
+    expect(wrapper.find(".diff-legend").text()).toContain("本地当前");
+    expect(wrapper.find(".diff-legend").text()).toContain("云端待写入");
 
     // Fold button exists and expands unchanged lines
     const foldBtn = wrapper.find(".diff-fold");

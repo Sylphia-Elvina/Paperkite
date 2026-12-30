@@ -5,6 +5,7 @@ import { formatErrorMessage } from "@/utils/error";
 import type {
   ClearRemoteSyncResult,
   ConflictItem,
+  ConflictResolutionChoice,
   ExportPendingSyncZipResult,
   PendingSyncItemDetail,
   PendingSyncSummary,
@@ -44,6 +45,17 @@ export function isSyncPlanStaleError(err: unknown): boolean {
   }
   const msg = formatErrorMessage(err, "");
   return msg.includes("SYNC_PLAN_STALE") || msg.includes("Sync plan stale");
+}
+
+export function isSyncConflictsPendingError(err: unknown): boolean {
+  if (typeof err === "object" && err !== null) {
+    const code = (err as { code?: unknown }).code;
+    if (code === "SYNC_CONFLICTS_PENDING") {
+      return true;
+    }
+  }
+  const msg = formatErrorMessage(err, "");
+  return msg.includes("SYNC_CONFLICTS_PENDING") || msg.includes("未解决的同步冲突");
 }
 
 export const useSyncStore = defineStore("sync", () => {
@@ -89,7 +101,8 @@ export const useSyncStore = defineStore("sync", () => {
     ),
   );
 
-  const conflictCount = computed(() => conflicts.value.length);
+  const conflictCount = computed(() => status.value?.conflictCount ?? conflicts.value.length);
+  const hasUnresolvedConflicts = computed(() => conflictCount.value > 0);
   const hasPendingPull = computed(() => Boolean(pendingPlan.value && pendingPlan.value.items.length > 0));
   const pendingPullCount = computed(() => pendingPlan.value?.items.length ?? 0);
 
@@ -103,8 +116,8 @@ export const useSyncStore = defineStore("sync", () => {
     ) {
       return "unconfigured";
     }
+    if (conflictCount.value > 0) return "conflict";
     if (hasPendingPull.value) return "pending_pull";
-    if (conflicts.value.length > 0) return "conflict";
     if (lastError.value) {
       if (lastError.value.includes("限流") || lastError.value.includes("退避")) {
         return "backoff";
@@ -134,17 +147,15 @@ export const useSyncStore = defineStore("sync", () => {
   async function init() {
     if (!isTauriRuntime()) return;
     try {
-      const [cfg, st, cf] = await Promise.all([
-        api.getSyncConfig(),
-        api.getSyncStatus(),
-        api.listConflicts(),
-      ]);
+      const [cfg, st] = await Promise.all([api.getSyncConfig(), api.getSyncStatus()]);
       config.value = cfg;
       status.value = st;
-      conflicts.value = cf;
+      if (st.conflictCount === 0) {
+        conflicts.value = [];
+      }
       lastSyncedAt.value = st.lastSyncedAt ?? cfg.lastSyncedAt;
 
-      if (cfg.enabled && cfg.autoSync && cfg.hasPassword) {
+      if (cfg.enabled && cfg.autoSync && cfg.hasPassword && st.conflictCount === 0) {
         void triggerSync(false, "startup");
       }
     } catch (err) {
@@ -155,13 +166,32 @@ export const useSyncStore = defineStore("sync", () => {
   async function refreshStatusAndConflicts() {
     if (!isTauriRuntime()) return;
     try {
-      const [st, cf] = await Promise.all([api.getSyncStatus(), api.listConflicts()]);
+      const st = await api.getSyncStatus();
       status.value = st;
-      conflicts.value = cf;
+      if (st.conflictCount === 0) {
+        conflicts.value = [];
+      }
       lastSyncedAt.value = st.lastSyncedAt ?? lastSyncedAt.value;
     } catch {
       // Non-fatal background refresh
     }
+  }
+
+  async function loadConflicts(bookId?: string | null): Promise<ConflictItem[]> {
+    if (!isTauriRuntime()) {
+      return conflicts.value;
+    }
+    const list = await api.listConflicts(bookId ?? null);
+    if (!bookId) {
+      conflicts.value = list;
+      if (status.value) {
+        status.value = {
+          ...status.value,
+          conflictCount: list.length,
+        };
+      }
+    }
+    return list;
   }
 
   function clearDebounceTimer() {
@@ -195,7 +225,7 @@ export const useSyncStore = defineStore("sync", () => {
     if (!isTauriRuntime()) return;
     const cfg = config.value;
     if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
-    if (hasPendingPull.value) return;
+    if (hasPendingPull.value || hasUnresolvedConflicts.value) return;
 
     // Respect user's "sync while typing" sub-toggle: when disabled, typing only marks dirty
     // and defers cloud push until leaving the chapter/book or exiting the app.
@@ -213,7 +243,7 @@ export const useSyncStore = defineStore("sync", () => {
   function scheduleAutoSync(immediate = false) {
     if (!isTauriRuntime()) return;
     if (autoSyncPauseDepth.value > 0) return;
-    if (hasPendingPull.value) return;
+    if (hasPendingPull.value || hasUnresolvedConflicts.value) return;
     const cfg = config.value;
     if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
     if (!dirtySinceLastSync.value) return;
@@ -238,7 +268,8 @@ export const useSyncStore = defineStore("sync", () => {
         latestCfg.autoSync &&
         latestCfg.hasPassword &&
         dirtySinceLastSync.value &&
-        !hasPendingPull.value
+        !hasPendingPull.value &&
+        !hasUnresolvedConflicts.value
       ) {
         void triggerSync(false, "auto");
       }
@@ -260,6 +291,14 @@ export const useSyncStore = defineStore("sync", () => {
   ): Promise<SyncReport | null> {
     if (!isTauriRuntime()) return null;
     if (syncing.value || inFlightSyncPromise) return null;
+    if (hasUnresolvedConflicts.value) {
+      if (force) {
+        throw new Error(
+          `当前有 ${conflictCount.value} 处未解决的同步冲突，请先在冲突窗口完成二选一后再同步`,
+        );
+      }
+      return null;
+    }
     if (!isConfigured.value && !force) return null;
     if (!force && origin === "auto" && (!config.value?.autoSync || !config.value?.hasPassword)) {
       return null;
@@ -322,6 +361,9 @@ export const useSyncStore = defineStore("sync", () => {
         lastRunFailed = true;
         lastError.value = formatErr(err);
         await refreshStatusAndConflicts();
+        if (isSyncConflictsPendingError(err)) {
+          void loadConflicts().catch(() => {});
+        }
         if (force) {
           throw err;
         }
@@ -331,6 +373,7 @@ export const useSyncStore = defineStore("sync", () => {
         inFlightSyncPromise = null;
         if (
           !hasPendingPull.value &&
+          !hasUnresolvedConflicts.value &&
           autoSyncPauseDepth.value === 0 &&
           localChangeVersion.value > syncedVersion.value &&
           config.value?.enabled &&
@@ -369,6 +412,11 @@ export const useSyncStore = defineStore("sync", () => {
   }
 
   async function commitPendingPlan(): Promise<CommitPendingPlanResult> {
+    if (hasUnresolvedConflicts.value) {
+      throw new Error(
+        `当前有 ${conflictCount.value} 处未解决的同步冲突，请先在冲突窗口完成二选一后再继续同步`,
+      );
+    }
     const plan = pendingPlan.value;
     if (!plan) {
       return { status: "stale", message: "待确认的同步预览计划已失效" };
@@ -407,6 +455,9 @@ export const useSyncStore = defineStore("sync", () => {
         }
         lastError.value = formatErr(err);
         await refreshStatusAndConflicts();
+        if (isSyncConflictsPendingError(err)) {
+          void loadConflicts().catch(() => {});
+        }
         throw err;
       } finally {
         syncing.value = false;
@@ -422,6 +473,11 @@ export const useSyncStore = defineStore("sync", () => {
     | { status: "refreshed"; summary: PendingSyncSummary }
     | { status: "completed"; report: SyncReport }
   > {
+    if (hasUnresolvedConflicts.value) {
+      throw new Error(
+        `当前有 ${conflictCount.value} 处未解决的同步冲突，请先在冲突窗口完成二选一后再继续同步`,
+      );
+    }
     if (syncing.value || inFlightSyncPromise) {
       throw new Error("当前已有同步任务正在执行，请稍后再试");
     }
@@ -467,6 +523,9 @@ export const useSyncStore = defineStore("sync", () => {
       } catch (err) {
         lastError.value = formatErr(err);
         await refreshStatusAndConflicts();
+        if (isSyncConflictsPendingError(err)) {
+          void loadConflicts().catch(() => {});
+        }
         throw err;
       } finally {
         syncing.value = false;
@@ -533,6 +592,7 @@ export const useSyncStore = defineStore("sync", () => {
     if (!isTauriRuntime()) return;
     const cfg = config.value;
     if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
+    if (hasUnresolvedConflicts.value) return;
     if (!dirtySinceLastSync.value && !inFlightSyncPromise) return;
 
     const deadline = Date.now() + timeoutMs;
@@ -558,19 +618,72 @@ export const useSyncStore = defineStore("sync", () => {
     }
   }
 
-  async function resolveConflict(conflictId: string, resolvedContent: string) {
-    await api.resolveConflict(conflictId, resolvedContent);
+  function removeResolvedConflictLocally(conflictId: string) {
+    const hadItem = conflicts.value.some((c) => c.id === conflictId);
+    conflicts.value = conflicts.value.filter((c) => c.id !== conflictId);
+    if (status.value) {
+      const nextCount = hadItem
+        ? conflicts.value.length
+        : Math.max(0, status.value.conflictCount - 1);
+      status.value = {
+        ...status.value,
+        conflictCount: nextCount,
+      };
+    }
+  }
+
+  async function resolveConflict(conflictId: string, choice: ConflictResolutionChoice) {
+    await api.resolveConflict(conflictId, choice);
     localChangeVersion.value += 1;
-    await refreshStatusAndConflicts();
-    if (afterRemoteChangeCb) {
+    // M8: Immediately drop resolved item locally and isolate secondary refresh errors
+    // so `afterRemoteChangeCb` and caller completion always execute.
+    removeResolvedConflictLocally(conflictId);
+    try {
+      await refreshStatusAndConflicts();
+      await loadConflicts();
+    } catch {
+      // Non-fatal: local optimistic removal already reflects the committed backend mutation.
+    }
+    // M9: Only reload full workspace when adopting remote overwrote local files;
+    // adopting local leaves local primary files untouched (caller refreshes tree badges only).
+    if (choice === "remote" && afterRemoteChangeCb) {
       await afterRemoteChangeCb();
     }
-    scheduleAutoSync(true);
   }
 
   async function discardConflict(conflictId: string) {
     await api.discardConflict(conflictId);
-    await refreshStatusAndConflicts();
+    removeResolvedConflictLocally(conflictId);
+    try {
+      await refreshStatusAndConflicts();
+      await loadConflicts();
+    } catch {
+      // Non-fatal: local optimistic removal already reflects the committed backend mutation.
+    }
+  }
+
+  /**
+   * Called once the conflict modal closes after clearing the last conflict:
+   * - If auto-sync is enabled, triggers an immediate background sync (bypassing debounce/minInterval,
+   *   still respecting backend 429 backoff) to push local resolutions to cloud.
+   * - If manual-only mode is enabled, does not connect automatically and lets the caller toast.
+   */
+  function triggerSyncAfterConflictsCleared(): "auto_triggered" | "manual_ready" | "noop" {
+    if (hasUnresolvedConflicts.value || hasPendingPull.value || autoSyncPauseDepth.value > 0) {
+      return "noop";
+    }
+    const cfg = config.value;
+    if (!cfg || !cfg.enabled || !cfg.hasPassword) {
+      return "noop";
+    }
+    if (cfg.autoSync) {
+      if (isTauriRuntime()) {
+        clearDebounceTimer();
+        void triggerSync(false, "auto");
+      }
+      return "auto_triggered";
+    }
+    return "manual_ready";
   }
 
   async function resetSyncBaseline() {
@@ -612,14 +725,12 @@ export const useSyncStore = defineStore("sync", () => {
     showPreviewModal.value = false;
     lastSyncedAt.value = null;
     lastError.value = null;
-    const [cfg, st, cf] = await Promise.all([
-      api.getSyncConfig(),
-      api.getSyncStatus(),
-      api.listConflicts(),
-    ]);
+    const [cfg, st] = await Promise.all([api.getSyncConfig(), api.getSyncStatus()]);
     config.value = cfg;
     status.value = st;
-    conflicts.value = cf;
+    if (st.conflictCount === 0) {
+      conflicts.value = [];
+    }
     return result;
   }
 
@@ -631,12 +742,14 @@ export const useSyncStore = defineStore("sync", () => {
     }
   }
 
-  function resumeAutoSync() {
+  function resumeAutoSync(options?: { skipSchedule?: boolean }) {
     if (autoSyncPauseDepth.value <= 0) return;
     autoSyncPauseDepth.value -= 1;
+    if (options?.skipSchedule) return;
     if (
       autoSyncPauseDepth.value === 0 &&
       !hasPendingPull.value &&
+      !hasUnresolvedConflicts.value &&
       dirtySinceLastSync.value &&
       config.value?.enabled &&
       config.value?.autoSync &&
@@ -676,11 +789,13 @@ export const useSyncStore = defineStore("sync", () => {
     hasSavedTarget,
     isConfigured,
     conflictCount,
+    hasUnresolvedConflicts,
     uiState,
     setBeforeSyncFlushCallback,
     setAfterRemoteChangeCallback,
     init,
     refreshStatusAndConflicts,
+    loadConflicts,
     saveConfig,
     testConnection,
     notifyLocalChange,
@@ -695,6 +810,7 @@ export const useSyncStore = defineStore("sync", () => {
     syncBeforeLeave,
     resolveConflict,
     discardConflict,
+    triggerSyncAfterConflictsCleared,
     resetSyncBaseline,
     pruneRemoteBlobs,
     getRemoteStorageUsage,

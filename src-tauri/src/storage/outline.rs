@@ -214,6 +214,11 @@ impl WorkspaceStore {
         let book = {
             let book_lock = self.book_mutex(book_id)?;
             let _guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+            crate::sync::conflict::ensure_no_conflict_for_paths(
+                self.root(),
+                &[format!("books/{book_id}/outlines/book_{outline_id}.md")],
+                "该作品总纲",
+            )?;
             let mut book = self.get_book_tree(book_id)?;
             let orig_len = book.book_outlines.len();
             book.book_outlines.retain(|o| o.id != outline_id);

@@ -16,7 +16,7 @@ export function getSyncStatusTooltip(params: SyncTooltipParams): string {
     return `检测到 ${params.pendingPullCount} 项云端更新待确认，点击预览差异后再决定是否写入本机`;
   }
   if (params.uiState === "conflict") {
-    return `存在 ${params.conflictCount} 处双端编辑冲突，点击打开左右 Diff 合并视图`;
+    return `存在 ${params.conflictCount} 处未解决同步冲突（同步已暂停），点击查看本地与云端差异并二选一`;
   }
   if (params.lastError) {
     return `WebDAV 提示：${params.lastError}（点击重试或前往「我的 → WebDAV 云同步」排查）`;

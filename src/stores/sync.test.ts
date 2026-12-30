@@ -19,6 +19,7 @@ const apiMocks = vi.hoisted(() => ({
   exportPendingSyncZip: vi.fn(),
   cancelSyncPlan: vi.fn(),
   resolveConflict: vi.fn(),
+  discardConflict: vi.fn(),
   resetSyncBaseline: vi.fn(),
   saveSyncConfig: vi.fn(),
   testSyncConnection: vi.fn(),
@@ -489,7 +490,6 @@ describe("useSyncStore version tracking, preview confirmation & syncBeforeLeave"
     // Enter manual cooldown to confirm clearRemoteSyncData resets cooldown state as well
     apiMocks.prepareSyncPlan.mockResolvedValueOnce(makeCompletedOutcome(1));
     apiMocks.getSyncStatus.mockResolvedValueOnce(makeStatus());
-    apiMocks.listConflicts.mockResolvedValueOnce([]);
     await sync.triggerSync(true);
     expect(sync.manualCooldownActive).toBe(true);
 
@@ -508,7 +508,6 @@ describe("useSyncStore version tracking, preview confirmation & syncBeforeLeave"
     });
     apiMocks.getSyncConfig.mockResolvedValueOnce(disabledCfg);
     apiMocks.getSyncStatus.mockResolvedValueOnce(disabledStatus);
-    apiMocks.listConflicts.mockResolvedValueOnce([]);
 
     const res = await sync.clearRemoteSyncData();
     expect(res.remotePath).toBe("Paperkite");
@@ -546,7 +545,6 @@ describe("useSyncStore version tracking, preview confirmation & syncBeforeLeave"
     const manualCfg = { ...makeConfig(), autoSync: false };
     apiMocks.saveSyncConfig.mockResolvedValueOnce(manualCfg);
     apiMocks.getSyncStatus.mockResolvedValueOnce(makeStatus());
-    apiMocks.listConflicts.mockResolvedValueOnce([]);
 
     await sync.saveConfig({
       enabled: true,
@@ -702,5 +700,213 @@ describe("useSyncStore version tracking, preview confirmation & syncBeforeLeave"
     const afterErr = await sync.triggerSync(true, "manual");
     expect(afterErr?.rev).toBe(9);
     sync.clearScheduledSync();
+  });
+
+  it("loads conflicts lazily (P2-6): init and refreshStatusAndConflicts never call listConflicts", async () => {
+    const sync = useSyncStore();
+    const conflictItem = {
+      id: "cf_lazy",
+      targetPath: "books/bk_1/chapters/ch_1.txt",
+      kind: "chapter" as const,
+      bookId: "bk_1",
+      bookTitle: "测试作品",
+      chapterId: "ch_1",
+      chapterTitle: "第一章",
+      conflictFileName: "ch_1.conflict.txt",
+      createdAt: "2026-12-28T00:00:00Z",
+      currentContent: "本地",
+      conflictContent: "云端",
+      currentWordCount: 2,
+      conflictWordCount: 2,
+    };
+
+    apiMocks.getSyncConfig.mockResolvedValueOnce({ ...makeConfig(), autoSync: false });
+    apiMocks.getSyncStatus.mockResolvedValueOnce({ ...makeStatus(), conflictCount: 1 });
+
+    await sync.init();
+    expect(apiMocks.listConflicts).not.toHaveBeenCalled();
+    expect(sync.conflictCount).toBe(1);
+    expect(sync.hasUnresolvedConflicts).toBe(true);
+    expect(sync.conflicts).toHaveLength(0);
+
+    // Background status refresh also skips listConflicts
+    apiMocks.getSyncStatus.mockResolvedValueOnce({ ...makeStatus(), conflictCount: 2 });
+    await sync.refreshStatusAndConflicts();
+    expect(apiMocks.listConflicts).not.toHaveBeenCalled();
+    expect(sync.conflictCount).toBe(2);
+
+    // Only loadConflicts hits IPC and syncs conflicts + status.conflictCount
+    apiMocks.listConflicts.mockResolvedValueOnce([conflictItem]);
+    const list = await sync.loadConflicts();
+    expect(apiMocks.listConflicts).toHaveBeenCalledWith(null);
+    expect(list).toHaveLength(1);
+    expect(sync.conflicts).toHaveLength(1);
+    expect(sync.conflictCount).toBe(1);
+
+    // Scoped loadConflicts(bookId) does not overwrite global list/count
+    apiMocks.listConflicts.mockResolvedValueOnce([]);
+    const scoped = await sync.loadConflicts("bk_other");
+    expect(apiMocks.listConflicts).toHaveBeenLastCalledWith("bk_other");
+    expect(scoped).toHaveLength(0);
+    expect(sync.conflicts).toHaveLength(1);
+    expect(sync.conflictCount).toBe(1);
+
+    // When status drops to 0, refresh clears cached conflicts without calling listConflicts
+    apiMocks.getSyncStatus.mockResolvedValueOnce({ ...makeStatus(), conflictCount: 0 });
+    await sync.refreshStatusAndConflicts();
+    expect(apiMocks.listConflicts).toHaveBeenCalledTimes(2);
+    expect(sync.conflicts).toHaveLength(0);
+    expect(sync.conflictCount).toBe(0);
+  });
+
+  it("freezes all sync paths while unresolved conflicts exist", async () => {
+    const sync = useSyncStore();
+    apiMocks.getSyncConfig.mockResolvedValueOnce(makeConfig());
+    apiMocks.getSyncStatus.mockResolvedValueOnce({ ...makeStatus(), conflictCount: 1 });
+
+    // init() does not trigger startup sync
+    await sync.init();
+    expect(sync.hasUnresolvedConflicts).toBe(true);
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // notifyLocalChange / scheduleAutoSync / resumeAutoSync never schedule timers
+    sync.notifyLocalChange("typing");
+    sync.notifyLocalChange("leave");
+    sync.notifyLocalChange("other");
+    sync.scheduleAutoSync(true);
+    sync.pauseAutoSync();
+    sync.resumeAutoSync();
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // syncBeforeLeave skips immediately
+    await sync.syncBeforeLeave(5000);
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // Auto trigger returns null silently
+    const autoRes = await sync.triggerSync(false, "auto");
+    expect(autoRes).toBeNull();
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // Manual trigger rejects with clear conflict-blocking error
+    await expect(sync.triggerSync(true, "manual")).rejects.toThrow("未解决的同步冲突");
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+  });
+
+  it("forwards resolveConflict choice enum, refreshes state/callbacks, and routes triggerSyncAfterConflictsCleared", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.status = { ...makeStatus(), conflictCount: 1 };
+    const reloadSpy = vi.fn().mockResolvedValue(undefined);
+    sync.setAfterRemoteChangeCallback(reloadSpy);
+
+    apiMocks.resolveConflict.mockResolvedValueOnce(undefined);
+    apiMocks.getSyncStatus.mockResolvedValueOnce({ ...makeStatus(), conflictCount: 0 });
+    apiMocks.listConflicts.mockResolvedValueOnce([]);
+
+    await sync.resolveConflict("cf_1", "local");
+    expect(apiMocks.resolveConflict).toHaveBeenCalledWith("cf_1", "local");
+    expect(apiMocks.getSyncStatus).toHaveBeenCalledTimes(1);
+    expect(apiMocks.listConflicts).toHaveBeenCalledWith(null);
+    // M9: Local resolution keeps local files untouched and does NOT invoke full reloadAfterSync
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(sync.dirtySinceLastSync).toBe(true);
+    expect(sync.conflictCount).toBe(0);
+
+    // Remote resolution invokes afterRemoteChangeCb
+    apiMocks.resolveConflict.mockResolvedValueOnce(undefined);
+    apiMocks.getSyncStatus.mockResolvedValueOnce({ ...makeStatus(), conflictCount: 0 });
+    apiMocks.listConflicts.mockResolvedValueOnce([]);
+    await sync.resolveConflict("cf_2", "remote");
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    // 1. noop when conflicts still remain
+    sync.status = { ...makeStatus(), conflictCount: 1 };
+    expect(sync.triggerSyncAfterConflictsCleared()).toBe("noop");
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // 2. noop when autoSync pause depth > 0
+    sync.status = { ...makeStatus(), conflictCount: 0 };
+    sync.pauseAutoSync();
+    expect(sync.triggerSyncAfterConflictsCleared()).toBe("noop");
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+    sync.resumeAutoSync();
+    sync.clearScheduledSync();
+
+    // 3. manual-only mode -> returns manual_ready without network call
+    sync.config = { ...makeConfig(), autoSync: false };
+    expect(sync.triggerSyncAfterConflictsCleared()).toBe("manual_ready");
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // 4. auto-sync enabled -> immediately triggers prepareSyncPlan(false, false) and returns auto_triggered
+    sync.config = { ...makeConfig(), autoSync: true };
+    apiMocks.prepareSyncPlan.mockResolvedValueOnce(makeCompletedOutcome(10));
+    apiMocks.getSyncStatus.mockResolvedValueOnce({ ...makeStatus(), conflictCount: 0 });
+    expect(sync.triggerSyncAfterConflictsCleared()).toBe("auto_triggered");
+    await vi.waitFor(() => {
+      expect(apiMocks.prepareSyncPlan).toHaveBeenCalledTimes(1);
+    });
+    expect(apiMocks.prepareSyncPlan).toHaveBeenCalledWith(false, false);
+
+    // 5. discardConflict refreshes status and list without marking dirty
+    apiMocks.discardConflict.mockResolvedValueOnce(undefined);
+    apiMocks.getSyncStatus.mockResolvedValueOnce({ ...makeStatus(), conflictCount: 0 });
+    apiMocks.listConflicts.mockResolvedValueOnce([]);
+    await sync.discardConflict("cf_orphan");
+    expect(apiMocks.discardConflict).toHaveBeenCalledWith("cf_orphan");
+    expect(apiMocks.listConflicts).toHaveBeenLastCalledWith(null);
+    sync.clearScheduledSync();
+  });
+
+  it("isolates secondary listConflicts failure after resolveConflict/discardConflict (M8), prioritizes conflict uiState (M7), and guards commitPendingPlan (L4)", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.status = { ...makeStatus(), conflictCount: 2, hasPendingPull: true, pendingPullCount: 1 };
+    sync.pendingPlan = makePendingSummary("sp_conflict_prio");
+    sync.conflicts = [
+      { id: "cf_a" } as never,
+      { id: "cf_b" } as never,
+    ];
+    const reloadSpy = vi.fn().mockResolvedValue(undefined);
+    sync.setAfterRemoteChangeCallback(reloadSpy);
+
+    // M7: conflict takes priority over pending_pull in uiState
+    expect(sync.uiState).toBe("conflict");
+
+    // L4: commitPendingPlan & refreshPendingPlanAfterStale block while conflicts exist
+    await expect(sync.commitPendingPlan()).rejects.toThrow("未解决的同步冲突");
+    await expect(sync.refreshPendingPlanAfterStale()).rejects.toThrow("未解决的同步冲突");
+    expect(apiMocks.commitSyncPlan).not.toHaveBeenCalled();
+
+    // M8: resolveConflict IPC succeeds, but subsequent loadConflicts rejects -> item is still dropped & reloadSpy still runs!
+    apiMocks.resolveConflict.mockResolvedValueOnce(undefined);
+    apiMocks.getSyncStatus.mockRejectedValueOnce(new Error("status io err"));
+    apiMocks.listConflicts.mockRejectedValueOnce(new Error("list io err"));
+    await sync.resolveConflict("cf_a", "remote");
+    expect(sync.conflicts.map((c) => c.id)).toEqual(["cf_b"]);
+    expect(sync.conflictCount).toBe(1);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    // M8: discardConflict IPC succeeds, but subsequent loadConflicts rejects -> item is still dropped
+    apiMocks.discardConflict.mockResolvedValueOnce(undefined);
+    apiMocks.getSyncStatus.mockRejectedValueOnce(new Error("status io err"));
+    apiMocks.listConflicts.mockRejectedValueOnce(new Error("list io err"));
+    await sync.discardConflict("cf_b");
+    expect(sync.conflicts).toHaveLength(0);
+    expect(sync.conflictCount).toBe(0);
+    // Once conflicts reach 0, pending_pull surfaces again
+    expect(sync.uiState).toBe("pending_pull");
+
+    // L4: Backend SYNC_CONFLICTS_PENDING error refreshes conflict list on catch
+    apiMocks.commitSyncPlan.mockRejectedValueOnce({ code: "SYNC_CONFLICTS_PENDING", message: "存在未解决的同步冲突" });
+    apiMocks.getSyncStatus.mockResolvedValueOnce({ ...makeStatus(), conflictCount: 1 });
+    apiMocks.listConflicts.mockResolvedValueOnce([{ id: "cf_server" } as never]);
+    await expect(sync.commitPendingPlan()).rejects.toBeTruthy();
+    await vi.waitFor(() => {
+      expect(apiMocks.listConflicts).toHaveBeenCalledWith(null);
+    });
+    expect(sync.conflicts.map((c) => c.id)).toEqual(["cf_server"]);
   });
 });

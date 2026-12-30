@@ -29,7 +29,7 @@ const syncStatusText = computed(() => {
     case "synced":
       return `${syncTimePrefix.value}已同步`;
     case "conflict":
-      return `${sync.conflictCount} 处冲突待合并`;
+      return `${sync.conflictCount} 处冲突待处理`;
     case "backoff":
       return "限流退避中";
     case "offline":

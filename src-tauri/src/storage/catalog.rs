@@ -175,6 +175,25 @@ impl WorkspaceStore {
                 return Err(PaperkiteError::NotFound(format!("volume {volume_id}")));
             }
 
+            let mut guarded_paths = vec![format!("books/{book_id}/outlines/vol_{volume_id}.md")];
+            if delete_chapters {
+                for ch in &book.chapters {
+                    if ch.volume_id.as_deref() == Some(volume_id) {
+                        guarded_paths.push(format!("books/{book_id}/chapters/{}.txt", ch.id));
+                        guarded_paths.push(format!("books/{book_id}/outlines/chap_{}.md", ch.id));
+                    }
+                }
+            }
+            crate::sync::conflict::ensure_no_conflict_for_paths(
+                self.root(),
+                &guarded_paths,
+                if delete_chapters {
+                    "该分卷或其下章节"
+                } else {
+                    "该分卷卷纲"
+                },
+            )?;
+
             let mut staged_entries = Vec::new();
             let mut removed_words = 0usize;
             if delete_chapters {

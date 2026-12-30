@@ -5,7 +5,37 @@
 
 ---
 
-## 2026-12-30 — 本地防丢稿底座加固、编辑器与副编辑器收口、全局操作锁及组件测试补强（未发版）
+## 2026-12-30 — 本地防丢稿底座加固、编辑器与副编辑器收口、全局操作锁、WebDAV 严格冲突冻结、引擎一致性与第三批全面审查修复（未发版）
+
+### 架构重构与高/中/低危审查修复（第三批代码审查收口）
+- **同步路径强类型收口重构与分卷/卷纲双向联动（R0 / H1）**（`src-tauri/src/sync/{path_filter,linkage,conflict,engine,preview}.rs`）：
+  - 在 `path_filter.rs` 建立唯一边界解析入口 `parse_sync_path_target` / `parse_sync_text_doc_target` 及强类型 `SyncPathTarget` / `SyncTextDocTarget`（8 变体，含 `OutlineScope`）/ `SyncBinaryAssetTarget`，移除旧 `parse_outline_rel_path` 等散装字符串 helper，下游全量升级为穷尽 `match`（零 `_ =>` 通配），并固化全变体表驱动单测与静态守卫。
+  - `linkage.rs` 补齐 `preserved_volumes` 与 `OutlineScope::Volume` 双向保活（含分卷重排与确定性 `updated_at`），消除「有卷无卷纲」与「孤儿卷纲」；`preview.rs` 全面对齐 `engine.rs`（`reconciled_bytes` 透传预览详情与 ZIP、纯补传不误弹确认窗、后台 `skip_pull_if_pending` 联动预取、二进制资产 LWW 判定一致）。
+- **同步引擎 CAS/快照事务、损坏校验与 WebDAV 协议加固（H2 / M1–M5 / L5）**（`src-tauri/src/sync/{engine,webdav,mod}.rs`, `src-tauri/src/storage/mod.rs`）：
+  - Phase B 维护跨 `412` 重试的 `snapshotted` 去重集合且零写入 `.corrupt.*.bak`，将损坏本地 JSON 备份延后至 Phase D 锁内真正覆写/删除前；Case 2 本地上传前校验全部结构化 JSON 合法性防污染云端；Phase D 中途 I/O 失败保底持久化已落盘 `pending_conflicts`。
+  - `webdav.rs` 无 ETag 复检补齐远端消失中止、保留复检强 ETag 传入 `If-Match` 与 `remote_latest.rev.saturating_add(1) != manifest.rev` 严格校验；`record_server_date` 仅采信 2xx/207 响应；`get_remote_storage_usage_impl` 与 `prune_remote_blobs_impl` 共用时钟基准与 5 分钟未来偏差校验；缩小 `hash_cache` 持锁区间（网络 I/O 期间零持锁）并修复整数饱和加法与 `remove_sync_book_base` 错误处理。
+- **冲突源头禁删、元数据拒降级、逃生舱收口与多副本状态一致性（H3 / H4 / M6 / M7）**（`src-tauri/src/sync/{conflict,mod}.rs`, `src-tauri/src/storage/{trash,catalog,outline}.rs`）：
+  - 6 处删除入口（`move_book_to_trash`/`move_chapter_to_trash`/`delete_volume`/`delete_book_outline`/`move_entity_to_trash`/`move_note_to_trash`）接入统一冲突探测守卫，命中即返回 `SyncConflictsPending`；`conflict.rs` 复用 `verify_outline_target_exists` 统一目录校验；`resolve_conflict(Remote)` 为全部结构化元数据补齐 `schemaVersion` 拒降级、损坏留底与 `sync-bases` 更新；调整为先删副本再写 `sync-state.json` 且仅在同目标最后一份解决后推进 `base_manifest`；放弃坏云端副本不写 `.conflict.*.corrupt.*.bak`。
+  - `discard_conflict` 前后端统一收紧为仅 `!canAdoptLocal && !canAdoptRemote`（双侧死锁）放行，直接移除副本、不留暗 `.bak`、恒不推进 `base_manifest`；前后端统一将 `conflict` 状态优先级提升到 `pending_pull` 之前。
+- **前端冲突窗拆分瘦身、刷新收口与跨视图排版契约对齐（M8–M11 / L1–L4 / L6）**（`src/stores/sync.ts`, `src/composables/{useConflictMergeModal,useSyncPreviewModal}.ts`, `src/components/{ConflictMergeModal,SyncPreviewModal}.vue`, `src-tauri/src/sync/preview.rs`）：
+  - `sync.resolveConflict`/`discardConflict` 成功后立即乐观剔除条目并隔离二次刷新异常；`choice === "local"` 仅轻刷书目录树红点不重置编辑表单，`choice === "remote"` 以 `ws.reloadAfterSync()` 为单一刷新源移除弹窗内重复刷新；`commitPendingPlan`/`refreshPendingPlanAfterStale` 补齐冲突期前置拦截并消费 `isSyncConflictsPendingError`。
+  - 拆出 `useConflictMergeModal.ts` 将 `ConflictMergeModal.vue` 瘦身为清晰视图层；锁定 `operationLock.isLocked` 期间关窗，修正孤儿选云端快照 Toast 与顶部/F1 异常文案对称性，统一清零口径并避免卸载瞬时多余定时器；为 `SyncPreviewModal` 补传语义图例、清理 `useSyncPreviewModal.ts` 死代码，并对齐前后端 `entity`/`note`/`profile` 中文可读排版契约。
+
+### 新增与防丢稿加固（审计第三批：WebDAV 严格冲突冻结、新版二选一冲突窗与同步引擎一致性加固）
+- **P1-2 WebDAV 严格冲突冻结、冲突期全库暂停同步与离线精确基线对齐**（`src-tauri/src/error.rs`, `src-tauri/src/sync/{config,conflict,engine,mod}.rs`, `src-tauri/src/commands/sync.rs`, `src/types/models.ts`, `src/api/tauri.ts`, `src/stores/sync.ts`, `src/App.vue`, `src/components/lobby/{SettingsMePanel,settings/SettingsSyncPage,settings/SettingsSyncMaintenancePage}.vue`, `src/components/shell/DesktopStatusBar.vue`, `src/utils/syncStatusTooltip.ts`, `src/views/mobile/MobileChapterEditorView.vue`）：
+  - 移除文本/JSON 冲突分支的 LWW 时间戳覆写与自动上云逻辑：冲突时本地主文件一字不动，云端版本落盘为同毫秒防碰撞 `.conflict.remote.<ts>.*` 副本，云端 `sync-manifest.json` 保持原条目不变，并在 `.paperkite/sync-state.json` 的 `pending_conflicts` 中持久化对应云端 `SyncFileEntry`（本机 `base_manifest` 保持旧基线）。
+  - 新增 `PaperkiteError::SyncConflictsPending`（`SYNC_CONFLICTS_PENDING`），冲突未清空期间前后端统一暂停全库自动同步与手动同步（`trigger_sync` / `prepare_sync_plan` / `commit_sync_plan` 后端硬拦截，顶栏/底栏点击拉起冲突窗，设置页手动同步按钮禁用并引导处理，冲突解决与同步维护命令照常放行）；日常状态刷新移除 `list_conflicts` 全文读取，改消费 `SyncStatusSnapshot.conflictCount`，打开冲突窗时再按需调用 `loadConflicts()`，全部冲突窗入口于 `App.vue` 统一前置 `ws.flushPendingSaves()` 失败阻断。
+  - 将 `resolve_conflict` 接口收口为完整二选一枚举 `choice: "local" | "remote"`（彻底禁止前端提交任意拼接正文）；选「采用本地」将云端副本写入 `pre-conflict-resolve` 历史快照（设定卡与笔记自动转规范化快照格式）、删副本并离线精准对齐 `base_manifest`；选「采用云端」将本地旧稿写入历史快照后覆写主文件并对齐基线；`discard_conflict` 收紧为仅允许清理 `targetMissing` 孤儿或双侧均损坏的异常冲突（常规健康冲突硬拒绝）；全部冲突清空关窗后，自动同步模式立即发起后台同步推上云，手动模式解除冻结并 Toast 提示。
+- **P1-2 新版 D1/F1 冲突弹窗与公共单栏折叠 Diff / 中文可读排版原语**（`src/utils/{lineDiffRows,readableContent}.ts`, `src/components/common/UnifiedLineDiffViewer.vue`, `src/components/{ConflictMergeModal,SyncPreviewModal}.vue`, `src/composables/useSyncPreviewModal.ts`）：
+  - 抽离公共单栏红绿折叠行级 Diff 组件 `UnifiedLineDiffViewer` 与中文可读格式化器 `readableContent.ts`（覆盖设定卡 `entity`、笔记 `note`、作者名片 `profile`），`ConflictMergeModal` 与 `SyncPreviewModal` 共同接入。
+  - 冲突窗口重构为「本地 / 云端」（本地在左）完整二选一：默认 **D1 单栏红绿折叠 Diff**，支持 **F1 全文通读（桌面左右双栏 / 移动顶部 `[ 本地版本 | 云端版本 ]` 分段切换）**，移除按段采用、手改合并、导出 `.zip` 与常规丢弃按钮；异常冲突条目精准禁选坏侧、完好侧可一键救稿，仅孤儿或双损场景展示需二次确认的「清理异常冲突副本」脱困按钮。
+- **P0-1 / P0-2 / P1-8 / `pre-sync` 同步引擎事务与一致性加固**（`src-tauri/src/sync/{linkage,engine,preview}.rs`）：
+  - 新增 `sync/linkage.rs` 供 `engine.rs` 与 `preview.rs` 共用：先结合内存中书下任意子文件改动（章节/大纲/设定/笔记）计算 `workspace.json` 与 `book.json` 目标合并结果，双向保活整书与整章并补齐未改动子文件（本地缺失补拉、远端缺失补传），彻底消除整书部分复活清空与单章悬空目录。
+  - `engine.rs` 拆分为「内存规划 → `pre-sync` 严格预快照（fail-closed 禁吞错，移除冲突分支多余快照）→ 上传不可变 blob & `put_manifest` CAS 提交 → 成功后统一落盘本地、冲突副本、`PendingSyncBases::commit`（检查错误）与 `sync-state.json`」四阶段，`412` 重试或中途断网零污染本地盘。
+  - `PendingSyncPlan` 新增 `local_file_hashes`，`commit_sync_plan` 同时校验远端与本地哈希，本地预览后有改动同样返回 `SYNC_PLAN_STALE` 自动刷新预览。
+- **P2-2 ~ P2-6 协议与边界收尾保护**（`src-tauri/src/sync/{webdav,mod,preview,conflict}.rs`, `src-tauri/src/storage/{mod,entity,note}.rs`）：
+  - `webdav.rs` 识别弱 ETag (`W/`) 返回明确配置提示防无限 `412`，无 ETag 网盘在 `put_manifest` 前复检远端 `rev` 收窄盲写竞态，并捕获 HTTP `Date` 响应头供 `prune_remote_blobs` / `get_remote_storage_usage` 作为服务端基准时钟（检测到对象时间超前基准超 5 分钟中止清理防误删）。
+  - `cancel_sync_plan` 仅在 `plan_id` 匹配时关闭 `auto_sync` 并补齐 `mark_active()`；`clear_remote_sync_data` 在清空云端后即刻清理内存 `pending_plan`；`preview.rs` 将二进制封面/头像双端变更改标 `Modify` 对齐引擎 LWW；`save_entity` / `save_note` 遇到损坏旧 JSON（非高版本 `schemaVersion`）先留底 `<id>.json.corrupt.<ts>.bak`（不上传云端）并写告警日志再正常保存新内容。
 
 ### 新增与防丢稿加固（审计第二批：编辑器收口、左抽屉副编辑器与全局交互阻断）
 - **P1-1 双端章纲卡改只读预览与唯一大纲保存器收口**（`src/stores/workspace/useChapterDraft.ts`, `src/stores/workspace.ts`, `src/views/desktop/DesktopBookWorkspace.vue`, `src/views/mobile/MobileChapterEditorView.vue`, `src/composables/usePrivacyFocusArbitration.ts`）：
