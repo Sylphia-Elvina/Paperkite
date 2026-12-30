@@ -5,7 +5,16 @@
 
 ---
 
-## 2026-12-30 — 本地防丢稿底座加固、编辑器与副编辑器收口、全局操作锁、WebDAV 严格冲突冻结、引擎一致性与第三批全面审查修复（未发版）
+## 2026-12-31 — v1.5.1：本地防丢稿底座加固、设定卡可读快照、左抽屉副编辑器与 WebDAV 严格冲突冻结
+
+### 发版前最终跨批次终审修复（P0 / P1 / P2 全量收口）
+- **跨批次 P0 阻断项修复**（`src/composables/useSyncPreviewModal.ts`, `src-tauri/src/sync/conflict.rs`, `src/composables/useConflictMergeModal.ts`）：
+  - 修复 `SyncPreviewModal` 确认应用（含 stale 自动刷新）产生新冲突时，因在 `operationLock.endLock` 释放前同步调用 `onOpenConflicts` 导致被 `App.vue::openConflictMerger` 静默拦截的问题，改为解锁后再拉起冲突窗。
+  - 修复本地高版本 `schemaVersion` 主文件遇到合法旧版云端冲突副本时的死锁：`assess_conflict_health` 与 `list_conflicts` 识别本地 `UnsupportedSchemaVersion` 时同步将 `can_adopt_remote` 置为 `false`（禁降级覆写），自动放行双侧全禁逃生舱安全移除本地冲突副本而不触碰高版本主文件与基线。
+- **并发操作锁、同步暂停与数据安全边角收口**（`src-tauri/src/sync/{linkage,engine,preview,conflict}.rs`, `src-tauri/src/commands/sync.rs`, `src/App.vue`, `src/stores/{sync,workspace}.ts`, `src/composables/{useConflictMergeModal,useBatchFormatting}.ts`, `src/components/{ConflictMergeModal,workspace/BookSearchSidebar,workspace/EntityTabEditor,mobile/MobileLeftDrawer,mobile/MobileDrawerChapterPreview,lobby/SettingsMePanel,lobby/settings/SettingsAboutPage,lobby/settings/SettingsSyncServerPage}.vue`, `src/utils/readableContent.ts`）：
+  - `linkage.rs` 改用 `read_local_json_checked` 遇本地高版本 `schemaVersion` 直接中止同步；`engine.rs` 联动快速路径为已存在本地索引开启 `snapshot_before_overwrite` 走 Phase B 校验与 Phase D 损坏留底；多份同目标遗留冲突倒序解决时向剩余副本传递最高水位 `updated_at` 防基线倒退；采用云端 `BookMeta` 后同步更新 `workspace.json` 总字数。
+  - 冲突裁决与异常清理接入 `operationLock.runLocked` 防桌面关窗/快捷键打断；批量排版与批量替换配对接入 `sync.pauseAutoSync()` 且 `sync.ts` 定时器回调避让 `operationLock.isLocked`；移动端切后台与 `syncBeforeLeave` 避让 `operationLock` 与 `autoSyncPauseDepth`（Windows 更新前显式传 `{ ignoreAutoSyncPause: true }`）；桌面关窗 `flushPendingSaves()` 后复检 `operationLock` / `sync.syncing` 并避开冲突期闪烁。
+  - 新增 `ws.openMobileDetail()` 在移动端进入全屏详情页前统一刷盘并清空 `ws.currentChapterId`（退回章节栈帧时按盘重读防旧缓存），`MobileDrawerChapterPreview` 同步校验 `ui.mobileBookPage === "chapter"`；`EntityTabEditor` 补齐运行时切只读前置刷盘与 `extensions` 透传；对齐 `profile.json` 缺省/空串 `avatarPath` 前后端可读排版与设定卡中性降级文案；补齐批量替换总纲 Tab 标题刷新、空态关闭走 `handleRequestClose`、编辑资料忙态禁用等细节。
 
 ### 架构重构与高/中/低危审查修复（第三批代码审查收口）
 - **同步路径强类型收口重构与分卷/卷纲双向联动（R0 / H1）**（`src-tauri/src/sync/{path_filter,linkage,conflict,engine,preview}.rs`）：
@@ -25,7 +34,7 @@
 - **P1-2 WebDAV 严格冲突冻结、冲突期全库暂停同步与离线精确基线对齐**（`src-tauri/src/error.rs`, `src-tauri/src/sync/{config,conflict,engine,mod}.rs`, `src-tauri/src/commands/sync.rs`, `src/types/models.ts`, `src/api/tauri.ts`, `src/stores/sync.ts`, `src/App.vue`, `src/components/lobby/{SettingsMePanel,settings/SettingsSyncPage,settings/SettingsSyncMaintenancePage}.vue`, `src/components/shell/DesktopStatusBar.vue`, `src/utils/syncStatusTooltip.ts`, `src/views/mobile/MobileChapterEditorView.vue`）：
   - 移除文本/JSON 冲突分支的 LWW 时间戳覆写与自动上云逻辑：冲突时本地主文件一字不动，云端版本落盘为同毫秒防碰撞 `.conflict.remote.<ts>.*` 副本，云端 `sync-manifest.json` 保持原条目不变，并在 `.paperkite/sync-state.json` 的 `pending_conflicts` 中持久化对应云端 `SyncFileEntry`（本机 `base_manifest` 保持旧基线）。
   - 新增 `PaperkiteError::SyncConflictsPending`（`SYNC_CONFLICTS_PENDING`），冲突未清空期间前后端统一暂停全库自动同步与手动同步（`trigger_sync` / `prepare_sync_plan` / `commit_sync_plan` 后端硬拦截，顶栏/底栏点击拉起冲突窗，设置页手动同步按钮禁用并引导处理，冲突解决与同步维护命令照常放行）；日常状态刷新移除 `list_conflicts` 全文读取，改消费 `SyncStatusSnapshot.conflictCount`，打开冲突窗时再按需调用 `loadConflicts()`，全部冲突窗入口于 `App.vue` 统一前置 `ws.flushPendingSaves()` 失败阻断。
-  - 将 `resolve_conflict` 接口收口为完整二选一枚举 `choice: "local" | "remote"`（彻底禁止前端提交任意拼接正文）；选「采用本地」将云端副本写入 `pre-conflict-resolve` 历史快照（设定卡与笔记自动转规范化快照格式）、删副本并离线精准对齐 `base_manifest`；选「采用云端」将本地旧稿写入历史快照后覆写主文件并对齐基线；`discard_conflict` 收紧为仅允许清理 `targetMissing` 孤儿或双侧均损坏的异常冲突（常规健康冲突硬拒绝）；全部冲突清空关窗后，自动同步模式立即发起后台同步推上云，手动模式解除冻结并 Toast 提示。
+  - 将 `resolve_conflict` 接口收口为完整二选一枚举 `choice: "local" | "remote"`（彻底禁止前端提交任意拼接正文）；选「采用本地」将云端副本写入 `pre-conflict-resolve` 历史快照（设定卡与笔记自动转规范化快照格式）、删副本并离线精准对齐 `base_manifest`；选「采用云端」将本地旧稿写入历史快照后覆写主文件并对齐基线；`discard_conflict` 收紧为仅双侧均不可采用时放行清理（常规健康冲突硬拒绝）；全部冲突清空关窗后，自动同步模式立即发起后台同步推上云，手动模式解除冻结并 Toast 提示。
 - **P1-2 新版 D1/F1 冲突弹窗与公共单栏折叠 Diff / 中文可读排版原语**（`src/utils/{lineDiffRows,readableContent}.ts`, `src/components/common/UnifiedLineDiffViewer.vue`, `src/components/{ConflictMergeModal,SyncPreviewModal}.vue`, `src/composables/useSyncPreviewModal.ts`）：
   - 抽离公共单栏红绿折叠行级 Diff 组件 `UnifiedLineDiffViewer` 与中文可读格式化器 `readableContent.ts`（覆盖设定卡 `entity`、笔记 `note`、作者名片 `profile`），`ConflictMergeModal` 与 `SyncPreviewModal` 共同接入。
   - 冲突窗口重构为「本地 / 云端」（本地在左）完整二选一：默认 **D1 单栏红绿折叠 Diff**，支持 **F1 全文通读（桌面左右双栏 / 移动顶部 `[ 本地版本 | 云端版本 ]` 分段切换）**，移除按段采用、手改合并、导出 `.zip` 与常规丢弃按钮；异常冲突条目精准禁选坏侧、完好侧可一键救稿，仅孤儿或双损场景展示需二次确认的「清理异常冲突副本」脱困按钮。
