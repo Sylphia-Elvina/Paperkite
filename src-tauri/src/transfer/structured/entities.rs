@@ -4,6 +4,7 @@ use crate::error::PaperkiteResult;
 use crate::models::entity::{EntityCard, SummaryField};
 use crate::models::Extensions;
 use crate::storage::entity::SaveEntityInput;
+use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::{count_novel_words, WorkspaceStore};
 use crate::transfer::ImportConflictStrategy;
 use crate::util::normalize_line_endings;
@@ -207,21 +208,35 @@ pub fn execute_import_entities(
         &mut used_names,
         |item| &item.name,
         |id, name, item| {
-            let saved = store.save_entity(
-                book_id,
-                SaveEntityInput {
-                    id,
-                    name,
-                    icon: item.icon,
-                    aliases: item.aliases,
-                    highlight_enabled: item.highlight_enabled,
-                    color_token: item.color_token,
-                    summary_fields: item.summary_fields,
-                    detail_markdown: item.detail_markdown,
-                    tags: item.tags,
-                    extensions: Extensions::new(),
-                },
-            )?;
+            let input = SaveEntityInput {
+                id: id.clone(),
+                name,
+                icon: item.icon,
+                aliases: item.aliases,
+                highlight_enabled: item.highlight_enabled,
+                color_token: item.color_token,
+                summary_fields: item.summary_fields,
+                detail_markdown: item.detail_markdown,
+                tags: item.tags,
+                extensions: Extensions::new(),
+            };
+            if let Some(ref existing_id) = id {
+                let book_lock = store.book_mutex(book_id)?;
+                let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let prev_path = store.entity_path(book_id, existing_id)?;
+                let prev_card: EntityCard = crate::storage::read_json_file(&prev_path)?;
+                let prev_json = crate::storage::snapshot::entity_to_snapshot_json(&prev_card)?;
+                store.maybe_create_snapshot_for_target(
+                    book_id,
+                    &SnapshotTarget::entity(existing_id),
+                    &prev_json,
+                    true,
+                    "before_replace",
+                )?;
+                let saved = store.save_entity_locked(&guard, book_id, input, false)?;
+                return Ok(saved.id);
+            }
+            let saved = store.save_entity(book_id, input)?;
             Ok(saved.id)
         },
     )

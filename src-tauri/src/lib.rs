@@ -111,6 +111,8 @@ pub fn run() {
             commands::create_system_snapshot,
             commands::restore_snapshot,
             commands::delete_snapshot,
+            commands::get_snapshot_config,
+            commands::set_snapshot_config,
             commands::list_trash,
             commands::restore_trash_item,
             commands::purge_trash_item,

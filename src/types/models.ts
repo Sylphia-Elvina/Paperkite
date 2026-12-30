@@ -201,7 +201,12 @@ export interface SaveNoteInput {
   extensions?: Record<string, unknown>;
 }
 
-export type SnapshotTargetKind = "chapter" | "outline" | "note";
+export type SnapshotTargetKind = "chapter" | "outline" | "note" | "entity";
+
+export interface SnapshotConfig {
+  schemaVersion: number;
+  autoIntervalMins: number;
+}
 
 export interface SnapshotMeta {
   id: string;

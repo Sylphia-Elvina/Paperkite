@@ -46,6 +46,7 @@ const ctxMenu = useContextMenuStore();
 
 const chapterTitleDraft = ref("");
 const chapterEditorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
+const entityEditorRef = ref<InstanceType<typeof EntityTabEditor> | null>(null);
 const outlineEditorRef = ref<InstanceType<typeof OutlineTabEditor> | null>(null);
 const noteEditorRef = ref<InstanceType<typeof NoteTabEditor> | null>(null);
 const activeDocWordCount = ref(0);
@@ -232,12 +233,15 @@ const canFormatActiveDoc = computed(
     ws.activeTab?.kind === "note",
 );
 
-const canOpenActiveSnapshots = computed(
-  () =>
-    ws.activeTab?.kind === "chapter" ||
-    ws.activeTab?.kind === "outline" ||
-    ws.activeTab?.kind === "note",
-);
+const canOpenActiveSnapshots = computed(() => {
+  const tab = ws.activeTab;
+  if (!tab) return false;
+  if (tab.kind === "chapter" || tab.kind === "outline") return true;
+  if (tab.kind === "note" || tab.kind === "entity") {
+    return Boolean(tab.id && tab.id !== "new");
+  }
+  return false;
+});
 
 async function handleCopyActiveDoc() {
   const kind = ws.activeTab?.kind;
@@ -296,6 +300,11 @@ async function handleOpenActiveSnapshots() {
   }
   if (kind === "note") {
     const req = await noteEditorRef.value?.getSnapshotRequest();
+    if (req) emit("open-snapshots", req);
+    return;
+  }
+  if (kind === "entity") {
+    const req = await entityEditorRef.value?.getSnapshotRequest();
     if (req) emit("open-snapshots", req);
   }
 }
@@ -530,7 +539,9 @@ onBeforeUnmount(() => {
         <EntityTabEditor
           v-else-if="ws.activeTab?.kind === 'entity'"
           :key="ws.activeTab.instanceKey"
+          ref="entityEditorRef"
           :entity-id="ws.activeTab.id"
+          @open-snapshots="(req) => emit('open-snapshots', req)"
         />
 
         <OutlineTabEditor

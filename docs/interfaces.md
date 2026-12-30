@@ -17,7 +17,8 @@
 | `books/<bookId>/notes/<noteId>.json` | `NoteItem` (`src-tauri/src/models/note.rs`) | `schemaVersion`, `id`, `scope`（仅 `Book`）, `bookId`, `title`, `tags[]`, `order?`, `content`, `extensions` |
 | `books/<bookId>/stats/daily-stats.json` | `DailyStatsLog` (`src-tauri/src/models/stats.rs`) | `schemaVersion`, `entries[]` (`date`, `netWords`, `totalWords`, `activeSeconds`), `extensions` |
 | `books/<bookId>/**/*.conflict.<tag>.<ts>.*` | `ConflictItem` (`src-tauri/src/sync/conflict.rs`) | 同步冲突副本（不上传云端），保留较新版为主文件，附带 `targetMissing` 与 `readError` 标记，支持 Diff 合并或丢弃 |
-| `.paperkite/snapshots/<bookId>/{<chapterId>, outlines/<scopeKey>, notes/<noteId>}/{index.json, <snapId>.json.gz}` | `SnapshotIndex` / `SnapshotRecord` (`src-tauri/src/storage/snapshot.rs`) | 全文档（章节/大纲/笔记）本地快照：元信息索引 + gzip 压缩正文（兼容旧 `.json`），手动/自动双配额隔离 |
+| `.paperkite/snapshots/config.json` | `SnapshotConfig` (`src-tauri/src/storage/snapshot.rs`) | `schemaVersion`, `autoIntervalMins`（`0`/`1`/`3`/`5`/`10`/`15`/`30`，默认 `5`，`0` 仅关日常定时自动快照，仅本机） |
+| `.paperkite/snapshots/<bookId>/{<chapterId>, outlines/<scopeKey>, notes/<noteId>, entities/<entityId>}/{index.json, <snapId>.json.gz}` | `SnapshotIndex` / `SnapshotRecord` / `EntitySnapshotPayload` (`src-tauri/src/storage/snapshot.rs`) | 全文档（章节/大纲/笔记/设定卡）本地快照：元信息索引 + gzip 压缩正文（兼容旧 `.json`），手动/系统保护/自动三桶独立配额隔离与先提交索引后删旧文件 |
 | `trash/<trashId>/meta.json` | `TrashItem` (`src-tauri/src/storage/trash.rs`) | `schemaVersion`, `id`, `kind` (`Book`/`Chapter`/`Entity`/`Note`), `title`, `bookId?`, `deletedAt` |
 | `.paperkite/trash-config.json` | `TrashConfig` (`src-tauri/src/storage/trash.rs`) | `schemaVersion`, `autoPurgeDays`（`0`/`7`/`15`/`30`/`90`，默认 `30`，仅本机） |
 | `.paperkite/export-prefs.json` & `<appDataDir>/exports-staging/` | `ExportPrefs` (`src-tauri/src/transfer/staging.rs`) | `schemaVersion`, `lastExportDir?`（桌面端上次导出目录）与双端导出临时暂存目录（仅本机） |
@@ -40,9 +41,9 @@
 
 ---
 
-## 3. Tauri IPC Commands 清单（102 个）
+## 3. Tauri IPC Commands 清单（104 个）
 
-> 前端统一经 `src/api/tauri.ts` 调用；Rust 按业务域拆分在 `src-tauri/src/commands/*.rs` 并注册于 `src-tauri/src/lib.rs`（I/O、检索、同步与导入导出命令统一经 `async + spawn_blocking` 离主线程），命令边界统一记录错误日志并序列化为 `{ code, message }`。
+> 前端统一经 `src/api/tauri.ts` 调用；Rust 按业务域拆分在 `src-tauri/src/commands/*.rs` 并注册于 `src-tauri/src/lib.rs`（I/O、检索、同步与导入导出命令统一经 `async + spawn_blocking` 离主线程），命令边界统一记录错误日志并序列化为 `{ code, message }`；启动进入降级保护态时所有业务命令均由 `StartupHealth::ensure_healthy()` 硬拦截（返回 `STARTUP_DEGRADED`），仅放行启动诊断、索引重建、救援目录、日志、官方更新/外链与临时暂存清理相关命令。
 
 | 分组 | 命令名 | 职责摘要 |
 | :--- | :--- | :--- |
@@ -53,7 +54,7 @@
 | **Outline** | `create_book_outline`, `update_book_outline`, `delete_book_outline`, `reorder_book_outlines`, `read_outline`, `save_outline` | 多总纲 CRUD/排序及总纲 / 卷纲 / 章纲正文读写 |
 | **Entity** | `list_entities`, `save_entity`, `reorder_entities`, `delete_entity`, `find_entity_appearances` | 设定卡 CRUD/排序与全书出场章节反查 |
 | **Note** | `list_notes`, `save_note`, `reorder_notes`, `delete_note` | 本书独立笔记 CRUD（全局排序与标签分组） |
-| **Snapshot** | `list_snapshots`, `read_snapshot`, `create_manual_snapshot`, `create_system_snapshot`, `restore_snapshot`, `delete_snapshot` | 全文档快照列表、读取解压、手动/系统留档、恢复前兜底与单条删除 |
+| **Snapshot** | `list_snapshots`, `read_snapshot`, `create_manual_snapshot`, `create_system_snapshot`, `restore_snapshot`, `delete_snapshot`, `get_snapshot_config`, `set_snapshot_config` | 全文档（含设定卡）快照列表、读取解压、手动/系统留档、恢复前兜底、单条删除与本机自动备份间隔配置 |
 | **Trash** | `list_trash`, `restore_trash_item`, `purge_trash_item`, `empty_trash`, `get_trash_config`, `set_trash_config` | 软删除回收站查看/还原/清理与保留天数配置 |
 | **Search & Transfer** | `search_workspace`, `search_book`, `replace_in_book`, `preview_import_txt`, `execute_import_txt`, `import_txt_as_new_book`, `export_book`, `export_and_save`, `pick_import_file`, `preview_import_book_bundle`, `execute_import_book_bundle`, `preview_import_book_bundle_path`, `execute_import_book_bundle_path`, `discard_staged_import_file`, `preview_import_entities`, `execute_import_entities`, `preview_import_outlines`, `execute_import_outlines`, `preview_import_notes`, `execute_import_notes` | 全库/书内检索与批量替换、正则分章建书、双端原生路径流式导入导出（TXT/MD/整书 `.zip`）与结构化资料导入 |
 | **Sync & Conflict** | `get_sync_config`, `save_sync_config`, `test_sync_connection`, `trigger_sync`, `prepare_sync_plan`, `get_pending_sync_item_detail`, `commit_sync_plan`, `export_pending_sync_zip`, `cancel_sync_plan`, `get_sync_status`, `reset_sync_baseline`, `prune_remote_blobs`, `clear_remote_sync_data`, `get_remote_storage_usage`, `list_conflicts`, `resolve_conflict`, `discard_conflict` | WebDAV 配置与测试、两阶段增量同步预览/单条读取/确认应用（含 `SYNC_PLAN_STALE` 校验）/导出变更包/取消切回手动同步、状态查询、基线重置、宽限期清理历史对象与过期墓碑、保留根目录壳子的安全清空云端数据、只读 2 请求云端占用查询（返回 `RemoteStorageUsage`：`src-tauri/src/sync/mod.rs`，字段 `manifestExists`, `manifestBytes`, `totalBytes`, `totalObjects`, `activeBytes`, `activeObjects`, `staleBytes`, `staleObjects`, `prunableBytes`, `prunableObjects`, `graceHours`），以及冲突列表/解决/丢弃 |

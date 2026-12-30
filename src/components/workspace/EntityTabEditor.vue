@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ChevronRight, Eye, Pencil, Search, Trash2, Upload } from "@lucide/vue";
+import { ChevronRight, Eye, History, Pencil, Search, Trash2, Upload } from "@lucide/vue";
 import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
 import EntityArchivePreview from "@/components/workspace/entity/EntityArchivePreview.vue";
 import EntityEditForm from "@/components/workspace/entity/EntityEditForm.vue";
@@ -10,11 +10,10 @@ import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { EntityCard, SummaryField } from "@/types/models";
+import type { EntityCard, SnapshotModalRequest, SummaryField } from "@/types/models";
+import { entityCardToSnapshotJson } from "@/utils/entitySnapshot";
 import { formatErrorMessage } from "@/utils/error";
 import { computeOrderedTags } from "@/utils/tags";
-
-const AUTO_SAVE_DELAY_MS = 2000;
 
 const props = defineProps<{
   entityId: string;
@@ -24,6 +23,7 @@ const emit = defineEmits<{
   (e: "saved", id: string): void;
   (e: "deleted"): void;
   (e: "open-appearances", payload: { id: string; name: string }): void;
+  (e: "open-snapshots", request: SnapshotModalRequest): void;
 }>();
 
 const ui = useUiStore();
@@ -70,7 +70,7 @@ function hasSubstantialContent(): boolean {
 }
 
 const saver = useAutoSaveController({
-  delayMs: AUTO_SAVE_DELAY_MS,
+  delayMs: () => ui.autoSaveDelayMs,
   canSave: () => Boolean(ws.currentBook && !isDeleted && name.value.trim()),
   capture: () => ({
     wasNew: activeEntityId.value === null,
@@ -285,10 +285,65 @@ function handleBackdropClick() {
   editFormRef.value?.closeIconPicker();
 }
 
+async function buildSnapshotRequest(): Promise<SnapshotModalRequest | null> {
+  if (!ws.currentBook) return null;
+  if (saver.hasPending() || !activeEntityId.value) {
+    const ok = await saveNow();
+    if (!ok) return null;
+  }
+  const targetId = activeEntityId.value;
+  if (!targetId) {
+    ws.showToast("请先输入设定名称保存后再查看历史快照");
+    return null;
+  }
+  const bookId = ws.currentBook.id;
+  const currentCard = ws.entities.find((e) => e.id === targetId);
+  const currentContent = entityCardToSnapshotJson({
+    name: name.value.trim(),
+    icon: icon.value || "sparkles",
+    aliases: [...aliases.value],
+    highlightEnabled: highlightEnabled.value,
+    colorToken: colorToken.value,
+    summaryFields: summaryFields.value
+      .map((f) => ({ label: f.label.trim(), value: f.value.trim() }))
+      .filter((f) => f.label || f.value),
+    detailMarkdown: detailMarkdown.value,
+    tags: [...tags.value],
+    extensions: currentCard?.extensions ?? {},
+  });
+  return {
+    targetKind: "entity",
+    bookId,
+    targetId,
+    title: name.value.trim() || "未命名设定",
+    currentContent,
+    onRestored: async () => {
+      await ws.refreshEntities();
+      const refreshed = ws.entities.find((e) => e.id === targetId);
+      if (refreshed) {
+        ws.updateTabTitle(`entity:${targetId}`, refreshed.name);
+      }
+      launcher.notifyEntityRestored(targetId);
+      ws.notifyMutation();
+    },
+  };
+}
+
+async function triggerSnapshots(customHandler?: (req: SnapshotModalRequest) => void) {
+  const req = await buildSnapshotRequest();
+  if (!req) return;
+  if (customHandler) {
+    customHandler(req);
+  } else {
+    emit("open-snapshots", req);
+  }
+}
+
 function openMoreMenu(
   event: MouseEvent,
   options?: {
     extraLeadingItems?: ContextMenuEntry[];
+    onOpenSnapshots?: (req: SnapshotModalRequest) => void;
   },
 ) {
   editFormRef.value?.closeIconPicker();
@@ -307,6 +362,12 @@ function openMoreMenu(
       label: "查看出场章节",
       icon: Search,
       action: () => openAppearancesEntry(),
+    });
+    items.push({
+      id: "entity-snapshots",
+      label: "历史快照",
+      icon: History,
+      action: () => triggerSnapshots(options?.onOpenSnapshots),
     });
     items.push({
       id: "entity-export",
@@ -339,6 +400,7 @@ function openMoreMenu(
 defineExpose({
   openMoreMenu,
   flushSave: () => saveNow(),
+  getSnapshotRequest: buildSnapshotRequest,
 });
 
 async function handleDelete() {

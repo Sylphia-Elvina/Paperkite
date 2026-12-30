@@ -70,28 +70,44 @@ export function useBatchFormatting() {
           const rule = ui.typography.docFormatting.chapter;
           let changedCount = 0;
           let currentChapterNextContent: string | null = null;
+          let completed = false;
 
-          for (const ch of chapters) {
-            const doc = await api.readChapter(bookId, ch.id);
-            const next = formatDocumentContent(doc.content, rule);
-            if (next === doc.content) continue;
-            await api.createSystemSnapshot(bookId, ch.id, SYSTEM_SNAPSHOT_REASON, "chapter");
-            await api.saveChapter(bookId, ch.id, next, 0);
-            changedCount += 1;
-            if (ws.currentChapterId === ch.id) {
-              currentChapterNextContent = next;
+          try {
+            for (const ch of chapters) {
+              const doc = await api.readChapter(bookId, ch.id);
+              const next = formatDocumentContent(doc.content, rule);
+              if (next === doc.content) continue;
+              await api.createSystemSnapshot(bookId, ch.id, SYSTEM_SNAPSHOT_REASON, "chapter");
+              await api.saveChapter(bookId, ch.id, next, 0);
+              changedCount += 1;
+              if (ws.currentChapterId === ch.id) {
+                currentChapterNextContent = next;
+              }
+            }
+            completed = true;
+          } finally {
+            const isSameBook = ws.currentBook?.id === bookId;
+            if (isSameBook && currentChapterNextContent !== null) {
+              ws.applyRestoredChapterContent(currentChapterNextContent);
+            }
+            if (changedCount > 0) {
+              if (isSameBook) {
+                try {
+                  await ws.refreshCurrentBookTree();
+                } catch {
+                  // Keep original formatting error if partial refresh also fails
+                }
+              }
+              ws.notifyMutation();
             }
           }
 
-          if (currentChapterNextContent !== null) {
-            ws.applyRestoredChapterContent(currentChapterNextContent);
-          }
-          if (changedCount > 0) {
-            await ws.refreshCurrentBookTree();
-            ws.notifyMutation();
-            ws.showToast(`已完成排版，共整理 ${changedCount} 个章节`);
-          } else {
-            ws.showToast("全部章节排版均已规范，无需调整");
+          if (completed) {
+            if (changedCount > 0) {
+              ws.showToast(`已完成排版，共整理 ${changedCount} 个章节`);
+            } else {
+              ws.showToast("全部章节排版均已规范，无需调整");
+            }
           }
         },
       );
@@ -140,37 +156,49 @@ export function useBatchFormatting() {
           const rule = ui.typography.docFormatting.outline;
           let changedCount = 0;
           let currentChapterOutlineNext: { chapterId: string; content: string } | null = null;
+          let completed = false;
 
-          for (const scope of scopes) {
-            const doc = await api.readOutline(bookId, scope);
-            if (!doc.content) continue;
-            const next = formatDocumentContent(doc.content, rule);
-            if (next === doc.content) continue;
-            const targetId = outlineScopeToSnapshotTargetId(scope);
-            await api.createSystemSnapshot(bookId, targetId, SYSTEM_SNAPSHOT_REASON, "outline");
-            await api.saveOutline(bookId, scope, next);
-            changedCount += 1;
-            if ("chapter" in scope && ws.currentChapterId === scope.chapter.chapterId) {
-              currentChapterOutlineNext = {
-                chapterId: scope.chapter.chapterId,
-                content: next,
-              };
+          try {
+            for (const scope of scopes) {
+              const doc = await api.readOutline(bookId, scope);
+              if (!doc.content) continue;
+              const next = formatDocumentContent(doc.content, rule);
+              if (next === doc.content) continue;
+              const targetId = outlineScopeToSnapshotTargetId(scope);
+              await api.createSystemSnapshot(bookId, targetId, SYSTEM_SNAPSHOT_REASON, "outline");
+              await api.saveOutline(bookId, scope, next);
+              changedCount += 1;
+              if ("chapter" in scope && ws.currentChapterId === scope.chapter.chapterId) {
+                currentChapterOutlineNext = {
+                  chapterId: scope.chapter.chapterId,
+                  content: next,
+                };
+              }
+            }
+            completed = true;
+          } finally {
+            const isSameBook = ws.currentBook?.id === bookId;
+            if (isSameBook && currentChapterOutlineNext !== null) {
+              ws.syncChapterOutlineFromTab(
+                currentChapterOutlineNext.chapterId,
+                currentChapterOutlineNext.content,
+                { bookId, force: true },
+              );
+            }
+            if (changedCount > 0) {
+              if (isSameBook) {
+                launcher.notifyAllOutlinesUpdated();
+              }
+              ws.notifyMutation();
             }
           }
 
-          if (currentChapterOutlineNext !== null) {
-            ws.syncChapterOutlineFromTab(
-              currentChapterOutlineNext.chapterId,
-              currentChapterOutlineNext.content,
-              { bookId, force: true },
-            );
-          }
-          if (changedCount > 0) {
-            launcher.notifyAllOutlinesUpdated();
-            ws.notifyMutation();
-            ws.showToast(`已完成排版，共整理 ${changedCount} 篇大纲`);
-          } else {
-            ws.showToast("全部大纲排版均已规范，无需调整");
+          if (completed) {
+            if (changedCount > 0) {
+              ws.showToast(`已完成排版，共整理 ${changedCount} 篇大纲`);
+            } else {
+              ws.showToast("全部大纲排版均已规范，无需调整");
+            }
           }
         },
       );
@@ -213,31 +241,46 @@ export function useBatchFormatting() {
           const freshNotes = await api.listNotes("book", bookId);
           const rule = ui.typography.docFormatting.note;
           let changedCount = 0;
+          let completed = false;
 
-          for (const note of freshNotes) {
-            if (!note.content) continue;
-            const next = formatDocumentContent(note.content, rule);
-            if (next === note.content) continue;
-            await api.createSystemSnapshot(bookId, note.id, SYSTEM_SNAPSHOT_REASON, "note");
-            await api.saveNote({
-              id: note.id,
-              scope: "book",
-              bookId,
-              title: note.title,
-              tags: note.tags,
-              content: next,
-              extensions: note.extensions,
-            });
-            changedCount += 1;
+          try {
+            for (const note of freshNotes) {
+              if (!note.content) continue;
+              const next = formatDocumentContent(note.content, rule);
+              if (next === note.content) continue;
+              await api.createSystemSnapshot(bookId, note.id, SYSTEM_SNAPSHOT_REASON, "note");
+              await api.saveNote({
+                id: note.id,
+                scope: "book",
+                bookId,
+                title: note.title,
+                tags: note.tags,
+                content: next,
+                extensions: note.extensions,
+              });
+              changedCount += 1;
+            }
+            completed = true;
+          } finally {
+            if (changedCount > 0) {
+              if (ws.currentBook?.id === bookId) {
+                try {
+                  await ws.refreshBookNotes();
+                } catch {
+                  // Keep original formatting error if partial refresh also fails
+                }
+                launcher.notifyAllNotesUpdated();
+              }
+              ws.notifyMutation();
+            }
           }
 
-          if (changedCount > 0) {
-            await ws.refreshBookNotes();
-            launcher.notifyAllNotesUpdated();
-            ws.notifyMutation();
-            ws.showToast(`已完成排版，共整理 ${changedCount} 条笔记`);
-          } else {
-            ws.showToast("全部笔记排版均已规范，无需调整");
+          if (completed) {
+            if (changedCount > 0) {
+              ws.showToast(`已完成排版，共整理 ${changedCount} 条笔记`);
+            } else {
+              ws.showToast("全部笔记排版均已规范，无需调整");
+            }
           }
         },
       );

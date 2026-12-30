@@ -4,6 +4,7 @@ use crate::error::PaperkiteResult;
 use crate::models::note::{NoteItem, NoteScope};
 use crate::models::Extensions;
 use crate::storage::note::SaveNoteInput;
+use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::{count_novel_words, WorkspaceStore};
 use crate::transfer::ImportConflictStrategy;
 use crate::util::normalize_line_endings;
@@ -141,15 +142,33 @@ pub fn execute_import_notes(
         &mut used_titles,
         |item| &item.title,
         |id, title, item| {
-            let saved = store.save_note(SaveNoteInput {
-                id,
+            let input = SaveNoteInput {
+                id: id.clone(),
                 scope: NoteScope::Book,
                 book_id: Some(book_id.to_string()),
                 title,
                 tags: item.tags,
                 content: item.content,
                 extensions: Extensions::new(),
-            })?;
+            };
+            if let Some(ref existing_id) = id {
+                let book_lock = store.book_mutex(book_id)?;
+                let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let prev_path = store.book_note_path(book_id, existing_id)?;
+                let prev_note: NoteItem = crate::storage::read_json_file(&prev_path)?;
+                if !prev_note.content.trim().is_empty() {
+                    store.maybe_create_snapshot_for_target(
+                        book_id,
+                        &SnapshotTarget::note(existing_id),
+                        &prev_note.content,
+                        true,
+                        "before_replace",
+                    )?;
+                }
+                let saved = store.save_note_locked(&guard, input, false)?;
+                return Ok(saved.id);
+            }
+            let saved = store.save_note(input)?;
             Ok(saved.id)
         },
     )

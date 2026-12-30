@@ -3,7 +3,7 @@ import { computed, readonly, ref, type ComputedRef, type Ref } from "vue";
 export type AutoSaveState = "saved" | "dirty" | "saving";
 
 export interface UseAutoSaveControllerOptions<TSnapshot> {
-  delayMs?: number;
+  delayMs?: number | (() => number);
   canSave?: () => boolean;
   capture: () => TSnapshot;
   persist: (snapshot: TSnapshot) => Promise<void>;
@@ -34,7 +34,10 @@ export interface AutoSaveController {
 export function useAutoSaveController<TSnapshot>(
   options: UseAutoSaveControllerOptions<TSnapshot>,
 ): AutoSaveController {
-  const delayMs = options.delayMs ?? 2000;
+  function resolveDelayMs(): number {
+    const raw = typeof options.delayMs === "function" ? options.delayMs() : options.delayMs;
+    return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : 2000;
+  }
   const saveState = ref<AutoSaveState>("saved");
   const editVersion = ref(0);
   const savedVersion = ref(0);
@@ -86,7 +89,7 @@ export function useAutoSaveController<TSnapshot>(
       timer = window.setTimeout(() => {
         timer = null;
         void saveNow();
-      }, delayMs);
+      }, resolveDelayMs());
     }
   }
 
@@ -207,7 +210,7 @@ export function useAutoSaveController<TSnapshot>(
       timer = window.setTimeout(() => {
         timer = null;
         void saveNow();
-      }, delayMs);
+      }, resolveDelayMs());
     }
   }
 

@@ -76,6 +76,19 @@ impl StartupHealth {
         guard.error_message = None;
         guard.can_rebuild_index = false;
     }
+
+    pub fn ensure_healthy(&self) -> PaperkiteResult<()> {
+        let status = self.snapshot();
+        if status.ok {
+            return Ok(());
+        }
+        let detail = status
+            .error_message
+            .unwrap_or_else(|| "工作区初始化异常，请先完成恢复或重建索引".to_string());
+        Err(PaperkiteError::StartupDegraded(format!(
+            "工作区当前处于降级保护模式，已阻止读写操作：{detail}"
+        )))
+    }
 }
 
 pub(crate) fn validate_external_https_url(raw: &str) -> PaperkiteResult<String> {
@@ -228,4 +241,26 @@ pub fn open_logs_folder(logger: State<'_, Arc<AppLogger>>) -> PaperkiteResult<()
         open_directory(dir)
     })();
     log_cmd_result(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_health_blocks_when_degraded_and_recovers_after_mark_healthy() {
+        let degraded = StartupHealth::new(StartupStatus::degraded(
+            "SERDE_ERROR".into(),
+            "workspace.json 损坏".into(),
+            true,
+            "/tmp/ws".into(),
+        ));
+        let err = degraded.ensure_healthy().unwrap_err();
+        assert_eq!(err.code(), "STARTUP_DEGRADED");
+        assert!(err.to_string().contains("降级保护模式"));
+
+        degraded.mark_healthy();
+        assert!(degraded.ensure_healthy().is_ok());
+        assert!(degraded.snapshot().ok);
+    }
 }

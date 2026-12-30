@@ -14,6 +14,7 @@ use crate::transfer::{
 };
 
 use super::log_cmd_result;
+use super::system::StartupHealth;
 
 const MAX_IMPORT_ZIP_FILE_BYTES: u64 = 180 * 1024 * 1024;
 
@@ -119,46 +120,57 @@ fn save_export_artifact_android(
 
 #[tauri::command]
 pub fn preview_import_txt(
+    health: State<'_, StartupHealth>,
     raw_text: String,
     pattern: Option<String>,
 ) -> PaperkiteResult<Vec<ImportChapterPreview>> {
-    log_cmd_result(TextImporter.preview_split(&raw_text, pattern.as_deref()))
+    log_cmd_result(
+        health
+            .ensure_healthy()
+            .and_then(|()| TextImporter.preview_split(&raw_text, pattern.as_deref())),
+    )
 }
 
 #[tauri::command]
 pub fn execute_import_txt(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     volume_id: Option<String>,
     raw_text: String,
     pattern: Option<String>,
     fallback_title: Option<String>,
 ) -> PaperkiteResult<Vec<ChapterMeta>> {
-    log_cmd_result(transfer::execute_import_txt(
-        &store,
-        &book_id,
-        volume_id,
-        &raw_text,
-        pattern.as_deref(),
-        fallback_title,
-    ))
+    log_cmd_result(health.ensure_healthy().and_then(|()| {
+        transfer::execute_import_txt(
+            &store,
+            &book_id,
+            volume_id,
+            &raw_text,
+            pattern.as_deref(),
+            fallback_title,
+        )
+    }))
 }
 
 #[tauri::command]
 pub fn export_book(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     scope: ExportScope,
     format: ExportFormat,
     options: Option<ExportOptions>,
 ) -> PaperkiteResult<ExportOutput> {
-    log_cmd_result(transfer::export_with_format(
-        &store,
-        &book_id,
-        &scope,
-        format,
-        &options.unwrap_or_default(),
-    ))
+    log_cmd_result(health.ensure_healthy().and_then(|()| {
+        transfer::export_with_format(
+            &store,
+            &book_id,
+            &scope,
+            format,
+            &options.unwrap_or_default(),
+        )
+    }))
 }
 
 pub(crate) fn save_export_artifact_native(
@@ -181,11 +193,15 @@ pub(crate) fn save_export_artifact_native(
 pub async fn export_and_save(
     app: AppHandle,
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     scope: ExportScope,
     format: ExportFormat,
     options: Option<ExportOptions>,
 ) -> PaperkiteResult<ExportSaveResult> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let opts = options.unwrap_or_default();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -237,8 +253,12 @@ fn validate_bundle_import_path(store: &WorkspaceStore, raw_path: &str) -> Paperk
 pub async fn pick_import_file(
     app: AppHandle,
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     kind: String,
 ) -> PaperkiteResult<PickImportFileView> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         let is_bundle = kind.trim().eq_ignore_ascii_case("bundle");
@@ -331,8 +351,12 @@ pub async fn pick_import_file(
 #[tauri::command]
 pub async fn preview_import_book_bundle_path(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     path: String,
 ) -> PaperkiteResult<ImportBookBundlePreview> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         let validated = validate_bundle_import_path(&store_owned, &path)?;
@@ -347,9 +371,13 @@ pub async fn preview_import_book_bundle_path(
 #[tauri::command]
 pub async fn execute_import_book_bundle_path(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     path: String,
     options: Option<ImportBookBundleOptions>,
 ) -> PaperkiteResult<BookMeta> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let opts = options.unwrap_or_default();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -386,8 +414,10 @@ pub async fn discard_staged_import_file(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn import_txt_as_new_book(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     title: String,
     author: String,
     summary: String,
@@ -395,6 +425,9 @@ pub async fn import_txt_as_new_book(
     pattern: Option<String>,
     fallback_title: Option<String>,
 ) -> PaperkiteResult<ImportTxtAsNewBookResult> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         let (book, chapters) = transfer::import_txt_as_new_book(
@@ -416,8 +449,12 @@ pub async fn import_txt_as_new_book(
 
 #[tauri::command]
 pub async fn preview_import_book_bundle(
+    health: State<'_, StartupHealth>,
     zip_base64: String,
 ) -> PaperkiteResult<ImportBookBundlePreview> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let res = tauri::async_runtime::spawn_blocking(move || {
         let trimmed = zip_base64.trim();
         if trimmed.len() > MAX_BUNDLE_BASE64_BYTES {
@@ -437,9 +474,13 @@ pub async fn preview_import_book_bundle(
 #[tauri::command]
 pub async fn execute_import_book_bundle(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     zip_base64: String,
     options: Option<ImportBookBundleOptions>,
 ) -> PaperkiteResult<BookMeta> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let opts = options.unwrap_or_default();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -461,95 +502,98 @@ pub async fn execute_import_book_bundle(
 #[tauri::command]
 pub fn preview_import_entities(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     raw_text: String,
     filename: Option<String>,
 ) -> PaperkiteResult<Vec<ImportEntityPreview>> {
-    log_cmd_result(transfer::preview_import_entities(
-        &store,
-        &book_id,
-        &raw_text,
-        filename.as_deref(),
-    ))
+    log_cmd_result(health.ensure_healthy().and_then(|()| {
+        transfer::preview_import_entities(&store, &book_id, &raw_text, filename.as_deref())
+    }))
 }
 
 #[tauri::command]
 pub fn execute_import_entities(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     raw_text: String,
     filename: Option<String>,
     strategy: Option<ImportConflictStrategy>,
 ) -> PaperkiteResult<ImportBatchResult> {
-    log_cmd_result(transfer::execute_import_entities(
-        &store,
-        &book_id,
-        &raw_text,
-        filename.as_deref(),
-        strategy.unwrap_or_default(),
-    ))
+    log_cmd_result(health.ensure_healthy().and_then(|()| {
+        transfer::execute_import_entities(
+            &store,
+            &book_id,
+            &raw_text,
+            filename.as_deref(),
+            strategy.unwrap_or_default(),
+        )
+    }))
 }
 
 #[tauri::command]
 pub fn preview_import_outlines(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     raw_text: String,
     filename: Option<String>,
 ) -> PaperkiteResult<Vec<ImportOutlinePreview>> {
-    log_cmd_result(transfer::preview_import_outlines(
-        &store,
-        &book_id,
-        &raw_text,
-        filename.as_deref(),
-    ))
+    log_cmd_result(health.ensure_healthy().and_then(|()| {
+        transfer::preview_import_outlines(&store, &book_id, &raw_text, filename.as_deref())
+    }))
 }
 
 #[tauri::command]
 pub fn execute_import_outlines(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     raw_text: String,
     filename: Option<String>,
     strategy: Option<ImportConflictStrategy>,
 ) -> PaperkiteResult<ImportBatchResult> {
-    log_cmd_result(transfer::execute_import_outlines(
-        &store,
-        &book_id,
-        &raw_text,
-        filename.as_deref(),
-        strategy.unwrap_or_default(),
-    ))
+    log_cmd_result(health.ensure_healthy().and_then(|()| {
+        transfer::execute_import_outlines(
+            &store,
+            &book_id,
+            &raw_text,
+            filename.as_deref(),
+            strategy.unwrap_or_default(),
+        )
+    }))
 }
 
 #[tauri::command]
 pub fn preview_import_notes(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     raw_text: String,
     filename: Option<String>,
 ) -> PaperkiteResult<Vec<ImportNotePreview>> {
-    log_cmd_result(transfer::preview_import_notes(
-        &store,
-        &book_id,
-        &raw_text,
-        filename.as_deref(),
-    ))
+    log_cmd_result(health.ensure_healthy().and_then(|()| {
+        transfer::preview_import_notes(&store, &book_id, &raw_text, filename.as_deref())
+    }))
 }
 
 #[tauri::command]
 pub fn execute_import_notes(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     raw_text: String,
     filename: Option<String>,
     strategy: Option<ImportConflictStrategy>,
 ) -> PaperkiteResult<ImportBatchResult> {
-    log_cmd_result(transfer::execute_import_notes(
-        &store,
-        &book_id,
-        &raw_text,
-        filename.as_deref(),
-        strategy.unwrap_or_default(),
-    ))
+    log_cmd_result(health.ensure_healthy().and_then(|()| {
+        transfer::execute_import_notes(
+            &store,
+            &book_id,
+            &raw_text,
+            filename.as_deref(),
+            strategy.unwrap_or_default(),
+        )
+    }))
 }

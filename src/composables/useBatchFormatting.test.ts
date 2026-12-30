@@ -176,4 +176,115 @@ describe("useBatchFormatting", () => {
       expect.objectContaining({ id: "nt_1", content: "需要排版的内容" }),
     );
   });
+
+  it("syncs already-written chapter content and book tree in finally when a later chapter fails midway", async () => {
+    const ws = useWorkspaceStore();
+    const lock = useOperationLockStore();
+    const book = makeBook();
+    book.chapters.push({
+      id: "ch_2",
+      volumeId: null,
+      title: "第二章",
+      order: 1,
+      format: "plain",
+      wordCount: 10,
+      updatedAt: "2026-12-20T00:00:00Z",
+      hasConflict: false,
+    });
+    ws.currentBook = book;
+    ws.currentChapterId = "ch_1";
+    ws.chapterContent = "  第一章旧段一\n  第一章旧段二";
+    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
+    const refreshTreeSpy = vi.spyOn(ws, "refreshCurrentBookTree").mockResolvedValue(undefined);
+    const mutationSpy = vi.spyOn(ws, "notifyMutation");
+
+    apiMocks.readChapter
+      .mockResolvedValueOnce({
+        bookId: "bk_1",
+        chapterId: "ch_1",
+        content: "  第一章旧段一\n  第一章旧段二",
+      })
+      .mockResolvedValueOnce({
+        bookId: "bk_1",
+        chapterId: "ch_2",
+        content: "  第二章旧段一\n  第二章旧段二",
+      });
+    apiMocks.createSystemSnapshot.mockResolvedValue(true);
+    apiMocks.saveChapter
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("第二章磁盘写盘失败"));
+
+    const { formatBookChapters } = useBatchFormatting();
+    await formatBookChapters();
+
+    expect(lock.isLocked).toBe(false);
+    expect(ws.chapterContent).toBe("第一章旧段一\n\n第一章旧段二");
+    expect(refreshTreeSpy).toHaveBeenCalledTimes(1);
+    expect(mutationSpy).toHaveBeenCalledTimes(1);
+    expect(ws.errorMessage).toContain("第二章磁盘写盘失败");
+  });
+
+  it("syncs partial outline/note updates on midway failure and skips refresh when zero documents change", async () => {
+    const ws = useWorkspaceStore();
+    const book = makeBook();
+    ws.currentBook = book;
+    ws.currentChapterId = "ch_1";
+    ws.chapterOutline = "  旧章纲";
+    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
+    const refreshNotesSpy = vi.spyOn(ws, "refreshBookNotes").mockResolvedValue(undefined);
+    const refreshTreeSpy = vi.spyOn(ws, "refreshCurrentBookTree").mockResolvedValue(undefined);
+    const mutationSpy = vi.spyOn(ws, "notifyMutation");
+
+    // 1. Outlines midway failure: first outline saved, second fails -> still notifies & mutates
+    apiMocks.readOutline
+      .mockResolvedValueOnce({ bookId: "bk_1", content: "  总纲旧内容" })
+      .mockResolvedValueOnce({ bookId: "bk_1", content: "  章纲旧内容" });
+    apiMocks.createSystemSnapshot.mockResolvedValue(true);
+    apiMocks.saveOutline
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("章纲写盘失败"));
+
+    const { formatBookOutlines, formatBookNotes, formatBookChapters } = useBatchFormatting();
+    await formatBookOutlines();
+    expect(mutationSpy).toHaveBeenCalledTimes(1);
+    expect(ws.errorMessage).toContain("章纲写盘失败");
+
+    // 2. Notes midway failure: first note saved, second fails -> refreshes notes & notifies
+    mutationSpy.mockClear();
+    const note1: NoteItem = {
+      schemaVersion: 1,
+      id: "nt_1",
+      scope: "book",
+      bookId: "bk_1",
+      title: "笔记一",
+      tags: [],
+      content: "  笔记一旧内容",
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+      extensions: {},
+    };
+    const note2: NoteItem = { ...note1, id: "nt_2", title: "笔记二", content: "  笔记二旧内容" };
+    ws.bookNotes = [note1, note2];
+    apiMocks.listNotes.mockResolvedValueOnce([note1, note2]);
+    apiMocks.saveNote
+      .mockResolvedValueOnce(note1)
+      .mockRejectedValueOnce(new Error("笔记二写盘失败"));
+
+    await formatBookNotes();
+    expect(refreshNotesSpy).toHaveBeenCalledTimes(1);
+    expect(mutationSpy).toHaveBeenCalledTimes(1);
+    expect(ws.errorMessage).toContain("笔记二写盘失败");
+
+    // 3. Zero-change chapter run must not trigger refreshCurrentBookTree or notifyMutation
+    mutationSpy.mockClear();
+    refreshTreeSpy.mockClear();
+    apiMocks.readChapter.mockResolvedValueOnce({
+      bookId: "bk_1",
+      chapterId: "ch_1",
+      content: "已规范段落一\n\n已规范段落二",
+    });
+    await formatBookChapters();
+    expect(refreshTreeSpy).not.toHaveBeenCalled();
+    expect(mutationSpy).not.toHaveBeenCalled();
+  });
 });

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::PaperkiteResult;
 use crate::models::book::OutlineScope;
+use crate::storage::snapshot::SnapshotTarget;
 use crate::storage::{count_novel_words, WorkspaceStore};
 use crate::transfer::chapters::ordered_book_chapters;
 use crate::transfer::ImportConflictStrategy;
@@ -326,13 +327,23 @@ impl OutlineImportState<'_> {
                     return Ok(());
                 }
                 ImportConflictStrategy::Overwrite => {
-                    self.store.save_outline(
-                        self.book_id,
-                        OutlineScope::Book {
-                            outline_id: existing_id,
-                        },
-                        content,
-                    )?;
+                    let scope = OutlineScope::Book {
+                        outline_id: existing_id,
+                    };
+                    let book_lock = self.store.book_mutex(self.book_id)?;
+                    let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let existing_doc = self.store.read_outline(self.book_id, scope.clone())?;
+                    if !existing_doc.content.trim().is_empty() {
+                        self.store.maybe_create_snapshot_for_target(
+                            self.book_id,
+                            &SnapshotTarget::outline_from_scope(&scope),
+                            &existing_doc.content,
+                            true,
+                            "before_replace",
+                        )?;
+                    }
+                    self.store
+                        .save_outline_locked(&guard, self.book_id, scope, content, false)?;
                     self.result.overwritten_count += 1;
                     return Ok(());
                 }
@@ -374,7 +385,20 @@ impl OutlineImportState<'_> {
                 match strategy {
                     ImportConflictStrategy::Skip => self.result.skipped_count += 1,
                     ImportConflictStrategy::Overwrite => {
-                        self.store.save_outline(self.book_id, scope, content)?;
+                        let book_lock = self.store.book_mutex(self.book_id)?;
+                        let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let latest_doc = self.store.read_outline(self.book_id, scope.clone())?;
+                        if !latest_doc.content.trim().is_empty() {
+                            self.store.maybe_create_snapshot_for_target(
+                                self.book_id,
+                                &SnapshotTarget::outline_from_scope(&scope),
+                                &latest_doc.content,
+                                true,
+                                "before_replace",
+                            )?;
+                        }
+                        self.store
+                            .save_outline_locked(&guard, self.book_id, scope, content, false)?;
                         self.result.overwritten_count += 1;
                     }
                     ImportConflictStrategy::KeepBoth => {

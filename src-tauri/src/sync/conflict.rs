@@ -11,7 +11,8 @@ use crate::models::stats::DailyStatsLog;
 use crate::models::workspace::{AuthorProfile, WorkspaceIndex};
 use crate::storage::snapshot::{parse_outline_scope_key, SnapshotTarget};
 use crate::storage::{
-    atomic_write_bytes, count_novel_words, read_json_bytes, validate_id, WorkspaceStore,
+    atomic_write_bytes, count_novel_words, read_json_bytes, read_json_file, validate_id,
+    WorkspaceStore,
 };
 use crate::sync::path_filter::{is_binary_asset_rel_path, is_syncable_rel_path};
 use crate::util::{normalize_line_endings, safe_resolve_rel_path};
@@ -363,11 +364,11 @@ pub fn resolve_conflict(
             let book_lock = store.book_mutex(bid)?;
             let book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
             if target_abs.exists() {
-                let old = fs::read_to_string(&target_abs).unwrap_or_default();
-                let _ = store.maybe_create_snapshot(bid, cid, &old, true, "pre-conflict-resolve");
+                let old = fs::read_to_string(&target_abs)?;
+                store.maybe_create_snapshot(bid, cid, &old, true, "pre-conflict-resolve")?;
             }
             let (_, total_words, _, _) =
-                store.save_chapter_locked(&book_guard, bid, cid, normalized, 0)?;
+                store.save_chapter_locked(&book_guard, bid, cid, normalized, 0, false)?;
             total_words
         };
         let _ = store.sync_book_summary_words(bid, total_words);
@@ -378,14 +379,14 @@ pub fn resolve_conflict(
         let _ = store.get_book_tree(bid)?;
         if let Some(scope_key) = parts[3].strip_suffix(".md") {
             if parse_outline_scope_key(scope_key).is_ok() && target_abs.exists() {
-                let old = fs::read_to_string(&target_abs).unwrap_or_default();
-                let _ = store.maybe_create_snapshot_for_target(
+                let old = fs::read_to_string(&target_abs)?;
+                store.maybe_create_snapshot_for_target(
                     bid,
                     &SnapshotTarget::outline(scope_key),
                     &old,
                     true,
                     "pre-conflict-resolve",
-                );
+                )?;
             }
         }
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
@@ -407,6 +408,17 @@ pub fn resolve_conflict(
         let book_lock = store.book_mutex(bid)?;
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let _ = store.get_book_tree(bid)?;
+        if validate_id(file_stem).is_ok() && target_abs.exists() {
+            let old_card: EntityCard = read_json_file(&target_abs)?;
+            let old_json = crate::storage::snapshot::entity_to_snapshot_json(&old_card)?;
+            store.maybe_create_snapshot_for_target(
+                bid,
+                &SnapshotTarget::entity(file_stem),
+                &old_json,
+                true,
+                "pre-conflict-resolve",
+            )?;
+        }
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     } else if parts.len() == 4 && parts[0] == "books" && parts[2] == "notes" {
         let bid = parts[1];
@@ -427,17 +439,14 @@ pub fn resolve_conflict(
         let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let _ = store.get_book_tree(bid)?;
         if validate_id(file_stem).is_ok() && target_abs.exists() {
-            if let Ok(old_bytes) = fs::read(&target_abs) {
-                if let Ok(old_note) = serde_json::from_slice::<NoteItem>(&old_bytes) {
-                    let _ = store.maybe_create_snapshot_for_target(
-                        bid,
-                        &SnapshotTarget::note(file_stem),
-                        &old_note.content,
-                        true,
-                        "pre-conflict-resolve",
-                    );
-                }
-            }
+            let old_note: NoteItem = read_json_file(&target_abs)?;
+            store.maybe_create_snapshot_for_target(
+                bid,
+                &SnapshotTarget::note(file_stem),
+                &old_note.content,
+                true,
+                "pre-conflict-resolve",
+            )?;
         }
         atomic_write_bytes(&target_abs, normalized.as_bytes())?;
     } else if target_rel == "workspace.json" {
@@ -638,6 +647,109 @@ mod tests {
         );
         assert_eq!(count_conflicts(&store, Some(&book2.id)).unwrap(), 1);
         assert_eq!(count_conflicts(&store, Some("bk_missing")).unwrap(), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_conflict_rejects_corrupt_or_newer_schema_target_entity_and_note() {
+        use crate::models::entity::EntityCard;
+        use crate::models::note::{NoteItem, NoteScope};
+        use crate::models::{Extensions, SCHEMA_VERSION};
+        use crate::storage::entity::SaveEntityInput;
+        use crate::storage::note::SaveNoteInput;
+        use chrono::TimeZone;
+        use ulid::Ulid;
+
+        let root = std::env::temp_dir().join(format!("paperkite_conflict_guard_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        store.ensure_initialized().unwrap();
+        let book = store
+            .create_book("测试作品".into(), "".into(), "".into())
+            .unwrap();
+
+        let card = store
+            .save_entity(
+                &book.id,
+                SaveEntityInput {
+                    id: None,
+                    name: "角色甲".into(),
+                    icon: "user".into(),
+                    aliases: vec![],
+                    highlight_enabled: true,
+                    color_token: "character".into(),
+                    summary_fields: vec![],
+                    detail_markdown: "旧设定".into(),
+                    tags: vec![],
+                    extensions: Extensions::new(),
+                },
+            )
+            .unwrap();
+        let note = store
+            .save_note(SaveNoteInput {
+                id: None,
+                scope: NoteScope::Book,
+                book_id: Some(book.id.clone()),
+                title: "笔记甲".into(),
+                tags: vec![],
+                content: "旧笔记".into(),
+                extensions: Extensions::new(),
+            })
+            .unwrap();
+
+        let ts = Utc.with_ymd_and_hms(2026, 12, 28, 9, 0, 0).unwrap();
+        let entity_rel = format!("books/{}/entities/{}.json", book.id, card.id);
+        let entity_conflict = make_conflict_rel_path(&entity_rel, "dev", ts);
+        let entity_conflict_abs = safe_resolve_rel_path(store.root(), &entity_conflict).unwrap();
+        fs::write(&entity_conflict_abs, "{}").unwrap();
+
+        // Corrupt target entity file must fail instead of silently skipping backup snapshot and overwriting.
+        let entity_abs = store.entity_path(&book.id, &card.id).unwrap();
+        fs::write(&entity_abs, "{corrupt-json").unwrap();
+        let valid_entity = EntityCard {
+            schema_version: SCHEMA_VERSION,
+            detail_markdown: "合并后设定".into(),
+            ..card.clone()
+        };
+        let err = resolve_conflict(
+            &store,
+            &entity_conflict,
+            serde_json::to_string(&valid_entity).unwrap(),
+        )
+        .unwrap_err();
+        assert!(!matches!(err, PaperkiteError::NotFound(_)));
+        assert_eq!(fs::read_to_string(&entity_abs).unwrap(), "{corrupt-json");
+
+        // Unsupported schemaVersion target note must also be rejected without overwriting.
+        let note_rel = format!("books/{}/notes/{}.json", book.id, note.id);
+        let note_conflict = make_conflict_rel_path(&note_rel, "dev", ts);
+        let note_conflict_abs = safe_resolve_rel_path(store.root(), &note_conflict).unwrap();
+        fs::write(&note_conflict_abs, "{}").unwrap();
+
+        let note_abs = store.book_note_path(&book.id, &note.id).unwrap();
+        let future_note = NoteItem {
+            schema_version: SCHEMA_VERSION + 1,
+            ..note.clone()
+        };
+        fs::write(&note_abs, serde_json::to_string(&future_note).unwrap()).unwrap();
+        let valid_note = NoteItem {
+            schema_version: SCHEMA_VERSION,
+            content: "合并后笔记".into(),
+            ..note.clone()
+        };
+        let note_err = resolve_conflict(
+            &store,
+            &note_conflict,
+            serde_json::to_string(&valid_note).unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            note_err,
+            PaperkiteError::UnsupportedSchemaVersion { .. }
+        ));
+        assert!(fs::read_to_string(&note_abs)
+            .unwrap()
+            .contains(&format!("\"schemaVersion\":{}", SCHEMA_VERSION + 1)));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -1,4 +1,4 @@
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { DEFAULT_MOBILE_PUNCTUATIONS } from "@/utils/mobilePunctuation";
 import {
   DEFAULT_NUMBERING_CONFIG,
@@ -39,6 +39,10 @@ export const DEFAULT_QUICK_TOOL_ORDER: QuickToolId[] = [
 
 const VALID_QUICK_TOOLS = new Set<QuickToolId>(DEFAULT_QUICK_TOOL_ORDER);
 
+export const DEFAULT_AUTO_SAVE_DELAY_SECS = 2;
+export const ALLOWED_AUTO_SAVE_DELAY_SECS = [1, 2, 3, 5] as const;
+export type AutoSaveDelaySecs = (typeof ALLOWED_AUTO_SAVE_DELAY_SECS)[number];
+
 const STORAGE_PLOT_COLLAPSED_KEY = "paperkite.ui.plotCardCollapsed";
 const STORAGE_PLOT_HIDDEN_KEY = "paperkite.ui.plotCardHidden";
 const STORAGE_PLOT_PINNED_KEY = "paperkite.ui.plotCardPinned";
@@ -47,6 +51,21 @@ const STORAGE_NUMBERING_KEY = "paperkite.ui.numbering";
 const STORAGE_PUNCTUATIONS_KEY = "paperkite.ui.mobilePunctuations";
 const STORAGE_QUICK_TOOLS_ORDER_KEY = "paperkite.ui.quickToolsOrder";
 const STORAGE_QUICK_TOOLS_HIDDEN_KEY = "paperkite.ui.quickToolsHidden";
+const STORAGE_AUTO_SAVE_DELAY_SECS_KEY = "paperkite.ui.autoSaveDelaySecs";
+
+export function sanitizeAutoSaveDelaySecs(raw: unknown): AutoSaveDelaySecs {
+  const num = typeof raw === "number" ? raw : Number(raw);
+  if (ALLOWED_AUTO_SAVE_DELAY_SECS.includes(num as AutoSaveDelaySecs)) {
+    return num as AutoSaveDelaySecs;
+  }
+  return DEFAULT_AUTO_SAVE_DELAY_SECS;
+}
+
+function loadAutoSaveDelaySecs(): AutoSaveDelaySecs {
+  const raw = readStorageString(STORAGE_AUTO_SAVE_DELAY_SECS_KEY);
+  if (raw === null) return DEFAULT_AUTO_SAVE_DELAY_SECS;
+  return sanitizeAutoSaveDelaySecs(raw);
+}
 
 function loadQuickToolOrder(): QuickToolId[] {
   const parsed = readStorageJson<unknown>(STORAGE_QUICK_TOOLS_ORDER_KEY);
@@ -116,9 +135,20 @@ export function useEditorPreferences() {
   const mobilePunctuations = ref<string[]>(loadPunctuations());
   const quickToolOrder = ref<QuickToolId[]>(loadQuickToolOrder());
   const hiddenQuickTools = ref<QuickToolId[]>(loadHiddenQuickTools());
+  const autoSaveDelaySecs = ref<AutoSaveDelaySecs>(loadAutoSaveDelaySecs());
+  const autoSaveDelayMs = computed(() => autoSaveDelaySecs.value * 1000);
 
   // One-shot flag so a newly created entity opens directly in edit mode
   const pendingEditEntityId = ref<string | null>(null);
+
+  watch(autoSaveDelaySecs, (next) => {
+    const clean = sanitizeAutoSaveDelaySecs(next);
+    if (clean !== next) {
+      autoSaveDelaySecs.value = clean;
+      return;
+    }
+    writeStorageString(STORAGE_AUTO_SAVE_DELAY_SECS_KEY, String(clean));
+  });
 
   watch(plotCardCollapsed, (next) => {
     writeStorageString(STORAGE_PLOT_COLLAPSED_KEY, String(next));
@@ -244,6 +274,8 @@ export function useEditorPreferences() {
     mobilePunctuations,
     quickToolOrder,
     hiddenQuickTools,
+    autoSaveDelaySecs,
+    autoSaveDelayMs,
     toggleFocusMode,
     resetMobilePunctuations,
     toggleQuickToolVisibility,

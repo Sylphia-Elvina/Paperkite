@@ -477,6 +477,7 @@ impl WorkspaceStore {
         chapter_id: &str,
         content: String,
         active_seconds_delta: u64,
+        protect_before_drop: bool,
     ) -> PaperkiteResult<(ChapterMeta, usize, i64, String)> {
         let normalized = normalize_line_endings(&content);
         let new_words = count_novel_words(&normalized);
@@ -490,6 +491,18 @@ impl WorkspaceStore {
 
         let old_words = book.chapters[ch_index].word_count;
         let path = self.chapter_path(book_id, chapter_id)?;
+        if protect_before_drop && path.exists() {
+            let old_content = fs::read_to_string(&path)?;
+            if crate::storage::snapshot::should_protect_before_drop(&old_content, &normalized) {
+                self.maybe_create_snapshot_for_target(
+                    book_id,
+                    &crate::storage::snapshot::SnapshotTarget::chapter(chapter_id),
+                    &old_content,
+                    true,
+                    "before_drop",
+                )?;
+            }
+        }
         atomic_write_bytes(&path, normalized.as_bytes())?;
 
         let now = Utc::now();
@@ -516,6 +529,7 @@ impl WorkspaceStore {
 
     /// Batch-saves chapter title and/or content updates under an existing book lock,
     /// writing `book.json` and `daily-stats.json` at most once across all updated chapters.
+    /// Sets `persisted_total_words` only after `book.json` has been atomically committed to disk.
     pub(crate) fn apply_chapter_batch_updates_locked(
         &self,
         _book_guard: &MutexGuard<'_, ()>,
@@ -523,49 +537,88 @@ impl WorkspaceStore {
         book: &mut BookMeta,
         title_updates: &[(String, String)],
         content_updates: &[(String, String)],
-    ) -> PaperkiteResult<Option<usize>> {
+        persisted_total_words: &mut Option<usize>,
+    ) -> PaperkiteResult<()> {
         if title_updates.is_empty() && content_updates.is_empty() {
-            return Ok(None);
+            return Ok(());
         }
 
         let now = Utc::now();
         let mut total_delta: i64 = 0;
         let mut touched_content = false;
+        let mut touched_title = false;
 
         for (chapter_id, new_title) in title_updates {
             if let Some(ch) = book.chapters.iter_mut().find(|c| &c.id == chapter_id) {
                 ch.title = new_title.clone();
                 ch.updated_at = now;
+                touched_title = true;
             }
         }
 
+        let mut loop_err: Option<PaperkiteError> = None;
         for (chapter_id, content) in content_updates {
             let normalized = normalize_line_endings(content);
             let new_words = count_novel_words(&normalized);
-            let ch_index = book
-                .chapters
-                .iter()
-                .position(|c| &c.id == chapter_id)
-                .ok_or_else(|| PaperkiteError::NotFound(format!("chapter {chapter_id}")))?;
+            let Some(ch_index) = book.chapters.iter().position(|c| &c.id == chapter_id) else {
+                loop_err = Some(PaperkiteError::NotFound(format!("chapter {chapter_id}")));
+                break;
+            };
             let old_words = book.chapters[ch_index].word_count;
-            let path = self.chapter_path(book_id, chapter_id)?;
-            atomic_write_bytes(&path, normalized.as_bytes())?;
+            let path = match self.chapter_path(book_id, chapter_id) {
+                Ok(p) => p,
+                Err(err) => {
+                    loop_err = Some(err);
+                    break;
+                }
+            };
+            if let Err(err) = atomic_write_bytes(&path, normalized.as_bytes()) {
+                loop_err = Some(err);
+                break;
+            }
             book.chapters[ch_index].word_count = new_words;
             book.chapters[ch_index].updated_at = now;
             total_delta += new_words as i64 - old_words as i64;
             touched_content = true;
         }
 
-        book.updated_at = now;
-        self.save_book_tree_unlocked(book)?;
-
-        if touched_content {
-            let total_book_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
-            self.record_daily_delta_unlocked(book_id, total_delta, total_book_words, 0)?;
-            Ok(Some(total_book_words))
-        } else {
-            Ok(None)
+        if touched_title || touched_content {
+            book.updated_at = now;
+            if let Err(err) = self.save_book_tree_unlocked(book) {
+                if let Some(primary_err) = loop_err {
+                    crate::logging::log_backend_warn(
+                        "storage",
+                        &format!("批量章节更新中途报错后提交 book.json 也失败 ({book_id}): {err}"),
+                    );
+                    return Err(primary_err);
+                }
+                return Err(err);
+            }
+            if touched_content {
+                let total_book_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+                *persisted_total_words = Some(total_book_words);
+                if let Err(err) =
+                    self.record_daily_delta_unlocked(book_id, total_delta, total_book_words, 0)
+                {
+                    if let Some(primary_err) = loop_err {
+                        crate::logging::log_backend_warn(
+                            "storage",
+                            &format!(
+                                "批量章节更新中途报错后提交 daily-stats.json 也失败 ({book_id}): {err}"
+                            ),
+                        );
+                        return Err(primary_err);
+                    }
+                    return Err(err);
+                }
+            }
         }
+
+        if let Some(err) = loop_err {
+            return Err(err);
+        }
+
+        Ok(())
     }
 
     pub(crate) fn save_chapter_internal(
@@ -576,20 +629,28 @@ impl WorkspaceStore {
         active_seconds_delta: u64,
         create_snapshot: bool,
     ) -> PaperkiteResult<SaveChapterResult> {
-        let (chapter, total_book_words, today_net_words, normalized) = {
+        let (chapter, total_book_words, today_net_words, snapshot_created) = {
             let book_lock = self.book_mutex(book_id)?;
             let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.save_chapter_locked(&guard, book_id, chapter_id, content, active_seconds_delta)?
+            let (chapter, total_book_words, today_net_words, normalized) = self
+                .save_chapter_locked(
+                    &guard,
+                    book_id,
+                    chapter_id,
+                    content,
+                    active_seconds_delta,
+                    true,
+                )?;
+            let snapshot_created = if create_snapshot {
+                self.maybe_create_snapshot(book_id, chapter_id, &normalized, false, "auto")
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            (chapter, total_book_words, today_net_words, snapshot_created)
         };
 
         let _ = self.sync_book_summary_words(book_id, total_book_words);
-
-        let snapshot_created = if create_snapshot {
-            self.maybe_create_snapshot(book_id, chapter_id, &normalized, false, "auto")
-                .unwrap_or(false)
-        } else {
-            false
-        };
 
         Ok(SaveChapterResult {
             chapter,

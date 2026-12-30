@@ -5,6 +5,7 @@ import {
   Check,
   CheckSquare,
   GripVertical,
+  History,
   MoreHorizontal,
   MoreVertical,
   Plus,
@@ -116,6 +117,15 @@ function buildRowMenuItems(card: EntityCard, mobile: boolean): ContextMenuEntry[
     });
   }
   items.push(
+    {
+      id: "ent-snapshots",
+      label: "历史快照",
+      icon: History,
+      action: () => {
+        if (!ws.currentBook) return;
+        void launcher.openEntitySnapshots(ws.currentBook.id, card.id, card.name);
+      },
+    },
     {
       id: "ent-export-single",
       label: "导出设定",

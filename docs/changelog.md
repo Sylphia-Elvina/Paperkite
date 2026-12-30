@@ -5,7 +5,23 @@
 
 ---
 
-## 2026-12-30 — 组件交互测试全量补强与边界缺陷修复（未发版）
+## 2026-12-30 — 本地防丢稿底座加固、设定卡全量快照、自动保存/快照间隔设置与组件测试补强（未发版）
+
+### 新增与防丢稿加固（审计第一批 + 本地保存/快照配置）
+- **本机「自动保存与历史快照」设置卡片**（`src-tauri/src/storage/{mod,snapshot}.rs`, `src-tauri/src/commands/snapshot.rs`, `src-tauri/src/lib.rs`, `src/composables/useAutoSaveController.ts`, `src/stores/ui/{useEditorPreferences,../ui}.ts`, `src/components/lobby/{SettingsMePanel,settings/SettingsStoragePage}.vue`, 全站 4 类编辑器自动保存控制器）：
+  - 在「设置 → 本地存储」新增「自动保存与历史快照」卡片，支持独立配置本机**停笔自动保存时间**（`1 / 2(默认) / 3 / 5 秒`，存 `localStorage`，通过动态 `delayMs` getter 在全站编辑器实时生效）与**历史快照自动备份间隔**（`1 / 3 / 5(默认) / 10 / 15 / 30 分钟 / 关闭日常自动快照`，存 `.paperkite/snapshots/config.json`，新增 `get_snapshot_config` / `set_snapshot_config` IPC，总 IPC 增至 104）。
+  - 取消原 300 字提前触发规则，日常自动快照纯按所选时间间隔执行；关闭日常自动快照时，手动快照与全部系统保护快照仍始终生效。
+- **设定卡整卡可读历史快照全覆盖**（`src-tauri/src/storage/{mod,snapshot,entity,trash}.rs`, `src-tauri/src/search/mod.rs`, `src-tauri/src/sync/{engine,conflict}.rs`, `src-tauri/src/transfer/structured/entities.rs`, `src/utils/entitySnapshot.ts`, `src/stores/modalLauncher.ts`, `src/components/SnapshotModal.vue`, `src/components/workspace/{EntityTabEditor,EntityListSidebar}.vue`, `src/views/{desktop/DesktopBookWorkspace,mobile/MobileBookWorkspace}.vue`, `src/components/mobile/MobileLeftDrawer.vue`）：
+  - 后端新增 `SnapshotTargetKind::Entity`（存储于 `.paperkite/snapshots/<bookId>/entities/<entityId>/`，回收站彻底清理联动删除），快照保存规范化业务载荷（剔除时间戳与排序防空转），恢复时保留原 ID、`created_at` 与列表顺序原子还原；全面打通日常自动保存、同步覆盖前（`pre-sync`）、批量替换前（`before_replace`）、覆盖导入前（`before_replace`）与冲突裁决前（`pre-conflict-resolve`）。
+  - 前端在桌面右栏、设定列表菜单、移动端顶栏与左抽屉全面接入设定卡「历史快照」入口，弹窗中将设定卡快照格式化为干净中文可读排版与行级 Diff（不暴露原始 JSON）。
+- **P0-4 快照防丢稿三处缺口修复与弹窗三分组升级**（`src-tauri/src/storage/{snapshot,catalog,outline,note,entity}.rs`, `src-tauri/src/search/mod.rs`, `src-tauri/src/sync/conflict.rs`, `src-tauri/src/transfer/structured/{entities,notes,outlines}.rs`, `src/components/SnapshotModal.vue`）：
+  - 章节/大纲/笔记/设定详设在覆写磁盘前若旧稿非空且新内容为空或单次字数骤减 ≥ 200 字，先强制对旧稿留存 `before_drop`（「骤减前保护」）系统快照；非强制自动快照遇空跳过，并将自动快照建档纳入 `book_lock` 内保序。
+  - 将快照配额升级为**手动（20）/ 系统保护（20）/ 日常自动（30）三桶独立隔离**，并改为先原子写 `index.json` 成功后再清理淘汰旧 `.json.gz`；`restore_snapshot`、`replace_in_book`、`resolve_conflict` 与大纲/笔记/设定卡 `Overwrite` 导入强制要求保护快照成功，禁吞错。
+  - `SnapshotModal` 升级为「全部 / 手动快照 / 系统保护 / 自动快照」四态筛选，系统保护条目高亮提示。
+- **P0-5 启动降级保护态后端硬拦截与前端 fail-closed**（`src-tauri/src/error.rs`, `src-tauri/src/commands/*.rs`, `src/App.vue`）：
+  - 新增 `PaperkiteError::StartupDegraded`（`STARTUP_DEGRADED`）与 `StartupHealth::ensure_healthy()`，在全部业务读写/同步/快照/回收站/导入导出/字体/检索命令入口硬拦截（仅放行启动诊断、索引重建、救援目录与日志相关命令）；前端 `App.vue` 查询启动状态失败时改为 fail-closed 进入恢复提示页。
+- **P2-1 批量排版与批量替换中途报错部分落盘同步**（`src-tauri/src/storage/catalog.rs`, `src-tauri/src/search/mod.rs`, `src/composables/useBatchFormatting.ts`, `src/components/workspace/BookSearchSidebar.vue`）：
+  - 多篇循环写盘中途报错时，后端对前序已落盘项仍提交 `book.json` 与 `daily-stats.json` 并同步工作区字数，前端在 `finally` 中同步刷新内存草稿、目录树与变更广播。
 
 ### 测试补强
 - **测试 DOM 环境统一迁移至 `jsdom` 并移除 `happy-dom`**（`package.json`, `AGENTS.md`, `src/utils/markdown.dom.test.ts`, 全仓 11 个组件测试文件）：

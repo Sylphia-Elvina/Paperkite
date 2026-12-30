@@ -260,6 +260,20 @@ fn snapshot_chapter_if_applicable(store: &WorkspaceStore, rel_path: &str, local_
                 "pre-sync",
             );
         }
+        return;
+    }
+    if let Some((book_id, entity_id)) = parse_book_entity_rel_path(rel_path) {
+        if let Ok(card) = serde_json::from_slice::<EntityCard>(local_bytes) {
+            if let Ok(snap_json) = crate::storage::snapshot::entity_to_snapshot_json(&card) {
+                let _ = store.maybe_create_snapshot_for_target(
+                    &book_id,
+                    &SnapshotTarget::entity(&entity_id),
+                    &snap_json,
+                    true,
+                    "pre-sync",
+                );
+            }
+        }
     }
 }
 

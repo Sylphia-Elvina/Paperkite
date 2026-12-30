@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { api } from "@/api/tauri";
+import { entityCardToSnapshotJson } from "@/utils/entitySnapshot";
 import { outlineScopeToSnapshotTargetId } from "@/utils/outlineScope";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type {
@@ -244,6 +245,49 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     }
   }
 
+  async function openEntitySnapshots(
+    bookId: string,
+    entityId: string,
+    title?: string,
+    options?: {
+      currentContent?: string;
+      onRestored?: (content: string) => void | Promise<void>;
+    },
+  ) {
+    const ws = useWorkspaceStore();
+    try {
+      if (!(await ensurePendingSavesFlushed())) return;
+      let cached = ws.entities.find((e) => e.id === entityId);
+      if (!cached && ws.currentBook?.id === bookId) {
+        await ws.refreshEntities();
+        cached = ws.entities.find((e) => e.id === entityId);
+      }
+      const resolvedTitle = title || cached?.name || "未命名设定";
+      const currentContent =
+        options?.currentContent ?? (cached ? entityCardToSnapshotJson(cached) : "");
+      snapshotRequest.value = {
+        targetKind: "entity",
+        bookId,
+        targetId: entityId,
+        title: resolvedTitle,
+        currentContent,
+        onRestored: async (restored) => {
+          await ws.refreshEntities();
+          const refreshed = ws.entities.find((e) => e.id === entityId);
+          if (refreshed) {
+            ws.updateTabTitle(`entity:${entityId}`, refreshed.name);
+          }
+          lastRestoredEntityId.value = entityId;
+          entityRestoredVersion.value += 1;
+          await options?.onRestored?.(restored);
+          ws.notifyMutation();
+        },
+      };
+    } catch (err) {
+      ws.setError(err);
+    }
+  }
+
   function closeSnapshotModal() {
     snapshotRequest.value = null;
   }
@@ -286,6 +330,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     openChapterSnapshots,
     openOutlineSnapshots,
     openNoteSnapshots,
+    openEntitySnapshots,
     closeSnapshotModal,
     notifyOutlineRestored,
     notifyNoteRestored,

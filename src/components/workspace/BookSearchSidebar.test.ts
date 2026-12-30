@@ -577,10 +577,20 @@ describe("BookSearchSidebar", () => {
     expect(replaceBtn.text()).toBe("替换");
     expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(errorSpy).toHaveBeenCalledWith(writeErr);
+    // P2-1: even when replaceInBook rejects midway, partial disk writes are synced back to memory
+    expect(ws.refreshCurrentBookTree).toHaveBeenCalledTimes(1);
+    expect(ws.refreshEntities).toHaveBeenCalledTimes(1);
+    expect(ws.refreshBookNotes).toHaveBeenCalledTimes(1);
+    expect(outlinesSpy).toHaveBeenCalledTimes(1);
+    expect(notesSpy).toHaveBeenCalledTimes(1);
+    expect(entitySpy).toHaveBeenCalledWith("*");
 
     // 5. replace succeeds, trailing runSearch fails -> releases lock, reports error, still runs refresh notifications
     errorSpy.mockClear();
     toastSpy.mockClear();
+    outlinesSpy.mockClear();
+    notesSpy.mockClear();
+    entitySpy.mockClear();
     flushSpy.mockResolvedValue(true);
     confirmSpy.mockResolvedValueOnce(true);
     const trailingErr = new Error("收尾重搜失败");
@@ -721,6 +731,10 @@ describe("BookSearchSidebar", () => {
     expect((w.find(".inline-replace-btn").element as HTMLButtonElement).disabled).toBe(true);
     expect(w.find(".inline-replace-btn").text()).toBe("替换中");
 
+    const refreshTreeSpy = vi.spyOn(ws, "refreshCurrentBookTree");
+    const refreshEntitiesSpy = vi.spyOn(ws, "refreshEntities");
+    const refreshNotesSpy = vi.spyOn(ws, "refreshBookNotes");
+
     // Switching books while replacing must still clear old results via clearSearch({ force: true })
     ws.currentBook = createBook("b2", "测试作品乙");
     await nextTick();
@@ -730,6 +744,45 @@ describe("BookSearchSidebar", () => {
 
     replaceDeferred.reject(new Error("已切书旧任务异常"));
     await flushPromises();
+
+    // After switching to b2, finally must NOT refresh b2 with b1's replace lifecycle
+    expect(refreshTreeSpy).not.toHaveBeenCalled();
+    expect(refreshEntitiesSpy).not.toHaveBeenCalled();
+    expect(refreshNotesSpy).not.toHaveBeenCalled();
+  });
+
+  it("continues syncing entities, notes, and broadcast notifications even if refreshCurrentBookTree throws in finally", async () => {
+    const { wrapper: w, ws, dialog, launcher } = mountSidebar();
+    vi.spyOn(dialog, "confirm").mockResolvedValue(true);
+    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
+    vi.spyOn(ws, "refreshCurrentBookTree").mockRejectedValueOnce(new Error("目录树刷新失败"));
+    const refreshEntitiesSpy = vi.spyOn(ws, "refreshEntities").mockResolvedValue(undefined);
+    const refreshNotesSpy = vi.spyOn(ws, "refreshBookNotes").mockResolvedValue(undefined);
+    const outlinesSpy = vi.spyOn(launcher, "notifyAllOutlinesUpdated");
+    const notesSpy = vi.spyOn(launcher, "notifyAllNotesUpdated");
+    const entitySpy = vi.spyOn(launcher, "notifyEntityRestored");
+    const mutationSpy = vi.spyOn(ws, "notifyMutation");
+
+    apiMock.searchBook.mockResolvedValueOnce([createMatch({ targetId: "c1", matchCount: 1 })]);
+    await nextTick();
+    await w.find("input[placeholder='输入关键词并回车查找']").setValue("角色甲");
+    await w.find("input[placeholder='输入关键词并回车查找']").trigger("keydown.enter");
+    await flushPromises();
+
+    await w.find(".mode-btn").trigger("click");
+    await nextTick();
+    await w.find("input[placeholder='替换为…']").setValue("角色乙");
+
+    apiMock.replaceInBook.mockRejectedValueOnce(new Error("部分替换中途失败"));
+    await w.find(".inline-replace-btn").trigger("click");
+    await flushPromises();
+
+    expect(refreshEntitiesSpy).toHaveBeenCalledTimes(1);
+    expect(refreshNotesSpy).toHaveBeenCalledTimes(1);
+    expect(outlinesSpy).toHaveBeenCalledTimes(1);
+    expect(notesSpy).toHaveBeenCalledTimes(1);
+    expect(entitySpy).toHaveBeenCalledWith("*");
+    expect(mutationSpy).toHaveBeenCalledTimes(1);
   });
 
   it("closes filter popover via Escape/outside pointerdown and routes openMatch across desktop, mobile, drawer, and outline prefixes", async () => {

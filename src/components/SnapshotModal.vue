@@ -10,9 +10,14 @@ import DiffDegradedBanner from "@/components/common/DiffDegradedBanner.vue";
 import type { SnapshotMeta, SnapshotModalRequest, SnapshotRecord } from "@/types/models";
 import { formatShortDateTime } from "@/utils/dateFormat";
 import { computeLineDiffResult } from "@/utils/diff";
+import {
+  classifySnapshotBucket,
+  formatEntitySnapshotReadable,
+} from "@/utils/entitySnapshot";
 import { formatErrorMessage } from "@/utils/error";
 
 const MAX_MANUAL_QUOTA = 20;
+const MAX_SYSTEM_QUOTA = 20;
 const MAX_AUTO_QUOTA = 30;
 
 const props = defineProps<{
@@ -27,7 +32,7 @@ const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 
-type SnapshotFilter = "all" | "manual" | "auto";
+type SnapshotFilter = "all" | "manual" | "system" | "auto";
 
 const snapshots = ref<SnapshotMeta[]>([]);
 const filterMode = ref<SnapshotFilter>("all");
@@ -47,6 +52,8 @@ const REASON_LABELS: Record<string, string> = {
   manual: "手动留档",
   before_restore: "恢复前备份",
   before_replace: "替换前备份",
+  before_drop: "骤减前保护",
+  "pre-batch-format": "排版前备份",
   "pre-sync": "同步前备份",
   "pre-conflict-resolve": "冲突解决前备份",
 };
@@ -61,6 +68,8 @@ const modalTitlePrefix = computed(() => {
       return "大纲历史快照";
     case "note":
       return "笔记历史快照";
+    case "entity":
+      return "设定历史快照";
     default:
       return "章节历史快照";
   }
@@ -77,18 +86,39 @@ const liveCurrentContent = computed(() => {
   return props.request.currentContent;
 });
 
-const manualSnapshots = computed(() => snapshots.value.filter((s) => s.reason === "manual"));
-const autoSnapshots = computed(() => snapshots.value.filter((s) => s.reason !== "manual"));
+const displayCurrentContent = computed(() =>
+  props.request.targetKind === "entity"
+    ? formatEntitySnapshotReadable(liveCurrentContent.value)
+    : liveCurrentContent.value,
+);
+
+const displaySnapshotContent = computed(() => {
+  if (!selectedRecord.value) return "";
+  return props.request.targetKind === "entity"
+    ? formatEntitySnapshotReadable(selectedRecord.value.content)
+    : selectedRecord.value.content;
+});
+
+const manualSnapshots = computed(() =>
+  snapshots.value.filter((s) => classifySnapshotBucket(s.reason) === "manual"),
+);
+const systemSnapshots = computed(() =>
+  snapshots.value.filter((s) => classifySnapshotBucket(s.reason) === "system"),
+);
+const autoSnapshots = computed(() =>
+  snapshots.value.filter((s) => classifySnapshotBucket(s.reason) === "auto"),
+);
 
 const filteredSnapshots = computed(() => {
   if (filterMode.value === "manual") return manualSnapshots.value;
+  if (filterMode.value === "system") return systemSnapshots.value;
   if (filterMode.value === "auto") return autoSnapshots.value;
   return snapshots.value;
 });
 
 const diffResult = computed(() => {
   if (!selectedRecord.value) return { lines: [], degraded: false };
-  return computeLineDiffResult(selectedRecord.value.content, liveCurrentContent.value);
+  return computeLineDiffResult(displaySnapshotContent.value, displayCurrentContent.value);
 });
 
 const diffLines = computed(() => diffResult.value.lines);
@@ -254,10 +284,10 @@ async function handleManualSnapshot() {
       snapshots.value = list;
       syncWorkspaceSnapshotsCache(list);
       const newestManual = list.find((s) => s.reason === "manual") ?? list[0] ?? null;
+      if (newestManual && (filterMode.value === "auto" || filterMode.value === "system")) {
+        filterMode.value = "all";
+      }
       if (!ui.isMobileViewport && newestManual) {
-        if (filterMode.value === "auto") {
-          filterMode.value = "all";
-        }
         await selectSnapshot(newestManual.id, false, true);
       }
     }
@@ -454,8 +484,19 @@ onBeforeUnmount(() => {
               :class="{ active: filterMode === 'manual' }"
               @click="filterMode = 'manual'"
             >
-              <span>手动留档</span>
+              <span>手动快照</span>
               <em class="filter-count">{{ manualSnapshots.length }}/{{ MAX_MANUAL_QUOTA }}</em>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="filterMode === 'system'"
+              class="filter-tab"
+              :class="{ active: filterMode === 'system' }"
+              @click="filterMode = 'system'"
+            >
+              <span>系统保护</span>
+              <em class="filter-count">{{ systemSnapshots.length }}/{{ MAX_SYSTEM_QUOTA }}</em>
             </button>
             <button
               type="button"
@@ -465,7 +506,7 @@ onBeforeUnmount(() => {
               :class="{ active: filterMode === 'auto' }"
               @click="filterMode = 'auto'"
             >
-              <span>自动备份</span>
+              <span>自动快照</span>
               <em class="filter-count">{{ autoSnapshots.length }}/{{ MAX_AUTO_QUOTA }}</em>
             </button>
           </div>
@@ -489,7 +530,10 @@ onBeforeUnmount(() => {
                 <div class="snap-top">
                   <span
                     class="snap-reason"
-                    :class="{ manual: snap.reason === 'manual' }"
+                    :class="{
+                      manual: classifySnapshotBucket(snap.reason) === 'manual',
+                      system: classifySnapshotBucket(snap.reason) === 'system',
+                    }"
                   >
                     {{ reasonLabel(snap.reason) }}
                   </span>
@@ -513,13 +557,16 @@ onBeforeUnmount(() => {
             </template>
             <div v-else class="empty-tip">
               <template v-if="snapshots.length === 0">
-                暂无历史快照。编辑每满 5 分钟或净变动满 300 字时将自动留档，也可点击右上角手动留档。
+                暂无历史快照。可在「设置 → 本地存储」调整自动快照间隔，也可点击右上角手动留档。
               </template>
               <template v-else-if="filterMode === 'manual'">
-                暂无手动留档记录，点击右上角「立即留档」可保存独立配额的手动版本（每篇最多保留 {{ MAX_MANUAL_QUOTA }} 份）。
+                暂无手动快照记录，点击右上角「立即留档」可保存独立配额的手动版本（每篇最多保留 {{ MAX_MANUAL_QUOTA }} 份）。
+              </template>
+              <template v-else-if="filterMode === 'system'">
+                暂无系统保护记录（恢复、替换、批量排版、同步、冲突裁决或字数骤减前会自动留存，独立保留 {{ MAX_SYSTEM_QUOTA }} 份）。
               </template>
               <template v-else>
-                暂无自动与系统备份记录。
+                暂无日常自动快照记录（每篇最多滚动保留 {{ MAX_AUTO_QUOTA }} 份）。
               </template>
             </div>
           </div>
@@ -611,7 +658,7 @@ onBeforeUnmount(() => {
                 <span class="diff-text">{{ line.text || " " }}</span>
               </div>
             </div>
-            <div v-else class="raw-box">{{ selectedRecord.content }}</div>
+            <div v-else class="raw-box">{{ displaySnapshotContent }}</div>
           </template>
           <div v-else class="empty-tip">选择左侧快照以查看差异对比与恢复。</div>
         </div>
@@ -682,7 +729,7 @@ onBeforeUnmount(() => {
                 <span class="diff-text">{{ line.text || " " }}</span>
               </div>
             </div>
-            <div v-else class="raw-box">{{ selectedRecord.content }}</div>
+            <div v-else class="raw-box">{{ displaySnapshotContent }}</div>
           </div>
         </Transition>
       </div>
@@ -762,10 +809,10 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 5px 6px;
+  gap: 3px;
+  padding: 5px 4px;
   border-radius: var(--radius-sm);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-secondary);
   white-space: nowrap;
   transition: background var(--transition-fast), color var(--transition-fast);
@@ -849,6 +896,10 @@ onBeforeUnmount(() => {
 
 .snap-reason.manual {
   color: var(--accent);
+}
+
+.snap-reason.system {
+  color: var(--status-warn);
 }
 
 .snap-words,

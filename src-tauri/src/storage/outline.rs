@@ -75,12 +75,25 @@ impl WorkspaceStore {
         book_id: &str,
         scope: OutlineScope,
         content: String,
+        protect_before_drop: bool,
     ) -> PaperkiteResult<OutlineDocument> {
         let mut book = self.get_book_tree(book_id)?;
         Self::verify_outline_target_exists(&book, &scope)?;
 
         let normalized = normalize_line_endings(&content);
         let path = self.outline_path(book_id, &scope)?;
+        if protect_before_drop && path.exists() {
+            let old_content = fs::read_to_string(&path)?;
+            if crate::storage::snapshot::should_protect_before_drop(&old_content, &normalized) {
+                self.maybe_create_snapshot_for_target(
+                    book_id,
+                    &SnapshotTarget::outline_from_scope(&scope),
+                    &old_content,
+                    true,
+                    "before_drop",
+                )?;
+            }
+        }
         atomic_write_bytes(&path, normalized.as_bytes())?;
         if let OutlineScope::Book { ref outline_id } = scope {
             if let Some(meta) = book.book_outlines.iter_mut().find(|o| &o.id == outline_id) {
@@ -103,11 +116,9 @@ impl WorkspaceStore {
         content: String,
         create_snapshot: bool,
     ) -> PaperkiteResult<OutlineDocument> {
-        let doc = {
-            let book_lock = self.book_mutex(book_id)?;
-            let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.save_outline_locked(&guard, book_id, scope.clone(), content)?
-        };
+        let book_lock = self.book_mutex(book_id)?;
+        let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let doc = self.save_outline_locked(&guard, book_id, scope.clone(), content, true)?;
         if create_snapshot {
             let _ = self.maybe_create_snapshot_for_target(
                 book_id,

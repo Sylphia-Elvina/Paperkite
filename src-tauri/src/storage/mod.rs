@@ -227,6 +227,13 @@ impl WorkspaceStore {
         self.root.join(".paperkite").join("trash-config.json")
     }
 
+    pub fn snapshot_config_path(&self) -> PathBuf {
+        self.root
+            .join(".paperkite")
+            .join("snapshots")
+            .join("config.json")
+    }
+
     pub fn book_snapshots_dir(&self, book_id: &str) -> PaperkiteResult<PathBuf> {
         validate_id(book_id)?;
         Ok(self.root.join(".paperkite").join("snapshots").join(book_id))
@@ -243,6 +250,7 @@ impl WorkspaceStore {
             SnapshotTargetKind::Chapter => base.join(&target.id),
             SnapshotTargetKind::Outline => base.join("outlines").join(&target.id),
             SnapshotTargetKind::Note => base.join("notes").join(&target.id),
+            SnapshotTargetKind::Entity => base.join("entities").join(&target.id),
         };
         Ok(dir)
     }

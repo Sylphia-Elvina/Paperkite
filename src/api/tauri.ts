@@ -46,6 +46,7 @@ import type {
   SaveSyncConfigInput,
   SearchMatch,
   SearchScope,
+  SnapshotConfig,
   SnapshotMeta,
   SnapshotRecord,
   SnapshotTargetKind,
@@ -257,6 +258,9 @@ export const api = {
       targetId,
       snapshotId,
     }),
+  getSnapshotConfig: () => invoke<SnapshotConfig>("get_snapshot_config"),
+  setSnapshotConfig: (autoIntervalMins: number) =>
+    invoke<SnapshotConfig>("set_snapshot_config", { autoIntervalMins }),
 
   listTrash: () => invoke<TrashItem[]>("list_trash"),
   restoreTrashItem: (trashId: string) => invoke<TrashItem>("restore_trash_item", { trashId }),

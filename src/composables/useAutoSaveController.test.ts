@@ -322,4 +322,48 @@ describe("useAutoSaveController", () => {
     ctrl.reset("saved");
     expect(ctrl.isSuspended.value).toBe(false);
   });
+
+  it("supports dynamic delayMs getter so changing auto-save delay takes effect immediately", async () => {
+    let dynamicDelayMs = 1000;
+    const persist = vi.fn(async () => {});
+    const ctrl = useAutoSaveController({
+      delayMs: () => dynamicDelayMs,
+      capture: () => "draft",
+      persist,
+    });
+
+    ctrl.markDirty();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(persist).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(persist).toHaveBeenCalledTimes(1);
+
+    // Switch delay to 5000ms dynamically
+    dynamicDelayMs = 5000;
+    ctrl.markDirty();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(persist).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(persist).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to 2000ms when dynamic delayMs getter returns invalid values", async () => {
+    let dynamicDelayMs: number = Number.NaN;
+    const persist = vi.fn(async () => {});
+    const ctrl = useAutoSaveController({
+      delayMs: () => dynamicDelayMs,
+      capture: () => "draft",
+      persist,
+    });
+
+    for (const invalid of [Number.NaN, -100, Number.POSITIVE_INFINITY]) {
+      dynamicDelayMs = invalid;
+      const beforeCalls = persist.mock.calls.length;
+      ctrl.markDirty();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(persist).toHaveBeenCalledTimes(beforeCalls);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(persist).toHaveBeenCalledTimes(beforeCalls + 1);
+    }
+  });
 });

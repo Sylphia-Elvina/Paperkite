@@ -38,6 +38,7 @@ import {
   tryCloseTopDialog,
 } from "@/utils/dialogStack";
 import { buildEditableContextMenu } from "@/utils/editorContextMenu";
+import { formatErrorMessage } from "@/utils/error";
 import BookWorkspaceView from "@/views/BookWorkspaceView.vue";
 import LobbyView from "@/views/LobbyView.vue";
 
@@ -54,7 +55,15 @@ useGlobalImeDomSync();
 const appInfo = ref<AppInfo | null>(null);
 const startupStatus = ref<StartupStatus | null>(null);
 const rebuildingIndex = ref(false);
+const recheckingStartup = ref(false);
 const bookWorkspaceRef = ref<InstanceType<typeof BookWorkspaceView> | null>(null);
+
+const isStartupDegraded = computed(() =>
+  Boolean(startupStatus.value && !startupStatus.value.ok),
+);
+const isMobilePlatform = computed(
+  () => appInfo.value?.platform === "android" || appInfo.value?.platform === "ios",
+);
 
 const surfaceTransitionName = computed(() => {
   if (!ui.isMobileViewport) return "";
@@ -191,7 +200,7 @@ async function openSnapshotModal(request?: SnapshotModalRequest) {
     return;
   }
   if (!ws.currentBook || !ws.currentChapterId || !ws.currentChapter) {
-    ws.showToast("请先打开章节、大纲或笔记后再查看历史快照");
+    ws.showToast("请先打开章节、大纲、设定或笔记后再查看历史快照");
     return;
   }
   await launcher.openSnapshotModal({
@@ -320,6 +329,9 @@ async function handleVisibilityChange() {
 }
 
 async function handleGlobalKeydown(event: KeyboardEvent) {
+  if (isStartupDegraded.value) {
+    return;
+  }
   if (operationLock.isLocked) {
     const target = event.target as HTMLElement | null;
     const isOverlayActionBtn = Boolean(target?.closest(".op-lock-action-btn"));
@@ -364,6 +376,11 @@ function handleRootContextMenu(event: MouseEvent) {
 }
 
 async function initializeRuntimeStores() {
+  if (isTauriRuntime()) {
+    void ui.initCustomFont({
+      onFallback: (msg) => ws.showToast(msg),
+    });
+  }
   await ws.init();
   sync.setAfterRemoteChangeCallback(async () => {
     await ws.reloadAfterSync();
@@ -373,6 +390,36 @@ async function initializeRuntimeStores() {
     sync.notifyLocalChange(kind);
   });
   await sync.init();
+}
+
+async function fetchStartupStatus(): Promise<void> {
+  try {
+    startupStatus.value = await api.getStartupStatus();
+  } catch (err) {
+    startupStatus.value = {
+      ok: false,
+      errorCode: "STARTUP_STATUS_FETCH_FAILED",
+      errorMessage: `无法确认工作区启动状态，已自动进入保护模式防止误写：${formatErrorMessage(err)}`,
+      canRebuildIndex: false,
+      workspacePath: appInfo.value?.workspacePath ?? "",
+    };
+  }
+}
+
+async function handleRecheckStartupStatus() {
+  if (recheckingStartup.value) return;
+  recheckingStartup.value = true;
+  try {
+    await fetchStartupStatus();
+    if (startupStatus.value?.ok) {
+      await initializeRuntimeStores();
+      ws.showToast("工作区启动状态已恢复正常");
+    }
+  } catch (err) {
+    ws.setError(err);
+  } finally {
+    recheckingStartup.value = false;
+  }
 }
 
 async function handleRebuildWorkspaceIndex() {
@@ -417,17 +464,10 @@ onMounted(async () => {
   }
 
   if (isTauriRuntime()) {
-    void ui.initCustomFont({
-      onFallback: (msg) => ws.showToast(msg),
-    });
-    try {
-      startupStatus.value = await api.getStartupStatus();
-    } catch {
-      startupStatus.value = null;
-    }
+    await fetchStartupStatus();
   }
 
-  if (!startupStatus.value || startupStatus.value.ok) {
+  if (!isTauriRuntime() || startupStatus.value?.ok) {
     await initializeRuntimeStores();
   }
 
@@ -532,7 +572,7 @@ onBeforeUnmount(() => {
   >
     <!-- Global Frameless Desktop Top Bar -->
     <DesktopTopBar
-      v-if="!ui.focusMode && !ui.isMobileViewport"
+      v-if="!ui.focusMode && !ui.isMobileViewport && !isStartupDegraded"
       :platform="appInfo?.platform"
       @open-global-search="showGlobalSearch = true"
       @click-sync="handleStatusSyncClick"
@@ -540,7 +580,7 @@ onBeforeUnmount(() => {
     />
 
     <!-- Focus Mode Subtle Drag Strip & Exit Pill -->
-    <template v-if="ui.focusMode && !ui.isMobileViewport">
+    <template v-if="ui.focusMode && !ui.isMobileViewport && !isStartupDegraded">
       <div class="focus-drag-strip" data-tauri-drag-region @dblclick="handleTopbarDblClick" />
       <button class="focus-exit-btn" title="退出专注模式 (Esc)" @click="ui.toggleFocusMode()">
         <Minimize2 :size="14" />
@@ -571,7 +611,10 @@ onBeforeUnmount(() => {
             <code>{{ startupStatus.workspacePath }}</code>
           </div>
 
-          <p v-if="!startupStatus.canRebuildIndex" class="recovery-hint">
+          <p
+            v-if="!startupStatus.canRebuildIndex && startupStatus.errorCode !== 'STARTUP_STATUS_FETCH_FAILED'"
+            class="recovery-hint"
+          >
             当前工作区由更高版本的纸鸢创建，为避免降级覆写数据，请升级至最新版本后再打开。
           </p>
 
@@ -587,6 +630,17 @@ onBeforeUnmount(() => {
               <span>{{ rebuildingIndex ? "正在重建索引…" : "备份损坏索引并自动重建" }}</span>
             </button>
             <button
+              v-else-if="startupStatus.errorCode === 'STARTUP_STATUS_FETCH_FAILED'"
+              type="button"
+              class="recovery-btn primary"
+              :disabled="recheckingStartup"
+              @click="handleRecheckStartupStatus"
+            >
+              <RefreshCw :size="15" :class="{ spin: recheckingStartup }" />
+              <span>{{ recheckingStartup ? "正在重新检查…" : "重新检查状态" }}</span>
+            </button>
+            <button
+              v-if="!isMobilePlatform"
               type="button"
               class="recovery-btn"
               @click="handleOpenRecoveryFolder('workspace')"
@@ -595,6 +649,7 @@ onBeforeUnmount(() => {
               <span>打开工作区目录</span>
             </button>
             <button
+              v-if="!isMobilePlatform"
               type="button"
               class="recovery-btn"
               @click="handleOpenRecoveryFolder('logs')"
@@ -629,7 +684,7 @@ onBeforeUnmount(() => {
 
     <!-- Minimalist Global Bottom Status Bar (Desktop only) -->
     <DesktopStatusBar
-      v-if="!ui.focusMode && !ui.isMobileViewport"
+      v-if="!ui.focusMode && !ui.isMobileViewport && !isStartupDegraded"
       @click-sync="handleStatusSyncClick"
     />
 

@@ -15,8 +15,6 @@ import type { SnapshotModalRequest } from "@/types/models";
 import { formatErrorMessage } from "@/utils/error";
 import { computeOrderedTags } from "@/utils/tags";
 
-const AUTO_SAVE_DELAY_MS = 2000;
-
 const props = defineProps<{
   noteId: string;
 }>();
@@ -67,7 +65,7 @@ const existingNoteTags = computed(() =>
 );
 
 const saver = useAutoSaveController({
-  delayMs: AUTO_SAVE_DELAY_MS,
+  delayMs: () => ui.autoSaveDelayMs,
   canSave: () =>
     Boolean(
       ws.currentBook &&

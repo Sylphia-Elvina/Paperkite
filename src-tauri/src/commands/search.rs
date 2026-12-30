@@ -5,15 +5,20 @@ use crate::search::{self, ReplaceReport, SearchMatch, SearchScope, WorkspaceSear
 use crate::storage::WorkspaceStore;
 
 use super::log_cmd_result;
+use super::system::StartupHealth;
 
 #[tauri::command]
 pub async fn search_book(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     query: String,
     scope: SearchScope,
     case_sensitive: bool,
 ) -> PaperkiteResult<Vec<SearchMatch>> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         search::search_book(&store_owned, &book_id, &query, scope, case_sensitive)
@@ -25,8 +30,10 @@ pub async fn search_book(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn replace_in_book(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     book_id: String,
     query: String,
     replacement: String,
@@ -34,6 +41,9 @@ pub async fn replace_in_book(
     case_sensitive: bool,
     target_ids: Option<Vec<String>>,
 ) -> PaperkiteResult<ReplaceReport> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         search::replace_in_book(
@@ -55,10 +65,14 @@ pub async fn replace_in_book(
 #[tauri::command]
 pub async fn search_workspace(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     query: String,
     scope: SearchScope,
     case_sensitive: bool,
 ) -> PaperkiteResult<Vec<WorkspaceSearchMatch>> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         search::search_workspace(&store_owned, &query, scope, case_sensitive)

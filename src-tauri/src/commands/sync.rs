@@ -14,6 +14,7 @@ use crate::sync::{
 };
 
 use super::log_cmd_result;
+use super::system::StartupHealth;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,16 +31,21 @@ pub struct ExportPendingSyncZipResult {
 pub fn get_sync_config(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
 ) -> PaperkiteResult<SyncConfigView> {
-    log_cmd_result(sync.get_config(&store))
+    log_cmd_result(health.ensure_healthy().and_then(|()| sync.get_config(&store)))
 }
 
 #[tauri::command]
 pub async fn save_sync_config(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     input: SaveSyncConfigInput,
 ) -> PaperkiteResult<SyncConfigView> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res =
@@ -54,8 +60,12 @@ pub async fn save_sync_config(
 pub async fn test_sync_connection(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     input: Option<TestSyncConnectionInput>,
 ) -> PaperkiteResult<SyncConnectionTestResult> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res =
@@ -70,8 +80,12 @@ pub async fn test_sync_connection(
 pub async fn trigger_sync(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     force: Option<bool>,
 ) -> PaperkiteResult<SyncReport> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let is_force = force.unwrap_or(false);
@@ -87,26 +101,36 @@ pub async fn trigger_sync(
 pub fn get_sync_status(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
 ) -> PaperkiteResult<SyncStatusSnapshot> {
-    log_cmd_result(sync.get_status(&store))
+    log_cmd_result(health.ensure_healthy().and_then(|()| sync.get_status(&store)))
 }
 
 #[tauri::command]
 pub fn list_conflicts(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     book_id: Option<String>,
 ) -> PaperkiteResult<Vec<ConflictItem>> {
-    log_cmd_result(sync.list_conflicts(&store, book_id.as_deref()))
+    log_cmd_result(
+        health
+            .ensure_healthy()
+            .and_then(|()| sync.list_conflicts(&store, book_id.as_deref())),
+    )
 }
 
 #[tauri::command]
 pub async fn resolve_conflict(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     conflict_id: String,
     resolved_content: String,
 ) -> PaperkiteResult<()> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -122,8 +146,12 @@ pub async fn resolve_conflict(
 pub async fn discard_conflict(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     conflict_id: String,
 ) -> PaperkiteResult<()> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -139,7 +167,11 @@ pub async fn discard_conflict(
 pub async fn reset_sync_baseline(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
 ) -> PaperkiteResult<()> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res =
@@ -154,8 +186,12 @@ pub async fn reset_sync_baseline(
 pub async fn prune_remote_blobs(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     grace_hours: Option<u64>,
 ) -> PaperkiteResult<PruneRemoteBlobsReport> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -171,7 +207,11 @@ pub async fn prune_remote_blobs(
 pub async fn clear_remote_sync_data(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
 ) -> PaperkiteResult<ClearRemoteSyncResult> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -187,8 +227,12 @@ pub async fn clear_remote_sync_data(
 pub async fn get_remote_storage_usage(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     grace_hours: Option<u64>,
 ) -> PaperkiteResult<RemoteStorageUsage> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -204,9 +248,13 @@ pub async fn get_remote_storage_usage(
 pub async fn prepare_sync_plan(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     force: Option<bool>,
     skip_pull_if_pending: Option<bool>,
 ) -> PaperkiteResult<SyncPrepareOutcome> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let is_force = force.unwrap_or(false);
@@ -224,9 +272,13 @@ pub async fn prepare_sync_plan(
 pub async fn get_pending_sync_item_detail(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     plan_id: String,
     rel_path: String,
 ) -> PaperkiteResult<PendingSyncItemDetail> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -242,8 +294,12 @@ pub async fn get_pending_sync_item_detail(
 pub async fn commit_sync_plan(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     plan_id: String,
 ) -> PaperkiteResult<SyncReport> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -260,8 +316,12 @@ pub async fn export_pending_sync_zip(
     app: AppHandle,
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     plan_id: String,
 ) -> PaperkiteResult<ExportPendingSyncZipResult> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -291,9 +351,13 @@ pub async fn export_pending_sync_zip(
 pub async fn cancel_sync_plan(
     store: State<'_, WorkspaceStore>,
     sync: State<'_, SyncManager>,
+    health: State<'_, StartupHealth>,
     plan_id: Option<String>,
     disable_auto_sync: Option<bool>,
 ) -> PaperkiteResult<SyncConfigView> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let store_owned = store.inner().clone();
     let sync_arc = sync.inner().clone();
     let disable_auto = disable_auto_sync.unwrap_or(true);

@@ -403,9 +403,12 @@ impl WorkspaceStore {
         let note_ref = meta
             .as_ref()
             .and_then(|item| read_trash_note_ref(item_dir, item));
+        let entity_ref = meta
+            .as_ref()
+            .and_then(|item| read_trash_entity_ref(item_dir, item));
         fs::remove_dir_all(item_dir)?;
         if let Some(item) = meta {
-            self.cleanup_artifacts_for_trash_item(&item, note_ref);
+            self.cleanup_artifacts_for_trash_item(&item, note_ref, entity_ref);
         }
         Ok(true)
     }
@@ -704,6 +707,7 @@ impl WorkspaceStore {
         &self,
         item: &TrashItem,
         note_ref: Option<(Option<String>, String)>,
+        entity_ref: Option<String>,
     ) {
         match item.kind {
             TrashItemKind::Book => {
@@ -751,7 +755,18 @@ impl WorkspaceStore {
                     }
                 }
             }
-            TrashItemKind::Entity => {}
+            TrashItemKind::Entity => {
+                if let (Some(ref bid), Some(entity_id)) = (&item.book_id, entity_ref) {
+                    let live_exists = self
+                        .entity_path(bid, &entity_id)
+                        .map(|p| p.exists())
+                        .unwrap_or(true);
+                    if !live_exists {
+                        let _ =
+                            self.remove_target_snapshots(bid, &SnapshotTarget::entity(&entity_id));
+                    }
+                }
+            }
         }
     }
 }
@@ -802,6 +817,15 @@ fn read_trash_note_ref(
     read_json_file::<NoteItem>(&item_dir.join("note.json"))
         .ok()
         .map(|note| (note.book_id, note.id))
+}
+
+fn read_trash_entity_ref(item_dir: &Path, item: &TrashItem) -> Option<String> {
+    if item.kind != TrashItemKind::Entity {
+        return None;
+    }
+    read_json_file::<EntityCard>(&item_dir.join("entity.json"))
+        .ok()
+        .map(|card| card.id)
 }
 
 #[cfg(test)]

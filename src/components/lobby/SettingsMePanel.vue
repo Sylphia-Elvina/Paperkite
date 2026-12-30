@@ -398,7 +398,7 @@ async function handleManualSync() {
             </div>
             <div class="entry-main">
               <div class="entry-title">本地存储</div>
-              <div class="entry-sub">查看本地工作区目录</div>
+              <div class="entry-sub">自动保存、历史快照、工作区目录与运行日志</div>
             </div>
             <ChevronRight :size="16" class="entry-arrow" />
           </button>
@@ -418,7 +418,11 @@ async function handleManualSync() {
       <SettingsNumberingPage v-else-if="ui.meSubpage === 'settings-numbering'" />
 
       <!-- Level 3D: Local Storage -->
-      <SettingsStoragePage v-else-if="ui.meSubpage === 'settings-storage'" :app-info="props.appInfo" />
+      <SettingsStoragePage
+        v-else-if="ui.meSubpage === 'settings-storage'"
+        :app-info="props.appInfo"
+        @busy-change="setSubpageBusy('settings-storage', $event)"
+      />
 
       <!-- Level 2C: WebDAV Cloud Sync Overview & Subpages -->
       <SettingsSyncPage

@@ -72,6 +72,7 @@ impl WorkspaceStore {
         _book_guard: &MutexGuard<'_, ()>,
         book_id: &str,
         input: SaveEntityInput,
+        protect_before_drop: bool,
     ) -> PaperkiteResult<EntityCard> {
         let trimmed_name = input.name.trim();
         if trimmed_name.is_empty() {
@@ -80,7 +81,7 @@ impl WorkspaceStore {
         let _ = self.get_book_tree(book_id)?;
 
         let now = Utc::now();
-        let (id, created_at, order) = match input.id {
+        let (id, created_at, order, existing_card) = match input.id {
             Some(existing_id) if !existing_id.trim().is_empty() => {
                 let path = self.entity_path(book_id, &existing_id)?;
                 if !path.exists() {
@@ -94,8 +95,8 @@ impl WorkspaceStore {
                     Err(_) => None,
                 };
                 let created = existing.as_ref().map(|c| c.created_at).unwrap_or(now);
-                let ord = existing.and_then(|c| c.order);
-                (existing_id, created, ord)
+                let ord = existing.as_ref().and_then(|c| c.order);
+                (existing_id, created, ord, existing)
             }
             _ => {
                 let next_top = self
@@ -105,7 +106,7 @@ impl WorkspaceStore {
                     .min()
                     .map(|m| m - 1)
                     .unwrap_or(-1);
-                (new_prefixed_id("ent"), now, Some(next_top))
+                (new_prefixed_id("ent"), now, Some(next_top), None)
             }
         };
 
@@ -144,7 +145,7 @@ impl WorkspaceStore {
             highlight_enabled: input.highlight_enabled,
             color_token,
             summary_fields: input.summary_fields,
-            detail_markdown: input.detail_markdown,
+            detail_markdown: crate::util::normalize_line_endings(&input.detail_markdown),
             tags,
             order,
             created_at,
@@ -152,8 +153,46 @@ impl WorkspaceStore {
             extensions: input.extensions,
         };
 
+        if protect_before_drop {
+            if let Some(ref prev) = existing_card {
+                if crate::storage::snapshot::should_protect_entity_before_drop(prev, &card) {
+                    let prev_json = crate::storage::snapshot::entity_to_snapshot_json(prev)?;
+                    self.maybe_create_snapshot_for_target(
+                        book_id,
+                        &crate::storage::snapshot::SnapshotTarget::entity(&id),
+                        &prev_json,
+                        true,
+                        "before_drop",
+                    )?;
+                }
+            }
+        }
+
         let path = self.entity_path(book_id, &id)?;
         atomic_write_json(&path, &card)?;
+        Ok(card)
+    }
+
+    pub(crate) fn save_entity_internal(
+        &self,
+        book_id: &str,
+        input: SaveEntityInput,
+        create_snapshot: bool,
+    ) -> PaperkiteResult<EntityCard> {
+        let book_lock = self.book_mutex(book_id)?;
+        let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let card = self.save_entity_locked(&guard, book_id, input, true)?;
+        if create_snapshot {
+            if let Ok(snap_json) = crate::storage::snapshot::entity_to_snapshot_json(&card) {
+                let _ = self.maybe_create_snapshot_for_target(
+                    book_id,
+                    &crate::storage::snapshot::SnapshotTarget::entity(&card.id),
+                    &snap_json,
+                    false,
+                    "auto",
+                );
+            }
+        }
         Ok(card)
     }
 
@@ -162,9 +201,7 @@ impl WorkspaceStore {
         book_id: &str,
         input: SaveEntityInput,
     ) -> PaperkiteResult<EntityCard> {
-        let book_lock = self.book_mutex(book_id)?;
-        let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.save_entity_locked(&guard, book_id, input)
+        self.save_entity_internal(book_id, input, true)
     }
 
     pub fn reorder_entities(

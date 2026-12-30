@@ -62,6 +62,7 @@ impl WorkspaceStore {
         &self,
         _book_guard: &MutexGuard<'_, ()>,
         input: SaveNoteInput,
+        protect_before_drop: bool,
     ) -> PaperkiteResult<NoteItem> {
         let bid = input
             .book_id
@@ -91,8 +92,8 @@ impl WorkspaceStore {
             None => None,
         };
 
-        let (created_at, order) = match existing_note {
-            Some(existing) => (existing.created_at, existing.order),
+        let (created_at, order, old_content) = match existing_note {
+            Some(existing) => (existing.created_at, existing.order, Some(existing.content)),
             None => {
                 let next_top = self
                     .list_notes(NoteScope::Book, Some(&bid))?
@@ -101,11 +102,28 @@ impl WorkspaceStore {
                     .min()
                     .map(|m| m - 1)
                     .unwrap_or(-1);
-                (now, Some(next_top))
+                (now, Some(next_top), None)
             }
         };
 
         let path = self.book_note_path(&bid, &id)?;
+        let normalized_content = normalize_line_endings(&input.content);
+        if protect_before_drop {
+            if let Some(ref prev_content) = old_content {
+                if crate::storage::snapshot::should_protect_before_drop(
+                    prev_content,
+                    &normalized_content,
+                ) {
+                    self.maybe_create_snapshot_for_target(
+                        &bid,
+                        &SnapshotTarget::note(&id),
+                        prev_content,
+                        true,
+                        "before_drop",
+                    )?;
+                }
+            }
+        }
 
         let tags: Vec<String> = input
             .tags
@@ -122,7 +140,7 @@ impl WorkspaceStore {
             title: input.title.trim().to_string(),
             tags,
             order,
-            content: normalize_line_endings(&input.content),
+            content: normalized_content,
             created_at,
             updated_at: now,
             extensions: input.extensions,
@@ -143,11 +161,9 @@ impl WorkspaceStore {
             .ok_or_else(|| PaperkiteError::InvalidInput("保存本书笔记需要提供 bookId".into()))?
             .to_string();
 
-        let note = {
-            let book_lock = self.book_mutex(&bid)?;
-            let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.save_note_locked(&guard, input)?
-        };
+        let book_lock = self.book_mutex(&bid)?;
+        let guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let note = self.save_note_locked(&guard, input, true)?;
 
         if create_snapshot {
             let _ = self.maybe_create_snapshot_for_target(

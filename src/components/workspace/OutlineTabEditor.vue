@@ -46,8 +46,6 @@ const dialog = useDialogStore();
 const ctxMenu = useContextMenuStore();
 const launcher = useModalLauncherStore();
 
-const AUTO_SAVE_DELAY_MS = 2000;
-
 const editorRef = ref<InstanceType<typeof NovelEditor> | null>(null);
 const content = ref("");
 const canUndo = ref(false);
@@ -64,7 +62,7 @@ let unregisterFlusher: (() => void) | null = null;
 const effectiveScope = computed<OutlineScope>(() => loadedScope.value ?? props.scope);
 
 const saver = useAutoSaveController({
-  delayMs: AUTO_SAVE_DELAY_MS,
+  delayMs: () => ui.autoSaveDelayMs,
   canSave: () => Boolean(loadedBookId.value && loadedScope.value && !isDeleted),
   capture: () => ({
     bookId: loadedBookId.value!,

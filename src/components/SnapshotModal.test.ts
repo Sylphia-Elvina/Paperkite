@@ -138,12 +138,15 @@ describe("SnapshotModal", () => {
 
   it("loads list on desktop, auto-selects first snapshot, switches filters and view modes, and shows degraded banner", async () => {
     const autoSnap = makeMeta({ id: "snap_auto", reason: "auto", excerpt: "自动备份内容" });
+    const sysSnap = makeMeta({ id: "snap_sys", reason: "before_drop", excerpt: "骤减前旧稿" });
     const manualSnap = makeMeta({ id: "snap_manual", reason: "manual", excerpt: "手动留档内容" });
-    apiMocks.listSnapshots.mockResolvedValueOnce([autoSnap, manualSnap]);
+    apiMocks.listSnapshots.mockResolvedValueOnce([autoSnap, sysSnap, manualSnap]);
     apiMocks.readSnapshot.mockImplementation(async (_b: string, _t: string, id: string) =>
       id === "snap_manual"
         ? makeRecord({ ...manualSnap, content: "手动正文全文" })
-        : makeRecord({ ...autoSnap, content: "第一行旧稿\n第二行相同" }),
+        : id === "snap_sys"
+          ? makeRecord({ ...sysSnap, content: "骤减前完整旧稿" })
+          : makeRecord({ ...autoSnap, content: "第一行旧稿\n第二行相同" }),
     );
     diffState.degraded = true;
 
@@ -167,13 +170,21 @@ describe("SnapshotModal", () => {
 
     // Filter to manual -> auto-switches selected snapshot to manual
     const tabs = wrapper.findAll('[role="tab"]');
+    expect(tabs).toHaveLength(4);
     await tabs[1].trigger("click");
     await flushPromises();
     expect(wrapper.findAll(".snap-item")).toHaveLength(1);
     expect(wrapper.find(".raw-box").text()).toContain("手动正文全文");
 
-    // Filter to auto
+    // Filter to system protection
     await tabs[2].trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll(".snap-item")).toHaveLength(1);
+    expect(wrapper.find(".snap-reason").text()).toContain("骤减前保护");
+    expect(wrapper.find(".raw-box").text()).toContain("骤减前完整旧稿");
+
+    // Filter to auto
+    await tabs[3].trigger("click");
     await flushPromises();
     expect(wrapper.findAll(".snap-item")).toHaveLength(1);
     expect(wrapper.find(".snap-excerpt").text()).toContain("自动备份内容");
@@ -181,7 +192,65 @@ describe("SnapshotModal", () => {
     // Filter back to all
     await tabs[0].trigger("click");
     await flushPromises();
-    expect(wrapper.findAll(".snap-item")).toHaveLength(2);
+    expect(wrapper.findAll(".snap-item")).toHaveLength(3);
+  });
+
+  it("renders entity snapshots as readable Chinese text instead of raw JSON", async () => {
+    const entitySnapJson = JSON.stringify({
+      name: "角色甲",
+      icon: "user",
+      aliases: ["甲别名"],
+      highlightEnabled: true,
+      colorToken: "character",
+      summaryFields: [{ label: "身份", value: "初版身份" }],
+      detailMarkdown: "旧版设定详情",
+      tags: ["核心"],
+      extensions: {},
+    });
+    const currentEntityJson = JSON.stringify({
+      name: "角色甲",
+      icon: "user",
+      aliases: ["甲别名"],
+      highlightEnabled: false,
+      colorToken: "faction",
+      summaryFields: [{ label: "身份", value: "新版身份" }],
+      detailMarkdown: "新版设定详情",
+      tags: ["核心"],
+      extensions: {},
+    });
+    const snapMeta = makeMeta({
+      id: "snap_ent_1",
+      targetKind: "entity",
+      targetId: "ent_1",
+      reason: "auto",
+      excerpt: "角色甲 · 别名：甲别名",
+    });
+    apiMocks.listSnapshots.mockResolvedValueOnce([snapMeta]);
+    apiMocks.readSnapshot.mockResolvedValueOnce(
+      makeRecord({
+        ...snapMeta,
+        content: entitySnapJson,
+      }),
+    );
+
+    const { wrapper } = mountModal({
+      request: makeRequest({
+        targetKind: "entity",
+        targetId: "ent_1",
+        title: "角色甲",
+        currentContent: currentEntityJson,
+      }),
+    });
+    await flushPromises();
+
+    expect(wrapper.find(".modal-head-title").text()).toContain("设定历史快照 · 角色甲");
+    const rawBtn = wrapper.findAll(".seg-btn").find((b) => b.text().includes("快照全文预览"));
+    await rawBtn!.trigger("click");
+    const rawText = wrapper.find(".raw-box").text();
+    expect(rawText).toContain("名称：角色甲");
+    expect(rawText).toContain("身份：初版身份");
+    expect(rawText).toContain("旧版设定详情");
+    expect(rawText).not.toContain("{");
   });
 
   it("handles empty filter results, keyboard Enter/Space selection, and initial listSnapshots failure", async () => {
@@ -213,7 +282,7 @@ describe("SnapshotModal", () => {
     await tabs[1].trigger("click");
     await flushPromises();
     expect(wrapper.findAll(".snap-item")).toHaveLength(0);
-    expect(wrapper.find(".snap-list .empty-tip").text()).toContain("暂无手动留档记录");
+    expect(wrapper.find(".snap-list .empty-tip").text()).toContain("暂无手动快照记录");
     expect(wrapper.find(".preview-bar").exists()).toBe(false);
     expect(wrapper.find(".snap-preview .empty-tip").text()).toContain("选择左侧快照以查看差异对比与恢复");
 
@@ -282,11 +351,11 @@ describe("SnapshotModal", () => {
     const { wrapper, ws, dialog } = mountModal({ request: makeRequest({ onRestored }) });
     await flushPromises();
 
-    // Switch filter to auto before creating manual snapshot
+    // Switch filter to auto (tabs[3]) before creating manual snapshot
     const tabs = wrapper.findAll('[role="tab"]');
-    await tabs[2].trigger("click");
+    await tabs[3].trigger("click");
     await flushPromises();
-    expect(tabs[2].attributes("aria-selected")).toBe("true");
+    expect(tabs[3].attributes("aria-selected")).toBe("true");
 
     const callOrder: string[] = [];
     const flushSpy = vi.spyOn(ws, "flushPendingSaves").mockImplementation(async () => {
@@ -536,5 +605,31 @@ describe("SnapshotModal", () => {
     d3.reject(new Error("卸载后快照读取失败"));
     await flushPromises();
     expect(ws.errorMessage).toBeNull();
+  });
+
+  it("switches filter back to all after creating manual snapshot on mobile viewport", async () => {
+    const sysSnap = makeMeta({ id: "snap_sys", reason: "before_drop", excerpt: "系统保护" });
+    const manualSnap = makeMeta({ id: "snap_new", reason: "manual", excerpt: "移动端手动留档" });
+    apiMocks.listSnapshots
+      .mockResolvedValueOnce([sysSnap])
+      .mockResolvedValueOnce([manualSnap, sysSnap]);
+    apiMocks.createManualSnapshot.mockResolvedValueOnce(true);
+
+    const { wrapper, ws } = mountModal({ mobile: true });
+    await flushPromises();
+    vi.spyOn(ws, "flushPendingSaves").mockResolvedValueOnce(true);
+
+    const tabs = wrapper.findAll('[role="tab"]');
+    await tabs[2].trigger("click");
+    await flushPromises();
+    expect(tabs[2].attributes("aria-selected")).toBe("true");
+
+    const manualBtn = wrapper.findAll("button").find((b) => b.text().includes("立即留档"));
+    await manualBtn!.trigger("click");
+    await flushPromises();
+
+    expect(tabs[0].attributes("aria-selected")).toBe("true");
+    expect(wrapper.findAll(".snap-item")).toHaveLength(2);
+    expect(wrapper.findAll(".snap-item")[0].text()).toContain("移动端手动留档");
   });
 });

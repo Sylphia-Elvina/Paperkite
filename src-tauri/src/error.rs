@@ -18,6 +18,9 @@ pub enum PaperkiteError {
     #[error("Unsupported schema version {found} (max supported: {supported})")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
 
+    #[error("Workspace is in degraded recovery mode: {0}")]
+    StartupDegraded(String),
+
     #[error("Sync error: {0}")]
     Sync(String),
 
@@ -52,6 +55,7 @@ impl PaperkiteError {
             PaperkiteError::NotFound(_) => "NOT_FOUND",
             PaperkiteError::InvalidInput(_) => "INVALID_INPUT",
             PaperkiteError::UnsupportedSchemaVersion { .. } => "UNSUPPORTED_SCHEMA",
+            PaperkiteError::StartupDegraded(_) => "STARTUP_DEGRADED",
             PaperkiteError::Sync(_) => "SYNC_ERROR",
             PaperkiteError::SyncPreconditionFailed(_) => "SYNC_PRECONDITION_FAILED",
             PaperkiteError::SyncPlanStale(_) => "SYNC_PLAN_STALE",

@@ -105,7 +105,9 @@ function openDetailMoreMenu(event: MouseEvent) {
   const detail = ui.mobileBookDetail;
   if (!detail) return;
   if (detail.kind === "entity") {
-    entityEditorRef.value?.openMoreMenu(event);
+    entityEditorRef.value?.openMoreMenu(event, {
+      onOpenSnapshots: (req) => emit("open-snapshots", req),
+    });
   } else if (detail.kind === "outline") {
     outlineEditorRef.value?.openMoreMenu(event, {
       onOpenSnapshots: (req) => emit("open-snapshots", req),
@@ -263,6 +265,9 @@ async function handleDetailOpenSnapshots() {
     if (req) emit("open-snapshots", req);
   } else if (kind === "note") {
     const req = await noteEditorRef.value?.getSnapshotRequest();
+    if (req) emit("open-snapshots", req);
+  } else if (kind === "entity") {
+    const req = await entityEditorRef.value?.getSnapshotRequest();
     if (req) emit("open-snapshots", req);
   }
 }
@@ -447,6 +452,7 @@ defineExpose({
             @saved="(id) => handleDetailSaved('entity', id)"
             @deleted="handleDetailDeleted"
             @open-appearances="handleOpenEntityAppearances"
+            @open-snapshots="(req) => emit('open-snapshots', req)"
           />
           <EntityAppearancesView
             v-else-if="ui.mobileBookDetail.kind === 'entity-appearances'"

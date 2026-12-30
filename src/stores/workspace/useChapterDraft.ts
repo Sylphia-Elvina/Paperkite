@@ -1,6 +1,7 @@
 import { computed, ref, type Ref } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
 import { useAutoSaveController } from "@/composables/useAutoSaveController";
+import { DEFAULT_AUTO_SAVE_DELAY_SECS, useUiStore } from "@/stores/ui";
 import type { RegisterAutoSaveControllerFn } from "@/stores/workspace";
 import { formatErrorMessage } from "@/utils/error";
 import { countNovelWords } from "@/utils/wordCount";
@@ -78,8 +79,16 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
     }
   }
 
+  function resolveAutoSaveDelayMs(): number {
+    try {
+      return useUiStore().autoSaveDelayMs;
+    } catch {
+      return DEFAULT_AUTO_SAVE_DELAY_SECS * 1000;
+    }
+  }
+
   const chapterSaver = useAutoSaveController({
-    delayMs: 2000,
+    delayMs: resolveAutoSaveDelayMs,
     canSave: () =>
       isTauriRuntime() && Boolean(deps.currentBook.value && currentChapterId.value),
     capture: () => ({
@@ -136,7 +145,7 @@ export function useChapterDraft(deps: UseChapterDraftDeps) {
   });
 
   const outlineSaver = useAutoSaveController({
-    delayMs: 2000,
+    delayMs: resolveAutoSaveDelayMs,
     canSave: () =>
       isTauriRuntime() && Boolean(deps.currentBook.value && currentChapterId.value),
     capture: () => ({

@@ -25,8 +25,12 @@ import {
   type TypographySettings,
 } from "./ui/useAppearanceSettings";
 import {
+  ALLOWED_AUTO_SAVE_DELAY_SECS,
+  DEFAULT_AUTO_SAVE_DELAY_SECS,
   DEFAULT_QUICK_TOOL_ORDER,
+  sanitizeAutoSaveDelaySecs,
   useEditorPreferences,
+  type AutoSaveDelaySecs,
   type BookSortMode,
   type QuickToolId,
 } from "./ui/useEditorPreferences";
@@ -64,6 +68,7 @@ export type {
   DocumentFormattingMap,
   TypographySettings,
   BookSortMode,
+  AutoSaveDelaySecs,
   QuickToolId,
   AppSurface,
   LobbyTab,
@@ -92,6 +97,9 @@ export {
   calcPrivacyFadeMix,
   migrateLegacyPrivacyFade,
   DEFAULT_QUICK_TOOL_ORDER,
+  DEFAULT_AUTO_SAVE_DELAY_SECS,
+  ALLOWED_AUTO_SAVE_DELAY_SECS,
+  sanitizeAutoSaveDelaySecs,
 };
 
 export const useUiStore = defineStore("ui", () => {

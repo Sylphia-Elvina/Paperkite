@@ -262,7 +262,7 @@ async function runReplaceSelected() {
 
   const ok = await dialog.confirm({
     title: "确认批量替换",
-    message: `确定将已勾选的 ${ids.length} 份文档（共 ${selectedOccurrences} 处）中的「${q}」替换为「${repl}」吗？\n替换章节正文前会自动创建历史快照留档。`,
+    message: `确定将已勾选的 ${ids.length} 份文档（共 ${selectedOccurrences} 处）中的「${q}」替换为「${repl}」吗？\n替换前会自动创建历史快照留档。`,
     confirmText: "确认替换",
     danger: false,
   });
@@ -282,38 +282,70 @@ async function runReplaceSelected() {
         if (!flushed) {
           throw new Error("当前文档保存失败，已中止批量替换以防覆盖最新修改");
         }
-        const rep = await api.replaceInBook({
-          bookId,
-          query: q,
-          replacement: repl,
-          scope: "all",
-          caseSensitive: cs,
-          targetIds: ids,
-        });
-        await ws.refreshCurrentBookTree();
-        if (ws.currentChapterId) {
-          await ws.selectChapter(ws.currentChapterId);
+        let replaceInvoked = false;
+        let rep: { filesUpdated: number; totalReplacements: number } | null = null;
+        try {
+          replaceInvoked = true;
+          rep = await api.replaceInBook({
+            bookId,
+            query: q,
+            replacement: repl,
+            scope: "all",
+            caseSensitive: cs,
+            targetIds: ids,
+          });
+        } finally {
+          if (replaceInvoked) {
+            if (ws.currentBook?.id === bookId) {
+              try {
+                await ws.refreshCurrentBookTree();
+              } catch {
+                // Preserve original replace error and continue syncing remaining assets
+              }
+              if (ws.currentBook?.id === bookId && ws.currentChapterId) {
+                try {
+                  await ws.selectChapter(ws.currentChapterId);
+                } catch {
+                  // Continue syncing entities/notes/outlines even if chapter reload fails
+                }
+              }
+              if (ws.currentBook?.id === bookId) {
+                try {
+                  await ws.refreshEntities();
+                } catch {
+                  // Continue syncing notes and notifications
+                }
+              }
+              if (ws.currentBook?.id === bookId) {
+                try {
+                  await ws.refreshBookNotes();
+                } catch {
+                  // Continue updating tab titles and notifications
+                }
+              }
+              if (ws.currentBook?.id === bookId) {
+                for (const ch of ws.currentBook.chapters) {
+                  ws.updateTabTitle(`chapter:${ch.id}`, ch.title);
+                  ws.updateTabTitle(`outline:chap:${ch.id}`, `章纲 · ${ch.title}`);
+                }
+                for (const ent of ws.entities) {
+                  ws.updateTabTitle(`entity:${ent.id}`, ent.name);
+                }
+                for (const note of ws.bookNotes) {
+                  ws.updateTabTitle(`note:${note.id}`, note.title || "无标题笔记");
+                }
+                launcher.notifyAllOutlinesUpdated();
+                launcher.notifyAllNotesUpdated();
+                launcher.notifyEntityRestored("*");
+              }
+            }
+            ws.notifyMutation();
+          }
         }
-        await ws.refreshEntities();
-        await ws.refreshBookNotes();
-        if (ws.currentBook?.id === bookId) {
-          for (const ch of ws.currentBook.chapters) {
-            ws.updateTabTitle(`chapter:${ch.id}`, ch.title);
-            ws.updateTabTitle(`outline:chap:${ch.id}`, `章纲 · ${ch.title}`);
-          }
-          for (const ent of ws.entities) {
-            ws.updateTabTitle(`entity:${ent.id}`, ent.name);
-          }
-          for (const note of ws.bookNotes) {
-            ws.updateTabTitle(`note:${note.id}`, note.title || "无标题笔记");
-          }
+        if (rep) {
+          ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
+          await runSearch({ allowDuringReplace: true });
         }
-        launcher.notifyAllOutlinesUpdated();
-        launcher.notifyAllNotesUpdated();
-        launcher.notifyEntityRestored("*");
-        ws.notifyMutation();
-        ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
-        await runSearch({ allowDuringReplace: true });
       },
     );
   } catch (err) {

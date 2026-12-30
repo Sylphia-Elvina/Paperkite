@@ -16,6 +16,8 @@ use crate::storage::font::{
 };
 use crate::storage::WorkspaceStore;
 
+use super::system::StartupHealth;
+
 static FONT_PICK_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 struct PickInProgressGuard;
@@ -53,7 +55,11 @@ impl Drop for StagingFileGuard {
 #[tauri::command]
 pub async fn get_custom_font_info(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
 ) -> PaperkiteResult<Option<CustomFontInfo>> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let fonts_dir = store.fonts_dir();
     let res = tauri::async_runtime::spawn_blocking(move || storage_get_custom_font_info(&fonts_dir))
         .await
@@ -66,7 +72,11 @@ pub async fn get_custom_font_info(
 pub async fn pick_custom_font_candidate(
     app: AppHandle,
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
 ) -> PaperkiteResult<PickCustomFontCandidateResult> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let _pick_guard = match PickInProgressGuard::acquire() {
         Ok(g) => g,
         Err(err) => return log_cmd_result(Err(err)),
@@ -180,8 +190,12 @@ pub async fn pick_custom_font_candidate(
 #[tauri::command]
 pub async fn read_custom_font_bytes(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     token: Option<String>,
 ) -> PaperkiteResult<tauri::ipc::Response> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let fonts_dir = store.fonts_dir();
     let res = tauri::async_runtime::spawn_blocking(move || match token {
         Some(t) if !t.trim().is_empty() => storage_read_pending_custom_font_bytes(&fonts_dir, &t),
@@ -196,8 +210,12 @@ pub async fn read_custom_font_bytes(
 #[tauri::command]
 pub async fn commit_custom_font_import(
     store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
     token: String,
 ) -> PaperkiteResult<CustomFontInfo> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let fonts_dir = store.fonts_dir();
     let res = tauri::async_runtime::spawn_blocking(move || {
         storage_commit_custom_font_candidate(&fonts_dir, &token)
@@ -221,7 +239,13 @@ pub async fn discard_custom_font_import(token: Option<String>) -> PaperkiteResul
 }
 
 #[tauri::command]
-pub async fn clear_custom_font(store: State<'_, WorkspaceStore>) -> PaperkiteResult<()> {
+pub async fn clear_custom_font(
+    store: State<'_, WorkspaceStore>,
+    health: State<'_, StartupHealth>,
+) -> PaperkiteResult<()> {
+    if let Err(err) = health.ensure_healthy() {
+        return log_cmd_result(Err(err));
+    }
     let fonts_dir = store.fonts_dir();
     let res = tauri::async_runtime::spawn_blocking(move || storage_clear_custom_font(&fonts_dir))
         .await

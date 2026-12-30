@@ -369,7 +369,7 @@ pub fn replace_in_book(
     let mut total_replacements = 0usize;
     let mut latest_total_words: Option<usize> = None;
 
-    {
+    let replace_res: PaperkiteResult<()> = (|| {
         let book_lock = store.book_mutex(book_id)?;
         let book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut book = store.get_book_tree(book_id)?;
@@ -391,14 +391,14 @@ pub fn replace_in_book(
                 if let Ok(doc) = store.read_chapter_with_meta(book_id, ch) {
                     let (next, count) = replace_text_with_regex(&doc.content, &re, replacement);
                     if count > 0 {
-                        // Protect original chapter text before batch replacement; skip duplicate auto snapshot.
-                        let _ = store.maybe_create_snapshot(
+                        // Protect original chapter text before batch replacement; abort on failure.
+                        store.maybe_create_snapshot(
                             book_id,
                             &ch.id,
                             &doc.content,
                             true,
                             "before_replace",
-                        );
+                        )?;
                         content_updates.push((ch.id.clone(), next));
                         ch_count += count;
                     }
@@ -409,15 +409,14 @@ pub fn replace_in_book(
                 }
             }
 
-            if let Some(total_words) = store.apply_chapter_batch_updates_locked(
+            store.apply_chapter_batch_updates_locked(
                 &book_guard,
                 book_id,
                 &mut book,
                 &title_updates,
                 &content_updates,
-            )? {
-                latest_total_words = Some(total_words);
-            }
+                &mut latest_total_words,
+            )?;
         }
 
         if scope == SearchScope::All || scope == SearchScope::Outlines {
@@ -497,6 +496,7 @@ pub fn replace_in_book(
                 if !should_process(&card.id) {
                     continue;
                 }
+                let orig_card = card.clone();
                 let mut count = 0usize;
                 let (next_name, c1) = replace_text_with_regex(&card.name, &re, replacement);
                 if c1 > 0 && !next_name.trim().is_empty() {
@@ -519,6 +519,15 @@ pub fn replace_in_book(
                 card.detail_markdown = next_detail;
 
                 if count > 0 {
+                    let orig_json =
+                        crate::storage::snapshot::entity_to_snapshot_json(&orig_card)?;
+                    store.maybe_create_snapshot_for_target(
+                        book_id,
+                        &SnapshotTarget::entity(&orig_card.id),
+                        &orig_json,
+                        true,
+                        "before_replace",
+                    )?;
                     store.save_entity_locked(
                         &book_guard,
                         book_id,
@@ -534,6 +543,7 @@ pub fn replace_in_book(
                             tags: card.tags,
                             extensions: card.extensions,
                         },
+                        false,
                     )?;
                     files_updated += 1;
                     total_replacements += count;
@@ -552,13 +562,13 @@ pub fn replace_in_book(
                 if count > 0 {
                     if c2 > 0 {
                         if let Some(ref bid) = note.book_id {
-                            let _ = store.maybe_create_snapshot_for_target(
+                            store.maybe_create_snapshot_for_target(
                                 bid,
                                 &SnapshotTarget::note(&note.id),
                                 &note.content,
                                 true,
                                 "before_replace",
-                            );
+                            )?;
                         }
                     }
                     store.save_note_locked(
@@ -572,17 +582,21 @@ pub fn replace_in_book(
                             content: next_content,
                             extensions: note.extensions,
                         },
+                        c2 == 0,
                     )?;
                     files_updated += 1;
                     total_replacements += count;
                 }
             }
         }
-    }
+        Ok(())
+    })();
 
     if let Some(total_words) = latest_total_words {
         let _ = store.sync_book_summary_words(book_id, total_words);
     }
+
+    replace_res?;
 
     Ok(ReplaceReport {
         files_updated,
@@ -601,14 +615,14 @@ fn replace_outline_doc_locked(
     if let Ok(doc) = store.read_outline(book_id, scope.clone()) {
         let (next, count) = replace_text_with_regex(&doc.content, re, replacement);
         if count > 0 {
-            let _ = store.maybe_create_snapshot_for_target(
+            store.maybe_create_snapshot_for_target(
                 book_id,
                 &SnapshotTarget::outline_from_scope(&scope),
                 &doc.content,
                 true,
                 "before_replace",
-            );
-            store.save_outline_locked(book_guard, book_id, scope, next)?;
+            )?;
+            store.save_outline_locked(book_guard, book_id, scope, next, false)?;
             return Ok(count);
         }
     }

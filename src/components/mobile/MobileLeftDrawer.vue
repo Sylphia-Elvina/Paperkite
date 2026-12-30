@@ -348,6 +348,7 @@ function openDrawerDetailMoreMenu(event: MouseEvent) {
   if (detail.kind === "entity") {
     drawerEntityEditorRef.value?.openMoreMenu(event, {
       extraLeadingItems: [openInMainEntry],
+      onOpenSnapshots: (req) => emit("open-snapshots", req),
     });
   } else if (detail.kind === "outline") {
     drawerOutlineEditorRef.value?.openMoreMenu(event, {
@@ -582,6 +583,7 @@ defineExpose({
                   :entity-id="ui.mobileLeftDetail.id"
                   @saved="handleDrawerEntitySaved"
                   @deleted="ui.mobileLeftDetail = null"
+                  @open-snapshots="(req) => emit('open-snapshots', req)"
                   @open-appearances="
                     (p) =>
                       ui.openMobileLeftDetail({
