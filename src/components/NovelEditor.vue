@@ -24,6 +24,7 @@ const props = withDefaults(
     modelValue: string;
     docKey?: string;
     placeholder?: string;
+    readonly?: boolean;
     pureMode?: boolean;
     privacyConfig?: PrivacyEditorConfig;
     firstLineIndent?: boolean;
@@ -34,6 +35,7 @@ const props = withDefaults(
   }>(),
   {
     placeholder: "在这里开始书写你的故事……",
+    readonly: false,
     pureMode: false,
     firstLineIndent: false,
     paragraphBlankLine: "none",
@@ -58,6 +60,7 @@ onMounted(() => {
     parent: containerRef.value,
     initialDoc: props.modelValue,
     placeholderText: props.placeholder,
+    readonly: props.readonly,
     pureMode: props.pureMode,
     privacyConfig: props.privacyConfig ?? DEFAULT_PRIVACY_EDITOR_CONFIG,
     firstLineIndent: props.formatRule ? props.formatRule.firstLineIndent : props.firstLineIndent,
@@ -88,6 +91,13 @@ watch(
   () => props.placeholder,
   (next) => {
     handle?.setPlaceholderText(next);
+  },
+);
+
+watch(
+  () => props.readonly,
+  (next) => {
+    handle?.setReadonly(next);
   },
 );
 
@@ -180,7 +190,7 @@ function redo() {
 }
 
 function handleHostMouseDown(event: MouseEvent) {
-  if (!handle) return;
+  if (!handle || props.readonly) return;
   const target = event.target as HTMLElement | null;
   if (
     target === containerRef.value ||

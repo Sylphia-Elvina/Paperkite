@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { History, Trash2, Upload } from "@lucide/vue";
 import NovelEditor from "@/components/NovelEditor.vue";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import ChipListEditor from "@/components/common/ChipListEditor.vue";
 import { useAutoSaveController } from "@/composables/useAutoSaveController";
 import { countNovelWords } from "@/utils/wordCount";
@@ -15,9 +16,15 @@ import type { SnapshotModalRequest } from "@/types/models";
 import { formatErrorMessage } from "@/utils/error";
 import { computeOrderedTags } from "@/utils/tags";
 
-const props = defineProps<{
-  noteId: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    noteId: string;
+    readonly?: boolean;
+  }>(),
+  {
+    readonly: false,
+  },
+);
 
 const emit = defineEmits<{
   (e: "saved", id: string): void;
@@ -60,15 +67,21 @@ const activeNoteId = computed<string | null>(() => {
   return null;
 });
 
+const notFound = computed(() => props.noteId !== "new" && loadedId.value === null);
+
 const existingNoteTags = computed(() =>
   computeOrderedTags(ws.bookNotes, ws.currentBook?.noteTagOrder ?? []).map((t) => t.name),
 );
+
+let loadedWasWritable = false;
 
 const saver = useAutoSaveController({
   delayMs: () => ui.autoSaveDelayMs,
   canSave: () =>
     Boolean(
-      ws.currentBook &&
+      loadedWasWritable &&
+        !notFound.value &&
+        ws.currentBook &&
         !isDeleted &&
         (activeNoteId.value !== null || title.value.trim() || content.value.trim()),
     ),
@@ -101,14 +114,18 @@ const saver = useAutoSaveController({
   },
 });
 
+let selfRestoredVersion = -1;
+
 watch(
   () => launcher.noteRestoredVersion,
   () => {
+    if (launcher.noteRestoredVersion === selfRestoredVersion) return;
     if (!activeNoteId.value) return;
     const isTargeted = launcher.lastRestoredNoteId === activeNoteId.value;
     const isBroadcast = launcher.lastRestoredNoteId === "*";
     if (!isTargeted && !isBroadcast) return;
-    if (isBroadcast && (saver.saveState.value !== "saved" || saver.hasPending())) {
+    ws.flushEditorInputBuffers();
+    if (isBroadcast && !props.readonly && (saver.saveState.value !== "saved" || saver.hasPending())) {
       return;
     }
     const fresh = ws.bookNotes.find((n) => n.id === activeNoteId.value);
@@ -140,6 +157,7 @@ function hydrateForId(targetId: string, resetEditorHistory: boolean) {
     canUndo.value = false;
     canRedo.value = false;
     loadedId.value = "new";
+    loadedWasWritable = !props.readonly;
     saver.reset("saved");
     if (resetEditorHistory) {
       editorDocKey.value += 1;
@@ -155,6 +173,7 @@ function hydrateForId(targetId: string, resetEditorHistory: boolean) {
     canUndo.value = false;
     canRedo.value = false;
     loadedId.value = null;
+    loadedWasWritable = false;
     saver.reset("saved");
     if (resetEditorHistory) {
       editorDocKey.value += 1;
@@ -168,6 +187,7 @@ function hydrateForId(targetId: string, resetEditorHistory: boolean) {
   canUndo.value = false;
   canRedo.value = false;
   loadedId.value = note.id;
+  loadedWasWritable = !props.readonly;
   saver.reset("saved");
   if (resetEditorHistory) {
     editorDocKey.value += 1;
@@ -175,8 +195,19 @@ function hydrateForId(targetId: string, resetEditorHistory: boolean) {
   emitState();
 }
 
-async function saveNow(options?: { suppressEmitSaved?: boolean }): Promise<boolean> {
-  if (!ws.currentBook || isDeleted) return true;
+async function saveNow(options?: {
+  suppressEmitSaved?: boolean;
+  allowWhenReadonly?: boolean;
+}): Promise<boolean> {
+  if (
+    (!options?.allowWhenReadonly && props.readonly) ||
+    !loadedWasWritable ||
+    notFound.value ||
+    !ws.currentBook ||
+    isDeleted
+  ) {
+    return true;
+  }
   if (!activeNoteId.value && !title.value.trim() && !content.value.trim()) {
     saver.reset("saved");
     return true;
@@ -200,8 +231,11 @@ watch(
       return;
     }
     const seq = ++switchSeq;
-    if (!isDeleted && saver.hasPending()) {
-      const ok = await saveNow({ suppressEmitSaved: true });
+    if (loadedWasWritable && !isDeleted) {
+      ws.flushEditorInputBuffers();
+    }
+    if (loadedWasWritable && !isDeleted && saver.hasPending()) {
+      const ok = await saveNow({ suppressEmitSaved: true, allowWhenReadonly: true });
       if (seq !== switchSeq) return;
       if (newId === loadedId.value) return;
       if (!ok) return;
@@ -214,6 +248,18 @@ watch(
 );
 
 watch(
+  () =>
+    notFound.value && props.noteId !== "new"
+      ? (ws.bookNotes.find((n) => n.id === props.noteId) ?? null)
+      : null,
+  (recovered) => {
+    if (recovered && notFound.value) {
+      hydrateForId(props.noteId, true);
+    }
+  },
+);
+
+watch(
   () => {
     const id = activeNoteId.value;
     if (!id) return null;
@@ -222,6 +268,9 @@ watch(
   },
   (sig) => {
     if (!sig || !activeNoteId.value) return;
+    if (!props.readonly) {
+      ws.flushEditorInputBuffers();
+    }
     if (saver.saveState.value !== "saved" || saver.hasPending()) return;
     const note = ws.bookNotes.find((n) => n.id === activeNoteId.value);
     if (!note) return;
@@ -239,13 +288,13 @@ watch(
 );
 
 function scheduleSave() {
-  if (isDeleted) return;
+  if (!loadedWasWritable || notFound.value || isDeleted) return;
   saver.markDirty();
   emitState();
 }
 
 function handleContentInput(next: string) {
-  if (isDeleted) return;
+  if (!loadedWasWritable || notFound.value || isDeleted) return;
   content.value = next;
   scheduleSave();
 }
@@ -257,6 +306,7 @@ function handleHistoryChange(state: { canUndo: boolean; canRedo: boolean }) {
 }
 
 function handleTagsUpdate(next: string[]) {
+  if (props.readonly || notFound.value || isDeleted) return;
   tags.value = next;
   scheduleSave();
 }
@@ -272,22 +322,41 @@ async function applyRestoredContent(nextContent: string, refreshList = true) {
 
 async function buildSnapshotRequest(): Promise<SnapshotModalRequest | null> {
   if (!ws.currentBook) return null;
-  if (saver.hasPending() || !activeNoteId.value) {
-    const ok = await saveNow();
+  if (props.readonly) {
+    const ok = await ws.flushPendingSaves();
     if (!ok) return null;
+  } else {
+    ws.flushEditorInputBuffers();
+    if (saver.hasPending() || !activeNoteId.value) {
+      const ok = await saveNow();
+      if (!ok) return null;
+    }
   }
   const targetId = activeNoteId.value;
   if (!targetId) {
     ws.showToast("请先输入笔记标题或内容保存后再查看历史快照");
     return null;
   }
+  const latestNote = props.readonly
+    ? ws.bookNotes.find((n) => n.id === targetId) ?? null
+    : null;
+  if (latestNote) {
+    title.value = latestNote.title;
+    tags.value = [...latestNote.tags];
+    content.value = latestNote.content;
+  }
   return {
     targetKind: "note",
     bookId: ws.currentBook.id,
     targetId,
-    title: title.value.trim() || "无标题笔记",
-    currentContent: content.value,
-    onRestored: (restored) => applyRestoredContent(restored),
+    title: (latestNote ? latestNote.title : title.value).trim() || "无标题笔记",
+    currentContent: latestNote ? latestNote.content : content.value,
+    onRestored: async (restored) => {
+      await applyRestoredContent(restored);
+      launcher.notifyNoteRestored(targetId);
+      selfRestoredVersion = launcher.noteRestoredVersion;
+      ws.notifyMutation();
+    },
   };
 }
 
@@ -335,14 +404,16 @@ function openMoreMenu(
         });
       },
     });
-    items.push({ type: "divider" });
-    items.push({
-      id: "note-delete",
-      label: "删除笔记",
-      icon: Trash2,
-      danger: true,
-      action: () => handleDelete(),
-    });
+    if (!props.readonly) {
+      items.push({ type: "divider" });
+      items.push({
+        id: "note-delete",
+        label: "删除笔记",
+        icon: Trash2,
+        danger: true,
+        action: () => handleDelete(),
+      });
+    }
   }
   if (items.length === 0) return;
   ctxMenu.toggleNearElement(el, items, { align: "right", menuWidth: 176 });
@@ -407,22 +478,64 @@ async function handleDelete() {
   }
 }
 
-onMounted(() => {
+function syncFlusherRegistration() {
+  unregisterFlusher?.();
+  unregisterFlusher = null;
+  if (props.readonly) {
+    if (!loadedWasWritable) {
+      saver.reset("saved");
+    }
+    return;
+  }
   unregisterFlusher = ws.registerAutoSaveController(saver, {
     getDocKey: () => (activeNoteId.value ? `note:${activeNoteId.value}` : "note:new"),
     flush: () => saveNow(),
     onAbandon: () => {
       isDeleted = true;
     },
-    canResume: () => !isDeleted,
+    canResume: () => !isDeleted && !props.readonly && !notFound.value && loadedWasWritable,
   });
+}
+
+watch(
+  () => props.readonly,
+  async (nextReadonly) => {
+    const seq = ++switchSeq;
+    if (nextReadonly) {
+      if (loadedWasWritable && !isDeleted) {
+        ws.flushEditorInputBuffers();
+        if (saver.hasPending()) {
+          const ok = await saveNow({ suppressEmitSaved: true, allowWhenReadonly: true });
+          if (seq !== switchSeq || !ok) return;
+        }
+      }
+      if (seq !== switchSeq || !props.readonly) return;
+      loadedWasWritable = false;
+      saver.reset("saved");
+      syncFlusherRegistration();
+    } else {
+      if (!notFound.value && loadedId.value !== null) {
+        loadedWasWritable = true;
+      }
+      syncFlusherRegistration();
+    }
+  },
+);
+
+onMounted(() => {
+  syncFlusherRegistration();
 });
 
 onBeforeUnmount(() => {
+  if (loadedWasWritable && !isDeleted) {
+    ws.flushEditorInputBuffers();
+  }
   unregisterFlusher?.();
   unregisterFlusher = null;
-  if (!isDeleted && saver.hasPending()) {
-    void ws.trackPendingBackgroundSave(saveNow({ suppressEmitSaved: true }));
+  if (loadedWasWritable && !isDeleted && saver.hasPending()) {
+    void ws.trackPendingBackgroundSave(
+      saveNow({ suppressEmitSaved: true, allowWhenReadonly: true }),
+    );
   } else {
     saver.cancel();
   }
@@ -432,38 +545,57 @@ onBeforeUnmount(() => {
 <template>
   <div class="note-stage">
     <div class="note-inner">
-      <div class="note-head">
-        <input
-          v-model="title"
-          class="note-title-input"
-          type="text"
-          placeholder="输入笔记标题……"
-          @input="scheduleSave"
-        />
-      </div>
-
-      <div class="tag-section">
-        <ChipListEditor
-          :model-value="tags"
-          variant="tag"
-          empty-placeholder="添加标签"
-          editor-placeholder="每行输入一个标签"
-          popover-title="编辑标签"
-          :suggestions="existingNoteTags"
-          @update:model-value="handleTagsUpdate"
-        />
-      </div>
-
-      <NovelEditor
-        ref="editorRef"
-        :model-value="content"
-        :doc-key="`${ws.currentBook?.id ?? ''}:${editorDocKey}`"
-        variant="note"
-        placeholder="记录当前作品的灵感、废弃片段与资料摘录……"
-        :format-rule="ui.typography.docFormatting.note"
-        @update:model-value="handleContentInput"
-        @history-change="handleHistoryChange"
+      <AppStateNotice
+        v-if="notFound"
+        variant="warn"
+        title="笔记不存在或已被删除"
+        message="该笔记可能已在其他设备或回收站中删除，无法继续编辑。"
+        bordered
       />
+      <template v-else>
+        <div class="note-head">
+          <template v-if="readonly">
+            <h2 class="note-title-readonly">{{ title.trim() || "无标题笔记" }}</h2>
+            <span class="readonly-badge">当前编辑</span>
+          </template>
+          <input
+            v-else
+            v-model="title"
+            class="note-title-input"
+            type="text"
+            placeholder="输入笔记标题……"
+            @input="scheduleSave"
+          />
+        </div>
+
+        <div v-if="!readonly || tags.length > 0" class="tag-section">
+          <div v-if="readonly" class="readonly-tags">
+            <span v-for="tag in tags" :key="tag" class="readonly-tag-chip">{{ tag }}</span>
+          </div>
+          <ChipListEditor
+            v-else
+            :model-value="tags"
+            variant="tag"
+            empty-placeholder="添加标签"
+            editor-placeholder="每行输入一个标签"
+            popover-title="编辑标签"
+            :suggestions="existingNoteTags"
+            @update:model-value="handleTagsUpdate"
+          />
+        </div>
+
+        <NovelEditor
+          ref="editorRef"
+          :model-value="content"
+          :doc-key="`${ws.currentBook?.id ?? ''}:${editorDocKey}`"
+          variant="note"
+          :readonly="readonly"
+          :placeholder="readonly ? '暂无笔记内容' : '记录当前作品的灵感、废弃片段与资料摘录……'"
+          :format-rule="ui.typography.docFormatting.note"
+          @update:model-value="handleContentInput"
+          @history-change="handleHistoryChange"
+        />
+      </template>
     </div>
   </div>
 </template>
@@ -509,6 +641,41 @@ onBeforeUnmount(() => {
 
 .note-title-input:focus {
   outline: none;
+}
+
+.note-title-readonly {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.readonly-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.readonly-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.readonly-tag-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .tag-section {

@@ -2,11 +2,11 @@ import { computed, ref } from "vue";
 import type { PrivacyEditorConfig } from "@/editor/privacyMode";
 import { useUiStore } from "@/stores/ui";
 
-export type PrivacyFocusTarget = "body" | "title" | "plot";
+export type PrivacyFocusTarget = "body" | "title";
 
 /**
- * Coordinates privacy-mode focus state across chapter body, title input,
- * and embedded chapter plot outline card on both desktop and mobile editors.
+ * Coordinates privacy-mode focus state between chapter body and title input
+ * on both desktop and mobile editors.
  */
 export function usePrivacyFocusArbitration(onTitleCommit: () => void | Promise<void>) {
   const ui = useUiStore();
@@ -21,15 +21,6 @@ export function usePrivacyFocusArbitration(onTitleCommit: () => void | Promise<v
     forceDimAll: privacyFocusTarget.value !== "body",
   }));
 
-  const plotPrivacyConfig = computed<PrivacyEditorConfig>(() => ({
-    active: ui.isPrivacyActive,
-    fadeEnabled: ui.privacy.fadeEnabled,
-    blurEnabled: ui.privacy.blurEnabled,
-    focusScope: ui.privacy.focusScope,
-    dimWhenUnfocused: true,
-    forceDimAll: false,
-  }));
-
   function handleChapterTitleBlur() {
     if (privacyFocusTarget.value === "title") {
       privacyFocusTarget.value = "body";
@@ -37,21 +28,9 @@ export function usePrivacyFocusArbitration(onTitleCommit: () => void | Promise<v
     void onTitleCommit();
   }
 
-  function handlePlotFocusOut(event: FocusEvent) {
-    const host = event.currentTarget as HTMLElement | null;
-    const next = event.relatedTarget as Node | null;
-    if (!host || !next || !host.contains(next)) {
-      if (privacyFocusTarget.value === "plot") {
-        privacyFocusTarget.value = "body";
-      }
-    }
-  }
-
   return {
     privacyFocusTarget,
     bodyPrivacyConfig,
-    plotPrivacyConfig,
     handleChapterTitleBlur,
-    handlePlotFocusOut,
   };
 }

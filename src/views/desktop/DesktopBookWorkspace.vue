@@ -58,9 +58,7 @@ let tabsResizeObserver: ResizeObserver | null = null;
 const {
   privacyFocusTarget,
   bodyPrivacyConfig,
-  plotPrivacyConfig,
   handleChapterTitleBlur,
-  handlePlotFocusOut,
 } = usePrivacyFocusArbitration(() => commitChapterTitle());
 
 const leftTools: Array<{ id: BookLeftTool; label: string; icon: typeof FileText }> = [
@@ -309,11 +307,17 @@ async function handleOpenActiveSnapshots() {
   }
 }
 
-function openCurrentChapterOutlineTab() {
+async function openCurrentChapterOutlineTab() {
   if (!ws.currentChapter) return;
+  const ok = await ws.flushPendingSaves();
+  if (!ok || !ws.currentChapter) return;
   const scope = { chapter: { chapterId: ws.currentChapter.id } };
   const title = `章纲 · ${ws.currentChapter.title}`;
-  void ws.openOutlineTab(scope, title).catch((err) => ws.setError(err));
+  try {
+    await ws.openOutlineTab(scope, title);
+  } catch (err) {
+    ws.setError(err);
+  }
 }
 
 watch(
@@ -499,22 +503,13 @@ onBeforeUnmount(() => {
                 <div
                   v-show="!ui.plotCardCollapsed"
                   class="plot-card-body"
-                  @focusin="privacyFocusTarget = 'plot'"
-                  @focusout="handlePlotFocusOut"
+                  :class="{ 'pk-privacy-surface-dim': ui.isPrivacyActive }"
                 >
-                  <NovelEditor
-                    :model-value="ws.chapterOutline"
-                    :doc-key="`${ws.currentBook?.id ?? ''}:${ws.currentChapterId ?? ''}:plot`"
-                    variant="compact"
-                    placeholder="记录本章大纲要点……"
-                    :pure-mode="ui.pureMode || ui.isPrivacyActive"
-                    :privacy-config="plotPrivacyConfig"
-                    :format-rule="ui.typography.docFormatting.outline"
-                    :entity-matcher="ws.entityMatcher"
-                    @update:model-value="ws.updateChapterOutlineDraft"
-                    @entity-hover="(p) => emit('entity-hover', p)"
-                    @entity-cursor-hit="(p) => emit('entity-cursor-hit', p)"
-                  />
+                  <div
+                    v-if="ws.chapterOutline.trim()"
+                    class="plot-card-preview"
+                  >{{ ws.chapterOutline }}</div>
+                  <div v-else class="plot-card-empty">暂无章纲，点击右上角图标编写章纲</div>
                 </div>
               </Transition>
             </div>
@@ -916,7 +911,24 @@ onBeforeUnmount(() => {
 .plot-card-body {
   margin-top: 6px;
   border-top: 1px solid var(--border-subtle);
-  padding-top: 4px;
+  padding-top: 6px;
+}
+
+.plot-card-preview {
+  max-height: 150px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.68;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.plot-card-empty {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
 }
 
 .empty-stage {

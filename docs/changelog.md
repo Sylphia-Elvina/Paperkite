@@ -5,7 +5,22 @@
 
 ---
 
-## 2026-12-30 — 本地防丢稿底座加固、设定卡全量快照、自动保存/快照间隔设置与组件测试补强（未发版）
+## 2026-12-30 — 本地防丢稿底座加固、编辑器与副编辑器收口、全局操作锁及组件测试补强（未发版）
+
+### 新增与防丢稿加固（审计第二批：编辑器收口、左抽屉副编辑器与全局交互阻断）
+- **P1-1 双端章纲卡改只读预览与唯一大纲保存器收口**（`src/stores/workspace/useChapterDraft.ts`, `src/stores/workspace.ts`, `src/views/desktop/DesktopBookWorkspace.vue`, `src/views/mobile/MobileChapterEditorView.vue`, `src/composables/usePrivacyFocusArbitration.ts`）：
+  - 移除 `useChapterDraft.ts` 中的 `outlineSaver` 与双向写回胶水（保留 `chapterOutline` ref 接收外部刷新），双端正文顶部章纲卡改为轻量纯文本只读预览（省去第二个 CodeMirror 实例，隐私模式沿用 `.pk-privacy-surface-dim` 弱化，右上角保留 `BookOpen` 打开独立大纲编辑并统一先刷盘）。
+- **P1-1 移动端左抽屉升级为四类对称副编辑器与会话内记忆**（`src/components/mobile/{MobileDrawerChapterPreview,MobileLeftDrawer}.vue`, `src/views/mobile/MobileBookWorkspace.vue`, `src/stores/ui/useMobileNavigation.ts`, `src/stores/modalLauncher.ts`, `src/components/ConflictMergeModal.vue`, `src/components/workspace/BookSearchSidebar.vue`, `src/composables/useBatchFormatting.ts`, `src/App.vue`）：
+  - 全屏设定卡详情页补齐挂载 `MobileLeftDrawer`，实现章节/大纲/笔记/设定卡四类主编辑页全对称挂载；统一按 `drawerDocKey === mainActiveDocKey` 裁决主副隔离——同文档统一展示「当前编辑」徽标只读预览且不注册保存器，异文档支持顺手编辑（非当前章支持正文自动保存与标题修改，活跃时长传 `0` 避免双计，标题提交绑定 `loadedChapterId` 并做并发去重，同步更新字数并打通快照/冲突/批量排版/批量替换/导入的章节广播刷新）。
+  - `closeMobileLeftDrawer()` 改为收起抽屉时在当前主编辑页会话内保留 `mobileLeftDetail` 记忆，切换或退出主编辑页自动清空；系统返回键 / `Escape` 保持两段式返回（先退回列表清空记忆再关抽屉），并修复 `App.vue` 与 `MobileBookWorkspace.vue` 未判断 `mobileLeftDrawerOpen` 时的返回层误拦截问题。
+- **P1-6 编辑器只读态与未就绪/不存在禁输入防护**（`src/editor/createEditor.ts`, `src/components/NovelEditor.vue`, `src/components/workspace/{OutlineTabEditor,NoteTabEditor,EntityTabEditor}.vue`）：
+  - `createNovelEditor` / `NovelEditor` 新增 `readonly` Compartment（切只读前先刷输入缓冲）与空白点击拦截；`OutlineTabEditor` 补齐加载中/读盘报错 `AppStateNotice`（含重试按钮与菜单禁用）禁输入，`NoteTabEditor` 与 `EntityTabEditor` 在目标 ID 不存在时展示 `AppStateNotice` 禁止盲输（且支持异步数据到达后自愈），只读抽屉打开历史快照先刷主编辑页并广播恢复结果。
+- **P0-3 & P2-4 长章输入缓冲刷写、自动同步前置刷盘与移动端切后台刷盘阻断**（`src/stores/{workspace,sync}.ts`, `src/App.vue`, `src/components/mobile/MobileDrawerChapterPreview.vue`, `src/components/workspace/{OutlineTabEditor,NoteTabEditor}.vue`）：
+  - 导出 `flushEditorInputBuffers` 并在 `reloadAfterSync()`、四类编辑器刷新广播/切文档及 `onBeforeUnmount` 卸载前强制刷写（避免父先子后卸载倒置丢缓冲）；`sync.ts` 新增 `setBeforeSyncFlushCallback`，自动/启动/离场同步前强制 `flushPendingSaves()`（失败即中止本轮）；移动端 `visibilitychange` 与新增 `pagehide` 兜底改为检查 `flushPendingSaves()` 返回值，失败时阻断 `syncBeforeLeave`。
+- **P1-3 / P1-4 / P1-5 / P1-7 关窗防强杀、WebDAV 设置与高危操作锁全覆盖及僵尸页裁剪**（`src-tauri/src/sync/mod.rs`, `src/stores/{operationLock,sync,workspace,workspace/useWorkspaceTabs,ui/useMobileNavigation}.ts`, `src/composables/useSyncPreviewModal.ts`, `src/components/common/OperationLockOverlay.vue`, `src/components/lobby/{SettingsMePanel,settings/SettingsSync*,settings/SettingsAboutPage}.vue`, `src/components/{SnapshotModal,transfer/TransferDialog}.vue`, `src/App.vue`）：
+  - `commitPendingPlan` 与 `refreshPendingPlanAfterStale` 统一纳入 `inFlightSyncPromise` 并在 `useSyncPreviewModal` 中全程共享同一把 `operationLock`；桌面端 `onCloseRequested` 检测到已有活跃 `operationLock` 或 `sync.syncing` 时直接拦截关窗并提示等待，彻底杜绝强杀正在落盘的同步/导入/快照/更新线程（仅关窗新发起的常规退出同步保留跳过按钮）；`endLock(token)` 强制按令牌解锁，防无参误清。
+  - 全部手动同步入口、同步设置总览与三子页、维护二次确认弹窗、导入提交（补齐 `import-entities`/`import-chapters` 广播与 `sync.syncing` 拦截）、快照恢复（确认框期成对暂停同步与 `sync.syncing` 拦截）与 Windows 自动更新（拉起安装器后保持锁与暂停态直至进程重启）统一接入 `operationLock`、`busy-change` 返回锁与严格成对的 `pauseAutoSync`/`resumeAutoSync`；`resetSyncBaseline()` 改为成对暂停、成功清定时器而失败恢复调度；后端 `test_connection` 与 `get_remote_storage_usage` 接入 `run_lock.try_lock()` + `mark_active()` 非阻塞忙提示。
+  - `reloadAfterSync()` 补齐桌面端僵尸 Tab 裁剪与存活 Tab 标题同步（移动端禁止桌面 Tab 缓存代切章节）、设定/章节广播刷新以及移动端页面栈、设定预览与左抽屉已删文档清理（顶页被删时清空返回栈退回书籍主页并弹 Toast 提示）。
 
 ### 新增与防丢稿加固（审计第一批 + 本地保存/快照配置）
 - **本机「自动保存与历史快照」设置卡片**（`src-tauri/src/storage/{mod,snapshot}.rs`, `src-tauri/src/commands/snapshot.rs`, `src-tauri/src/lib.rs`, `src/composables/useAutoSaveController.ts`, `src/stores/ui/{useEditorPreferences,../ui}.ts`, `src/components/lobby/{SettingsMePanel,settings/SettingsStoragePage}.vue`, 全站 4 类编辑器自动保存控制器）：

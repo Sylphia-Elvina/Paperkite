@@ -316,7 +316,7 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
   }
 
   async function handleApply() {
-    if (actionBusy.value || !summary.value) return;
+    if (actionBusy.value || operationLock.isLocked || !summary.value) return;
     actionBusy.value = true;
     actionError.value = null;
     try {
@@ -326,37 +326,41 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
         return;
       }
 
-      const result = await operationLock.runLocked(
-        {
-          title: "正在应用云端同步变更",
-          detail: "正在校验文件完整性、创建同步前快照并写入本地工作区，请稍候…",
-        },
-        async () => sync.commitPendingPlan(),
-      );
-
-      if (!result) return;
-
-      if (result.status === "stale") {
-        detailSeq += 1;
-        selectedRelPath.value = null;
-        detail.value = null;
-        detailError.value = null;
-        detailLoading.value = false;
-        clearExpandedFolds();
-        ws.showToast("云端内容已更新，正在重新获取最新变更清单");
-        const refreshed = await sync.refreshPendingPlanAfterStale();
-        if (refreshed.status === "completed") {
-          ws.showToast(refreshed.report.message);
-          if (refreshed.report.conflictsCreated > 0) {
-            options.onOpenConflicts?.();
+      if (operationLock.isLocked) return;
+      const lockToken = operationLock.beginLock({
+        title: "正在应用云端同步变更",
+        detail: "正在校验文件完整性、创建同步前快照并写入本地工作区，请稍候…",
+      });
+      try {
+        const result = await sync.commitPendingPlan();
+        if (result.status === "stale") {
+          detailSeq += 1;
+          selectedRelPath.value = null;
+          detail.value = null;
+          detailError.value = null;
+          detailLoading.value = false;
+          clearExpandedFolds();
+          operationLock.updateDetail(
+            lockToken,
+            "云端内容已更新，正在重新获取最新变更清单…",
+          );
+          ws.showToast("云端内容已更新，正在重新获取最新变更清单");
+          const refreshed = await sync.refreshPendingPlanAfterStale();
+          if (refreshed.status === "completed") {
+            ws.showToast(refreshed.report.message);
+            if (refreshed.report.conflictsCreated > 0) {
+              options.onOpenConflicts?.();
+            }
           }
+          return;
         }
-        return;
-      }
 
-      ws.showToast(result.report.message);
-      if (result.report.conflictsCreated > 0) {
-        options.onOpenConflicts?.();
+        ws.showToast(result.report.message);
+        if (result.report.conflictsCreated > 0) {
+          options.onOpenConflicts?.();
+        }
+      } finally {
+        operationLock.endLock(lockToken);
       }
     } catch (err) {
       actionError.value = formatErrorMessage(err, "应用云端同步变更失败");

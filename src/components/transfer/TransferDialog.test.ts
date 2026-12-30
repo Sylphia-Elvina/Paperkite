@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TransferDialog from "@/components/transfer/TransferDialog.vue";
 import type { TransferDialogRequest } from "@/stores/modalLauncher";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
+import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { BookMeta, BookSummary, ImportBookBundlePreview } from "@/types/models";
 import {
@@ -175,6 +176,7 @@ describe("TransferDialog", () => {
     const pinia = createTestPinia();
     const ws = useWorkspaceStore();
     const launcher = useModalLauncherStore();
+    const sync = useSyncStore();
 
     vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
     vi.spyOn(ws, "refreshWorkspace").mockResolvedValue();
@@ -192,7 +194,7 @@ describe("TransferDialog", () => {
       attachTo: document.body,
     });
     mountedWrappers.push(wrapper);
-    return { wrapper, ws, launcher };
+    return { wrapper, ws, launcher, sync };
   }
 
   async function selectExportFormat(wrapper: ReturnType<typeof mount>, labelSubstring: string) {
@@ -709,5 +711,40 @@ describe("TransferDialog", () => {
     expect((dlg.wrapper.find(".pk-wf-close-btn").element as HTMLButtonElement).disabled).toBe(false);
     expect((dlg.wrapper.find(".td-btn-primary").element as HTMLButtonElement).disabled).toBe(false);
     expect(dlg.ws.errorMessage).toBeNull();
+  });
+
+  it("blocks handleImportSubmit when sync.syncing is true before and after flushPendingSaves", async () => {
+    const dlg = mountDialog({ mode: "import-book" });
+    await dlg.wrapper.find("input.td-input").setValue("同步中测试作品");
+    await dlg.wrapper.find("textarea.td-textarea").setValue("第一章\n正文内容");
+
+    // 1. Already syncing before click
+    dlg.sync.syncing = true;
+    const flushSpy = vi.spyOn(dlg.ws, "flushPendingSaves");
+    await dlg.wrapper.find(".td-btn-primary").trigger("click");
+    await flushPromises();
+
+    expect(flushSpy).not.toHaveBeenCalled();
+    expect(apiMocks.importTxtAsNewBook).not.toHaveBeenCalled();
+    expect(dlg.wrapper.text()).toContain("正在执行云端同步");
+    expect(dlg.sync.autoSyncPaused).toBe(false);
+    expect((dlg.wrapper.find(".pk-wf-close-btn").element as HTMLButtonElement).disabled).toBe(false);
+
+    // 2. Sync starts while flushPendingSaves is pending
+    dlg.sync.syncing = false;
+    const flushDeferred = createDeferred<boolean>();
+    flushSpy.mockReturnValueOnce(flushDeferred.promise);
+    await dlg.wrapper.find(".td-btn-primary").trigger("click");
+    await nextTick();
+    expect(dlg.sync.autoSyncPaused).toBe(true);
+
+    dlg.sync.syncing = true;
+    flushDeferred.resolve(true);
+    await flushPromises();
+
+    expect(apiMocks.importTxtAsNewBook).not.toHaveBeenCalled();
+    expect(dlg.wrapper.text()).toContain("正在执行云端同步");
+    expect(dlg.sync.autoSyncPaused).toBe(false);
+    expect((dlg.wrapper.find(".pk-wf-close-btn").element as HTMLButtonElement).disabled).toBe(false);
   });
 });

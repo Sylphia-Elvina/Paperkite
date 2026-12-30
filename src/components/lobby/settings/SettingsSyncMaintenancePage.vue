@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertCircle, HardDrive, RefreshCw, RotateCcw, Trash2 } from "@lucide/vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useOperationLockStore } from "@/stores/operationLock";
@@ -27,8 +27,38 @@ const savedRemoteBasePath = computed(() => sync.config?.remoteBasePath?.trim() |
 
 const isBusy = computed(() => checkingUsage.value || operationLock.isLocked || sync.syncing);
 
-watch(checkingUsage, (busy) => {
-  emit("busy-change", busy);
+let activePauseCount = 0;
+let confirming = false;
+let isUnmounted = false;
+
+function acquireAutoSyncPause(): () => void {
+  let released = false;
+  activePauseCount += 1;
+  sync.pauseAutoSync();
+  return () => {
+    if (released) return;
+    released = true;
+    if (activePauseCount <= 0) return;
+    activePauseCount -= 1;
+    sync.resumeAutoSync();
+  };
+}
+
+watch(
+  isBusy,
+  (busy) => {
+    emit("busy-change", busy);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  isUnmounted = true;
+  while (activePauseCount > 0) {
+    activePauseCount -= 1;
+    sync.resumeAutoSync();
+  }
+  emit("busy-change", false);
 });
 
 function setActionError(err: unknown) {
@@ -45,130 +75,166 @@ function formatByteSize(bytes: number): string {
 }
 
 async function handleQueryRemoteUsage() {
-  if (isBusy.value || !sync.hasSavedTarget) return;
+  if (isBusy.value || confirming || !sync.hasSavedTarget) return;
   checkingUsage.value = true;
   actionError.value = null;
-  sync.pauseAutoSync();
+  const releasePause = acquireAutoSyncPause();
   try {
-    storageUsage.value = await sync.getRemoteStorageUsage(24);
+    const usage = await sync.getRemoteStorageUsage(24);
+    if (isUnmounted) return;
+    storageUsage.value = usage;
     usageStale.value = false;
   } catch (err) {
+    if (isUnmounted) return;
     if (storageUsage.value) {
       usageStale.value = true;
     }
     setActionError(err);
   } finally {
-    sync.resumeAutoSync();
+    releasePause();
     checkingUsage.value = false;
   }
 }
 
 async function handlePruneRemoteBlobs() {
-  if (isBusy.value || !sync.hasSavedTarget) return;
-  const ok = await dialog.confirm({
-    title: "清理云端历史对象",
-    message:
-      "仅清理云端超过 24 小时且未被当前同步清单引用的冗余历史对象，以及超过保留期的过期删除记录，以释放网盘空间。正在使用的稿件与 24 小时内的新对象不会被删除。确认开始清理吗？",
-    confirmText: "开始清理",
-  });
-  if (!ok) return;
+  if (isBusy.value || confirming || !sync.hasSavedTarget) return;
+  confirming = true;
+  const releasePause = acquireAutoSyncPause();
+  try {
+    const ok = await dialog.confirm({
+      title: "清理云端历史对象",
+      message:
+        "仅清理云端超过 24 小时且未被当前同步清单引用的冗余历史对象，以及超过保留期的过期删除记录，以释放网盘空间。正在使用的稿件与 24 小时内的新对象不会被删除。确认开始清理吗？",
+      confirmText: "开始清理",
+    });
+    if (!ok || isUnmounted) return;
+    if (sync.syncing || operationLock.isLocked) {
+      ws.showToast("当前正在执行同步或关键操作，请稍后再试");
+      return;
+    }
 
-  actionError.value = null;
-  await operationLock.runLocked(
-    {
-      title: "正在清理云端历史对象",
-      detail: "正在检查并清理冗余历史对象，请稍候…",
-    },
-    async () => {
-      try {
-        const report = await sync.pruneRemoteBlobs(24);
-        storageUsage.value = null;
-        usageStale.value = false;
-        const tombstoneCount = report.prunedTombstones ?? 0;
-        const tombstoneText = tombstoneCount > 0 ? `、${tombstoneCount} 条过期删除记录` : "";
-        if (report.deleted > 0) {
-          const sizeText =
-            report.freedBytes > 0 ? `，释放约 ${formatByteSize(report.freedBytes)}` : "";
-          const failText = report.failed > 0 ? `（${report.failed} 个删除失败）` : "";
-          ws.showToast(
-            `已清理 ${report.deleted} 个云端历史对象${tombstoneText}${sizeText}${failText}`,
-          );
-        } else if (tombstoneCount > 0) {
-          const failText = report.failed > 0 ? `（${report.failed} 项删除失败）` : "";
-          ws.showToast(`已清理 ${tombstoneCount} 条过期删除记录${failText}`);
-        } else if (report.skippedRecent > 0 || report.skippedUnknownTime > 0) {
-          ws.showToast("暂无超过安全宽限期的冗余历史对象可清理");
-        } else {
-          ws.showToast("云端存储干净，暂无未引用的历史对象");
+    actionError.value = null;
+    await operationLock.runLocked(
+      {
+        title: "正在清理云端历史对象",
+        detail: "正在检查并清理冗余历史对象，请稍候…",
+      },
+      async () => {
+        try {
+          const report = await sync.pruneRemoteBlobs(24);
+          storageUsage.value = null;
+          usageStale.value = false;
+          const tombstoneCount = report.prunedTombstones ?? 0;
+          const tombstoneText = tombstoneCount > 0 ? `、${tombstoneCount} 条过期删除记录` : "";
+          if (report.deleted > 0) {
+            const sizeText =
+              report.freedBytes > 0 ? `，释放约 ${formatByteSize(report.freedBytes)}` : "";
+            const failText = report.failed > 0 ? `（${report.failed} 个删除失败）` : "";
+            ws.showToast(
+              `已清理 ${report.deleted} 个云端历史对象${tombstoneText}${sizeText}${failText}`,
+            );
+          } else if (tombstoneCount > 0) {
+            const failText = report.failed > 0 ? `（${report.failed} 项删除失败）` : "";
+            ws.showToast(`已清理 ${tombstoneCount} 条过期删除记录${failText}`);
+          } else if (report.skippedRecent > 0 || report.skippedUnknownTime > 0) {
+            ws.showToast("暂无超过安全宽限期的冗余历史对象可清理");
+          } else {
+            ws.showToast("云端存储干净，暂无未引用的历史对象");
+          }
+        } catch (err) {
+          setActionError(err);
         }
-      } catch (err) {
-        setActionError(err);
-      }
-    },
-  );
+      },
+    );
+  } finally {
+    releasePause();
+    confirming = false;
+  }
 }
 
 async function handleResetBaseline() {
-  if (isBusy.value) return;
-  const ok = await dialog.confirm({
-    title: "重置本地同步基线",
-    message:
-      "作用说明：\n• 仅清除本机保存的上次同步对照记录（sync-state.json 与 sync-bases/），绝不删除任何本地稿件，也不改动云端文件。\n• 下次同步会重新比对本机与云端全部文件：仅本机有的会自动补传云端，仅云端有的会拉回本机（开启预览确认时会先弹窗），两边都有且内容不同的章节会保留较新版并生成冲突副本。\n• 适用于云端清单丢失触发防误删保护，或希望安全重新对齐双端数据时使用。\n\n确认重置本地同步基线吗？",
-    confirmText: "确认重置",
-    danger: true,
-  });
-  if (!ok) return;
+  if (isBusy.value || confirming) return;
+  confirming = true;
+  const releasePause = acquireAutoSyncPause();
+  try {
+    const ok = await dialog.confirm({
+      title: "重置本地同步基线",
+      message:
+        "作用说明：\n• 仅清除本机保存的上次同步对照记录（sync-state.json 与 sync-bases/），绝不删除任何本地稿件，也不改动云端文件。\n• 下次同步会重新比对本机与云端全部文件：仅本机有的会自动补传云端，仅云端有的会拉回本机（开启预览确认时会先弹窗），两边都有且内容不同的章节会保留较新版并生成冲突副本。\n• 适用于云端清单丢失触发防误删保护，或希望安全重新对齐双端数据时使用。\n\n确认重置本地同步基线吗？",
+      confirmText: "确认重置",
+      danger: true,
+    });
+    if (!ok || isUnmounted) return;
+    if (sync.syncing || operationLock.isLocked) {
+      ws.showToast("当前正在执行同步或关键操作，请稍后再试");
+      return;
+    }
 
-  actionError.value = null;
-  await operationLock.runLocked(
-    {
-      title: "正在重置本地同步基线",
-      detail: "正在清理本地同步对照记录…",
-    },
-    async () => {
-      try {
-        await sync.resetSyncBaseline();
-        ws.showToast("已重置本地同步基线");
-      } catch (err) {
-        setActionError(err);
-      }
-    },
-  );
+    actionError.value = null;
+    await operationLock.runLocked(
+      {
+        title: "正在重置本地同步基线",
+        detail: "正在清理本地同步对照记录…",
+      },
+      async () => {
+        try {
+          await sync.resetSyncBaseline();
+          ws.showToast("已重置本地同步基线");
+        } catch (err) {
+          setActionError(err);
+        }
+      },
+    );
+  } finally {
+    releasePause();
+    confirming = false;
+  }
 }
 
 async function handleClearRemoteSyncData() {
-  if (isBusy.value || !sync.hasSavedTarget) return;
+  if (isBusy.value || confirming || !sync.hasSavedTarget) return;
   const targetDir = savedRemoteBasePath.value;
   const savedEndpoint = (sync.config?.endpoint?.trim() || "").replace(/\/+$/, "");
   if (!targetDir) {
     setActionError("请先保存非空的云端同步目录后再执行清空");
     return;
   }
-  const ok = await dialog.confirm({
-    title: "清空云端全部同步数据",
-    message: `将永久清空云端目录「${targetDir}」（${savedEndpoint}/${targetDir}/）下的全部文件与子目录（仅保留空的同步根目录壳子），同时重置本机同步基线并自动关闭同步开关。本地所有作品与稿件完整保留；其他已连接设备下次同步将触发保护提示，不会误删本地书库。此操作不可撤销，确认继续吗？`,
-    confirmText: "确认清空云端",
-    danger: true,
-  });
-  if (!ok) return;
+  confirming = true;
+  const releasePause = acquireAutoSyncPause();
+  try {
+    const ok = await dialog.confirm({
+      title: "清空云端全部同步数据",
+      message: `将永久清空云端目录「${targetDir}」（${savedEndpoint}/${targetDir}/）下的全部文件与子目录（仅保留空的同步根目录壳子），同时重置本机同步基线并自动关闭同步开关。本地所有作品与稿件完整保留；其他已连接设备下次同步将触发保护提示，不会误删本地书库。此操作不可撤销，确认继续吗？`,
+      confirmText: "确认清空云端",
+      danger: true,
+    });
+    if (!ok || isUnmounted) return;
+    if (sync.syncing || operationLock.isLocked) {
+      ws.showToast("当前正在执行同步或关键操作，请稍后再试");
+      return;
+    }
 
-  actionError.value = null;
-  await operationLock.runLocked(
-    {
-      title: "正在清空云端同步数据",
-      detail: "正在清空云端目录内容并重置本机同步基线，请勿关闭应用…",
-    },
-    async () => {
-      try {
-        const res = await sync.clearRemoteSyncData();
-        storageUsage.value = null;
-        usageStale.value = false;
-        ws.showToast(`已清空云端目录「${res.remotePath}」内全部数据，并已重置本机基线、关闭云同步`);
-      } catch (err) {
-        setActionError(err);
-      }
-    },
-  );
+    actionError.value = null;
+    await operationLock.runLocked(
+      {
+        title: "正在清空云端同步数据",
+        detail: "正在清空云端目录内容并重置本机同步基线，请勿关闭应用…",
+      },
+      async () => {
+        try {
+          const res = await sync.clearRemoteSyncData();
+          storageUsage.value = null;
+          usageStale.value = false;
+          ws.showToast(`已清空云端目录「${res.remotePath}」内全部数据，并已重置本机基线、关闭云同步`);
+        } catch (err) {
+          setActionError(err);
+        }
+      },
+    );
+  } finally {
+    releasePause();
+    confirming = false;
+  }
 }
 
 onMounted(async () => {

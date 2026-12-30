@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { AppSelectOption } from "@/components/common/AppSelect.vue";
 import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import SettingsSelectRow from "@/components/lobby/settings/SettingsSelectRow.vue";
 import SettingsSwitchRow from "@/components/lobby/settings/SettingsSwitchRow.vue";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -16,6 +17,7 @@ const emit = defineEmits<{
 const sync = useSyncStore();
 const ws = useWorkspaceStore();
 const ui = useUiStore();
+const operationLock = useOperationLockStore();
 
 const enabled = ref(false);
 const confirmBeforePull = ref(true);
@@ -101,8 +103,18 @@ const isDirty = computed(() => {
   );
 });
 
-watch(saving, (busy) => {
-  emit("busy-change", busy);
+const isBusy = computed(() => saving.value || sync.syncing || operationLock.isLocked);
+
+watch(
+  isBusy,
+  (busy) => {
+    emit("busy-change", busy);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  emit("busy-change", false);
 });
 
 watch(enabled, (val) => {
@@ -137,7 +149,7 @@ function markEdited() {
 }
 
 async function handleSave() {
-  if (saving.value || !isDirty.value) return;
+  if (isBusy.value || !isDirty.value) return;
   const cfg = sync.config;
   if (!cfg) return;
   if (enabled.value && !hasServerConfigured.value) {
@@ -157,6 +169,7 @@ async function handleSave() {
 
   saving.value = true;
   actionError.value = null;
+  sync.pauseAutoSync();
   try {
     await sync.saveConfig({
       enabled: enabled.value,
@@ -176,6 +189,7 @@ async function handleSave() {
   } catch (err) {
     actionError.value = formatErrorMessage(err);
   } finally {
+    sync.resumeAutoSync();
     saving.value = false;
   }
 }
@@ -194,12 +208,12 @@ onMounted(async () => {
 
 <template>
   <section class="card">
-    <fieldset class="form-grid" :disabled="saving">
+    <fieldset class="form-grid" :disabled="isBusy">
       <SettingsSwitchRow
         label="启用 WebDAV 云同步"
         description="开启后通过您自己的 WebDAV 网盘跨设备增量同步作品"
         :model-value="enabled"
-        :disabled="saving"
+        :disabled="isBusy"
         @update:model-value="
           markEdited();
           enabled = $event;
@@ -213,7 +227,12 @@ onMounted(async () => {
         message="尚未完成服务器与账号配置，请先前往配置并保存。"
       >
         <template #action>
-          <button type="button" class="link-btn" @click="ui.navigateMeSubpage('sync-server')">
+          <button
+            type="button"
+            class="link-btn"
+            :disabled="isBusy"
+            @click="ui.navigateMeSubpage('sync-server')"
+          >
             前往配置
           </button>
         </template>
@@ -225,7 +244,7 @@ onMounted(async () => {
         label="云端变更落盘前弹窗预览确认"
         description="检测到云端有修改、新增或删除将写入本机时，先展示差异列表确认后再落盘；仅本地上传静默完成，写作中途后台检测仅在状态栏提醒。"
         :model-value="confirmBeforePull"
-        :disabled="saving"
+        :disabled="isBusy"
         @update:model-value="
           markEdited();
           confirmBeforePull = $event;
@@ -239,7 +258,7 @@ onMounted(async () => {
         label="同步模式"
         :description="syncModeDescription"
         :options="syncModeOptions"
-        :disabled="saving"
+        :disabled="isBusy"
       />
 
       <div v-if="autoSync" class="auto-subbox">
@@ -247,7 +266,7 @@ onMounted(async () => {
           label="打字停笔时自动同步"
           description="关闭后仅在切换章节/书籍与退出软件时推送，更省请求配额"
           :model-value="syncOnTyping"
-          :disabled="saving"
+          :disabled="isBusy"
           @update:model-value="
             markEdited();
             syncOnTyping = $event;
@@ -287,7 +306,7 @@ onMounted(async () => {
       <button
         type="button"
         class="btn-primary"
-        :disabled="!isDirty || saving"
+        :disabled="!isDirty || isBusy"
         @click="handleSave"
       >
         <span>{{ saving ? "正在保存…" : "保存配置" }}</span>

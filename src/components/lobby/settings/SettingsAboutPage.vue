@@ -11,6 +11,7 @@ import {
 } from "@lucide/vue";
 import appIconUrl from "@/assets/app-icon.png";
 import { api, isTauriRuntime, type AppInfo } from "@/api/tauri";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { UpdateCheckResult, UpdateDownloadProgress } from "@/types/models";
@@ -27,8 +28,13 @@ const props = defineProps<{
   appInfo: AppInfo | null;
 }>();
 
+const emit = defineEmits<{
+  (e: "busy-change", busy: boolean): void;
+}>();
+
 const ws = useWorkspaceStore();
 const sync = useSyncStore();
+const operationLock = useOperationLockStore();
 
 const checkingUpdate = ref(false);
 const updateResult = ref<UpdateCheckResult | null>(null);
@@ -121,9 +127,26 @@ async function handleCopyLink(url: string) {
   }
 }
 
+function formatUpdateProgressDetail(progress: UpdateDownloadProgress): string {
+  if (progress.stage === "launching") {
+    return "下载完成，正在拉起覆盖安装并重启…";
+  }
+  const downloaded = formatBytesMb(progress.downloadedBytes);
+  const total = progress.totalBytes ? ` / ${formatBytesMb(progress.totalBytes)}` : "";
+  const pct = progress.percent !== null ? `（${progress.percent}%）` : "";
+  return `正在下载更新包：${downloaded}${total}${pct}`;
+}
+
 async function handleWindowsAutoUpdate() {
-  if (installingUpdate.value || !updateResult.value?.downloadUrl) return;
+  if (installingUpdate.value || operationLock.isLocked || !updateResult.value?.downloadUrl) {
+    return;
+  }
+  if (sync.syncing) {
+    updateError.value = "当前正在执行云端同步，请等待同步完成后再更新";
+    return;
+  }
   installingUpdate.value = true;
+  emit("busy-change", true);
   updateError.value = null;
   downloadProgress.value = {
     downloadedBytes: 0,
@@ -131,6 +154,13 @@ async function handleWindowsAutoUpdate() {
     percent: 0,
     stage: "downloading",
   };
+  const lockToken = operationLock.beginLock({
+    title: "正在下载并准备安装更新",
+    detail: "正在连接更新服务器…",
+    delayMs: 0,
+  });
+  sync.pauseAutoSync();
+  let launchSucceeded = false;
 
   try {
     if (unlistenDownloadProgress) {
@@ -141,29 +171,41 @@ async function handleWindowsAutoUpdate() {
       "update-download-progress",
       (event) => {
         downloadProgress.value = event.payload;
+        operationLock.updateDetail(lockToken, formatUpdateProgressDetail(event.payload));
       },
     );
 
+    operationLock.updateDetail(lockToken, "正在保存未落盘内容…");
     const savedOk = await ws.flushPendingSaves();
     if (!savedOk) {
       throw new Error("存在未保存成功的内容，已中止更新以防丢稿，请先检查并保存后再试。");
     }
     if (sync.isConfigured) {
+      operationLock.updateDetail(lockToken, "正在同步最新改动到云端…");
       await sync.syncBeforeLeave().catch(() => {});
     }
 
+    operationLock.updateDetail(lockToken, "正在连接更新服务器…");
     await api.downloadAndInstallUpdate(
       updateResult.value.downloadUrl,
       updateResult.value.assetName,
     );
+    launchSucceeded = true;
+    operationLock.updateDetail(lockToken, "安装包已拉起，应用即将自动重启完成更新…");
     ws.showToast("安装包已就绪，正在自动覆盖更新并重启…");
   } catch (err) {
     updateError.value = formatErrorMessage(err);
-    installingUpdate.value = false;
-    downloadProgress.value = null;
+  } finally {
     if (unlistenDownloadProgress) {
       unlistenDownloadProgress();
       unlistenDownloadProgress = null;
+    }
+    if (!launchSucceeded) {
+      sync.resumeAutoSync();
+      operationLock.endLock(lockToken);
+      installingUpdate.value = false;
+      downloadProgress.value = null;
+      emit("busy-change", false);
     }
   }
 }
@@ -173,6 +215,7 @@ onBeforeUnmount(() => {
     unlistenDownloadProgress();
     unlistenDownloadProgress = null;
   }
+  emit("busy-change", false);
 });
 </script>
 
@@ -194,7 +237,11 @@ onBeforeUnmount(() => {
         <div class="card-title">版本更新</div>
         <div class="card-sub">手动连接 GitHub Releases 检查最新双端版本。</div>
       </div>
-      <button class="btn-outline" :disabled="checkingUpdate" @click="handleCheckUpdate">
+      <button
+        class="btn-outline"
+        :disabled="checkingUpdate || installingUpdate || operationLock.isLocked"
+        @click="handleCheckUpdate"
+      >
         <RefreshCw :size="14" :class="{ spin: checkingUpdate }" />
         <span>{{ checkingUpdate ? "检查中…" : "检查更新" }}</span>
       </button>
@@ -207,6 +254,7 @@ onBeforeUnmount(() => {
         <div v-if="!updateResult?.hasUpdate" class="update-actions">
           <button
             class="btn-ghost small"
+            :disabled="installingUpdate || operationLock.isLocked"
             @click="openExternalLink(updateResult?.releaseUrl || FALLBACK_RELEASES_URL)"
           >
             <ExternalLink :size="13" />
@@ -262,7 +310,7 @@ onBeforeUnmount(() => {
         <button
           v-if="canAutoUpdateWindows"
           class="btn-primary small"
-          :disabled="installingUpdate"
+          :disabled="installingUpdate || operationLock.isLocked"
           :title="updateResult.assetName || '自动下载并覆盖更新'"
           @click="handleWindowsAutoUpdate"
         >
@@ -286,7 +334,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           class="btn-outline small"
-          :disabled="installingUpdate"
+          :disabled="installingUpdate || operationLock.isLocked"
           @click="openExternalLink(updateResult.releaseUrl)"
         >
           <ExternalLink :size="13" />
@@ -294,7 +342,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           class="btn-ghost small"
-          :disabled="installingUpdate"
+          :disabled="installingUpdate || operationLock.isLocked"
           @click="handleCopyLink(updateResult.downloadUrl || updateResult.releaseUrl)"
         >
           <Copy :size="13" />

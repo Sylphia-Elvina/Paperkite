@@ -62,9 +62,7 @@ const moveVolumeChapter = ref<ChapterMeta | null>(null);
 const {
   privacyFocusTarget,
   bodyPrivacyConfig,
-  plotPrivacyConfig,
   handleChapterTitleBlur,
-  handlePlotFocusOut,
 } = usePrivacyFocusArbitration(() => commitChapterTitle());
 
 const cursorEntityCard = computed<EntityCard | null>(() => {
@@ -401,21 +399,13 @@ defineExpose({
               <div
                 v-show="!ui.plotCardCollapsed"
                 class="plot-card-body"
-                @focusin="privacyFocusTarget = 'plot'"
-                @focusout="handlePlotFocusOut"
+                :class="{ 'pk-privacy-surface-dim': ui.isPrivacyActive }"
               >
-                <NovelEditor
-                  :model-value="ws.chapterOutline"
-                  :doc-key="`${ws.currentBook?.id ?? ''}:${ws.currentChapterId ?? ''}:plot`"
-                  variant="compact"
-                  placeholder="记录本章大纲要点……"
-                  :pure-mode="ui.pureMode || ui.isPrivacyActive"
-                  :privacy-config="plotPrivacyConfig"
-                  :format-rule="ui.typography.docFormatting.outline"
-                  :entity-matcher="ws.entityMatcher"
-                  @update:model-value="ws.updateChapterOutlineDraft"
-                  @entity-cursor-hit="handleCursorEntityHit"
-                />
+                <div
+                  v-if="ws.chapterOutline.trim()"
+                  class="plot-card-preview"
+                >{{ ws.chapterOutline }}</div>
+                <div v-else class="plot-card-empty">暂无章纲，点击右上角图标编写章纲</div>
               </div>
             </Transition>
           </div>
@@ -751,7 +741,24 @@ defineExpose({
 .plot-card-body {
   margin-top: 6px;
   border-top: 1px solid var(--border-subtle);
-  padding-top: 4px;
+  padding-top: 6px;
+}
+
+.plot-card-preview {
+  max-height: 136px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.plot-card-empty {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
 }
 
 .empty-stage {

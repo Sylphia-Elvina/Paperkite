@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   AlertCircle,
   AlertTriangle,
@@ -9,6 +9,7 @@ import {
   Server,
   SlidersHorizontal,
 } from "@lucide/vue";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -17,14 +18,29 @@ import { formatErrorMessage } from "@/utils/error";
 
 const emit = defineEmits<{
   (e: "open-conflicts"): void;
+  (e: "busy-change", busy: boolean): void;
 }>();
 
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const sync = useSyncStore();
+const operationLock = useOperationLockStore();
 
 const syncingNow = ref(false);
 const actionError = ref<string | null>(null);
+const isBusy = computed(() => syncingNow.value || sync.syncing || operationLock.isLocked);
+
+watch(
+  isBusy,
+  (busy) => {
+    emit("busy-change", busy);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  emit("busy-change", false);
+});
 
 const lastSyncTimeText = computed(() =>
   formatShortDateTime(sync.lastSyncedAt, { includeSeconds: true, emptyFallback: "尚未同步" }),
@@ -59,6 +75,9 @@ const policySummary = computed(() => {
 const canSyncNow = computed(() => sync.isConfigured && sync.hasSavedTarget);
 
 async function handleSyncNow() {
+  if (operationLock.isLocked) {
+    return;
+  }
   if (sync.hasPendingPull) {
     sync.openPendingPreview();
     return;
@@ -74,7 +93,24 @@ async function handleSyncNow() {
       actionError.value = "当前存在未保存成功的修改，请先重试保存后再同步";
       return;
     }
-    const report = await sync.triggerSync(true, "manual");
+    if (operationLock.isLocked || sync.syncing) {
+      return;
+    }
+    if (sync.hasPendingPull) {
+      sync.openPendingPreview();
+      return;
+    }
+    if (sync.manualCooldownActive || !canSyncNow.value) {
+      return;
+    }
+    const report = await operationLock.runLocked(
+      {
+        title: "正在同步云端数据",
+        detail: "请稍候，同步完成后即可继续操作",
+        delayMs: 0,
+      },
+      () => sync.triggerSync(true, "manual"),
+    );
     if (report) {
       ws.showToast(report.message);
     }
@@ -111,6 +147,7 @@ onMounted(async () => {
           v-if="sync.hasPendingPull"
           type="button"
           class="pill-accent"
+          :disabled="isBusy"
           @click="sync.openPendingPreview()"
         >
           <span>待确认 ({{ sync.pendingPullCount }})</span>
@@ -119,6 +156,7 @@ onMounted(async () => {
           v-if="sync.conflictCount > 0"
           type="button"
           class="pill-danger"
+          :disabled="isBusy"
           @click="emit('open-conflicts')"
         >
           <AlertTriangle :size="12" />
@@ -127,10 +165,7 @@ onMounted(async () => {
         <button
           type="button"
           class="btn-outline"
-          :disabled="
-            !sync.hasPendingPull &&
-            (syncingNow || sync.syncing || sync.manualCooldownActive || !canSyncNow)
-          "
+          :disabled="isBusy || (!sync.hasPendingPull && (sync.manualCooldownActive || !canSyncNow))"
           @click="handleSyncNow"
         >
           <RefreshCw :size="13" :class="{ spin: syncingNow || sync.syncing }" />
@@ -155,7 +190,12 @@ onMounted(async () => {
 
   <!-- Three Parallel Subpage Entries -->
   <section class="menu-card">
-    <button type="button" class="entry-row" @click="ui.navigateMeSubpage('sync-server')">
+    <button
+      type="button"
+      class="entry-row"
+      :disabled="isBusy"
+      @click="ui.navigateMeSubpage('sync-server')"
+    >
       <div class="entry-icon tint-blue">
         <Server :size="17" />
       </div>
@@ -168,7 +208,12 @@ onMounted(async () => {
 
     <div class="row-divider" />
 
-    <button type="button" class="entry-row" @click="ui.navigateMeSubpage('sync-policy')">
+    <button
+      type="button"
+      class="entry-row"
+      :disabled="isBusy"
+      @click="ui.navigateMeSubpage('sync-policy')"
+    >
       <div class="entry-icon tint-indigo">
         <SlidersHorizontal :size="17" />
       </div>
@@ -181,7 +226,12 @@ onMounted(async () => {
 
     <div class="row-divider" />
 
-    <button type="button" class="entry-row" @click="ui.navigateMeSubpage('sync-maintenance')">
+    <button
+      type="button"
+      class="entry-row"
+      :disabled="isBusy"
+      @click="ui.navigateMeSubpage('sync-maintenance')"
+    >
       <div class="entry-icon tint-amber">
         <Database :size="17" />
       </div>

@@ -78,7 +78,7 @@ function handleActionClick() {
 .op-lock-mask {
   position: fixed;
   inset: 0;
-  z-index: 315;
+  z-index: var(--z-operation-lock);
   display: flex;
   align-items: center;
   justify-content: center;

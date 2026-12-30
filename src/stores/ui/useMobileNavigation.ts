@@ -1,5 +1,5 @@
 import { ref, type Ref } from "vue";
-import type { OutlineScope } from "@/types/models";
+import type { BookMeta, EntityCard, NoteItem, OutlineScope } from "@/types/models";
 import type { AppSurface, BookLeftTool, BookRightTab } from "./useSidebarViewState";
 
 export type MobileBottomSheetSubpage = "root" | "privacy";
@@ -246,7 +246,96 @@ export function useMobileNavigation(deps: UseMobileNavigationDeps) {
 
   function closeMobileLeftDrawer() {
     mobileLeftDrawerOpen.value = false;
-    mobileLeftDetail.value = null;
+  }
+
+  function reconcileMobilePagesAfterSync(
+    book: BookMeta,
+    ents: EntityCard[],
+    notes: NoteItem[],
+  ): { clearedTop: boolean; clearedDrawerDetail: boolean } {
+    const validChapterIds = new Set(book.chapters.map((c) => c.id));
+    const validVolumeIds = new Set(book.volumes.map((v) => v.id));
+    const validBookOutlineIds = new Set((book.bookOutlines ?? []).map((o) => o.id));
+    const validEntityIds = new Set(ents.map((e) => e.id));
+    const validNoteIds = new Set(notes.map((n) => n.id));
+
+    const isDetailValid = (detail: MobileLeftDetail): boolean => {
+      if (detail.kind === "chapter") return validChapterIds.has(detail.chapterId);
+      if (detail.kind === "entity") return detail.id === "new" || validEntityIds.has(detail.id);
+      if (detail.kind === "entity-appearances") return validEntityIds.has(detail.id);
+      if (detail.kind === "note") return detail.id === "new" || validNoteIds.has(detail.id);
+      if ("book" in detail.scope) return validBookOutlineIds.has(detail.scope.book.outlineId);
+      if ("volume" in detail.scope) return validVolumeIds.has(detail.scope.volume.volumeId);
+      return validChapterIds.has(detail.scope.chapter.chapterId);
+    };
+
+    const refreshDetailMeta = (detail: MobileLeftDetail): MobileLeftDetail => {
+      if (detail.kind === "entity-appearances") {
+        const ent = ents.find((e) => e.id === detail.id);
+        return ent && ent.name !== detail.name ? { ...detail, name: ent.name } : detail;
+      }
+      if (detail.kind === "outline") {
+        if ("book" in detail.scope) {
+          const outlineId = detail.scope.book.outlineId;
+          const bo = (book.bookOutlines ?? []).find((o) => o.id === outlineId);
+          const nextTitle = bo ? `总纲 · ${bo.title}` : detail.title;
+          return nextTitle === detail.title ? detail : { ...detail, title: nextTitle };
+        }
+        if ("volume" in detail.scope) {
+          const volumeId = detail.scope.volume.volumeId;
+          const vol = book.volumes.find((v) => v.id === volumeId);
+          const nextTitle = vol ? `卷纲 · ${vol.title}` : detail.title;
+          return nextTitle === detail.title ? detail : { ...detail, title: nextTitle };
+        }
+        const chapterId = detail.scope.chapter.chapterId;
+        const ch = book.chapters.find((c) => c.id === chapterId);
+        const nextTitle = ch ? `章纲 · ${ch.title}` : detail.title;
+        return nextTitle === detail.title ? detail : { ...detail, title: nextTitle };
+      }
+      return detail;
+    };
+
+    const isFrameValid = (frame: MobileBookPageFrame): boolean => {
+      if (frame.page === "search") return true;
+      if (frame.page === "chapter") return validChapterIds.has(frame.chapterId);
+      return isDetailValid(frame.detail);
+    };
+
+    if (mobileEntityPreview.value && !validEntityIds.has(mobileEntityPreview.value.entityId)) {
+      mobileEntityPreview.value = null;
+    }
+
+    let clearedDrawerDetail = false;
+    if (mobileLeftDetail.value) {
+      if (!isDetailValid(mobileLeftDetail.value)) {
+        mobileLeftDetail.value = null;
+        clearedDrawerDetail = true;
+      } else {
+        mobileLeftDetail.value = refreshDetailMeta(mobileLeftDetail.value);
+      }
+    }
+
+    const stack = mobileBookPageStack.value;
+    if (stack.length === 0) {
+      return { clearedTop: false, clearedDrawerDetail };
+    }
+
+    const top = stack[stack.length - 1];
+    if (!isFrameValid(top)) {
+      backToMobileBookHub();
+      return { clearedTop: true, clearedDrawerDetail };
+    }
+
+    const nextStack = stack
+      .filter((frame) => isFrameValid(frame))
+      .map((frame) =>
+        frame.page === "detail"
+          ? { page: "detail" as const, detail: refreshDetailMeta(frame.detail) }
+          : frame,
+      );
+    mobileBookPageStack.value = nextStack;
+    syncMobilePageFromStack();
+    return { clearedTop: false, clearedDrawerDetail };
   }
 
   function openMobileLeftDetail(detail: MobileLeftDetail) {
@@ -328,6 +417,7 @@ export function useMobileNavigation(deps: UseMobileNavigationDeps) {
     backFromMobileDetail,
     openMobileLeftDrawer,
     closeMobileLeftDrawer,
+    reconcileMobilePagesAfterSync,
     openMobileLeftDetail,
     backFromMobileLeftDetail,
     openMobileBottomSheet,

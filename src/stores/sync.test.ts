@@ -19,6 +19,7 @@ const apiMocks = vi.hoisted(() => ({
   exportPendingSyncZip: vi.fn(),
   cancelSyncPlan: vi.fn(),
   resolveConflict: vi.fn(),
+  resetSyncBaseline: vi.fn(),
   saveSyncConfig: vi.fn(),
   testSyncConnection: vi.fn(),
   clearRemoteSyncData: vi.fn(),
@@ -567,5 +568,139 @@ describe("useSyncStore version tracking, preview confirmation & syncBeforeLeave"
     const autoRes = await sync.triggerSync(false, "auto");
     expect(autoRes).toBeNull();
     expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+  });
+
+  it("aborts auto triggerSync when beforeSyncFlushCallback returns false and proceeds when it returns true", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    const beforeFlush = vi.fn<() => Promise<boolean>>();
+    sync.setBeforeSyncFlushCallback(beforeFlush);
+
+    sync.notifyLocalChange("typing");
+    expect(sync.dirtySinceLastSync).toBe(true);
+
+    // Flush failure -> must NOT call prepareSyncPlan or advance syncedVersion
+    beforeFlush.mockResolvedValueOnce(false);
+    const blockedRes = await sync.triggerSync(false, "auto");
+    expect(blockedRes).toBeNull();
+    expect(beforeFlush).toHaveBeenCalledTimes(1);
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+    expect(sync.dirtySinceLastSync).toBe(true);
+
+    // Flush success -> proceeds and marks syncedVersion caught up
+    beforeFlush.mockResolvedValueOnce(true);
+    apiMocks.prepareSyncPlan.mockResolvedValueOnce(makeCompletedOutcome(4));
+    const okRes = await sync.triggerSync(false, "auto");
+    expect(okRes?.rev).toBe(4);
+    expect(beforeFlush).toHaveBeenCalledTimes(2);
+    expect(apiMocks.prepareSyncPlan).toHaveBeenCalledTimes(1);
+    expect(sync.dirtySinceLastSync).toBe(false);
+    sync.clearScheduledSync();
+  });
+
+  it("tracks commitPendingPlan and refreshPendingPlanAfterStale in inFlightSyncPromise to block concurrent sync and coordinate syncBeforeLeave", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.pendingPlan = makePendingSummary("sp_inflight");
+    sync.showPreviewModal = true;
+
+    // 1. commitPendingPlan in flight
+    const commitDef = createDeferred<SyncReport>();
+    apiMocks.commitSyncPlan.mockReturnValueOnce(commitDef.promise);
+
+    const commitPromise = sync.commitPendingPlan();
+    expect(sync.syncing).toBe(true);
+
+    // Concurrent triggerSync must be rejected while commit is in flight
+    const concurrentRes = await sync.triggerSync(false, "auto");
+    expect(concurrentRes).toBeNull();
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // syncBeforeLeave must wait until commit finishes before resolving
+    let leaveDone = false;
+    const leavePromise = sync.syncBeforeLeave(5000).then(() => {
+      leaveDone = true;
+    });
+    await Promise.resolve();
+    expect(leaveDone).toBe(false);
+
+    commitDef.resolve(makeReport(7));
+    const commitRes = await commitPromise;
+    await leavePromise;
+    expect(commitRes.status).toBe("committed");
+    expect(leaveDone).toBe(true);
+
+    // 2. refreshPendingPlanAfterStale in flight
+    const refreshDef = createDeferred<SyncPrepareOutcome>();
+    apiMocks.prepareSyncPlan.mockReturnValueOnce(refreshDef.promise);
+
+    const refreshPromise = sync.refreshPendingPlanAfterStale();
+    expect(sync.syncing).toBe(true);
+
+    const concurrentDuringRefresh = await sync.triggerSync(true, "manual");
+    expect(concurrentDuringRefresh).toBeNull();
+    expect(apiMocks.prepareSyncPlan).toHaveBeenCalledTimes(1);
+
+    let leaveDone2 = false;
+    const leavePromise2 = sync.syncBeforeLeave(5000).then(() => {
+      leaveDone2 = true;
+    });
+    await Promise.resolve();
+    expect(leaveDone2).toBe(false);
+
+    refreshDef.resolve({ outcome: "pending", summary: makePendingSummary("sp_refreshed_2") });
+    const refreshRes = await refreshPromise;
+    await leavePromise2;
+    expect(refreshRes.status).toBe("refreshed");
+    expect(leaveDone2).toBe(true);
+    sync.clearScheduledSync();
+  });
+
+  it("resetSyncBaseline clears queued auto-sync debounce timer and restores scheduling on failure", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    apiMocks.resetSyncBaseline.mockResolvedValueOnce(undefined);
+
+    sync.notifyLocalChange("typing");
+    expect(vi.getTimerCount()).toBe(1);
+
+    await sync.resetSyncBaseline();
+    expect(apiMocks.resetSyncBaseline).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // Failure during resetSyncBaseline must preserve dirty auto-sync scheduling
+    sync.notifyLocalChange("typing");
+    expect(vi.getTimerCount()).toBe(1);
+    apiMocks.resetSyncBaseline.mockRejectedValueOnce(new Error("重置基线磁盘错误"));
+    await expect(sync.resetSyncBaseline()).rejects.toThrow("重置基线磁盘错误");
+    expect(vi.getTimerCount()).toBe(1);
+    sync.clearScheduledSync();
+  });
+
+  it("blocks manual/startup/leave triggerSync on beforeSyncFlush failure and unlocks after non-stale commit error", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    const beforeFlush = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
+    sync.setBeforeSyncFlushCallback(beforeFlush);
+
+    expect(await sync.triggerSync(true, "manual")).toBeNull();
+    expect(await sync.triggerSync(false, "startup")).toBeNull();
+    expect(await sync.triggerSync(false, "leave")).toBeNull();
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    // Non-stale commit error must reset syncing and release inFlightSyncPromise
+    sync.pendingPlan = makePendingSummary("sp_err");
+    apiMocks.commitSyncPlan.mockRejectedValueOnce(new Error("网络中断"));
+    await expect(sync.commitPendingPlan()).rejects.toThrow("网络中断");
+    expect(sync.syncing).toBe(false);
+
+    beforeFlush.mockResolvedValue(true);
+    apiMocks.prepareSyncPlan.mockResolvedValueOnce(makeCompletedOutcome(9));
+    const afterErr = await sync.triggerSync(true, "manual");
+    expect(afterErr?.rev).toBe(9);
+    sync.clearScheduledSync();
   });
 });

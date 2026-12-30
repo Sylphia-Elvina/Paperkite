@@ -4,6 +4,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SnapshotModal from "@/components/SnapshotModal.vue";
 import { useDialogStore } from "@/stores/dialog";
+import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { SnapshotMeta, SnapshotModalRequest, SnapshotRecord } from "@/types/models";
@@ -123,6 +124,7 @@ describe("SnapshotModal", () => {
     const ui = useUiStore();
     const ws = useWorkspaceStore();
     const dialog = useDialogStore();
+    const sync = useSyncStore();
     ui.isMobileViewport = options.mobile ?? false;
 
     const wrapper = mount(SnapshotModal, {
@@ -133,7 +135,7 @@ describe("SnapshotModal", () => {
       attachTo: document.body,
     });
     mountedWrappers.push(wrapper);
-    return { wrapper, ui, ws, dialog };
+    return { wrapper, ui, ws, dialog, sync };
   }
 
   it("loads list on desktop, auto-selects first snapshot, switches filters and view modes, and shows degraded banner", async () => {
@@ -631,5 +633,68 @@ describe("SnapshotModal", () => {
     expect(tabs[0].attributes("aria-selected")).toBe("true");
     expect(wrapper.findAll(".snap-item")).toHaveLength(2);
     expect(wrapper.findAll(".snap-item")[0].text()).toContain("移动端手动留档");
+  });
+
+  it("pauses auto-sync while restore confirmation is open and resumes after cancel", async () => {
+    const snap = makeMeta({ id: "snap_sync_1", reason: "manual", excerpt: "同步暂停测试" });
+    apiMocks.listSnapshots.mockResolvedValueOnce([snap]);
+    apiMocks.readSnapshot.mockResolvedValueOnce(makeRecord({ ...snap, content: "旧版正文" }));
+
+    const { wrapper, dialog, sync } = mountModal();
+    await flushPromises();
+
+    const confirmDeferred = createDeferred<boolean>();
+    vi.spyOn(dialog, "confirm").mockReturnValueOnce(confirmDeferred.promise);
+
+    expect(sync.autoSyncPaused).toBe(false);
+    const restoreBtn = wrapper.findAll("button").find((b) => b.text().includes("恢复此版本"));
+    expect(restoreBtn).toBeDefined();
+    await restoreBtn!.trigger("click");
+    await nextTick();
+
+    expect(sync.autoSyncPaused).toBe(true);
+    expect(apiMocks.restoreSnapshot).not.toHaveBeenCalled();
+
+    confirmDeferred.resolve(false);
+    await flushPromises();
+
+    expect(sync.autoSyncPaused).toBe(false);
+    expect(apiMocks.restoreSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("blocks restore, manual snapshot, and delete when sync.syncing is true", async () => {
+    const snap = makeMeta({ id: "snap_sync_block", reason: "manual", excerpt: "同步中拦截测试" });
+    apiMocks.listSnapshots.mockResolvedValueOnce([snap]);
+    apiMocks.readSnapshot.mockResolvedValueOnce(makeRecord({ ...snap, content: "旧版正文" }));
+
+    const { wrapper, ws, sync } = mountModal();
+    await flushPromises();
+
+    sync.syncing = true;
+    await nextTick();
+
+    // Manual snapshot blocked
+    ws.errorMessage = null;
+    const manualBtn = wrapper.findAll("button").find((b) => b.text().includes("立即留档"));
+    await manualBtn!.trigger("click");
+    await flushPromises();
+    expect(apiMocks.createManualSnapshot).not.toHaveBeenCalled();
+    expect(ws.errorMessage).toContain("正在执行云端同步");
+
+    // Delete snapshot blocked
+    ws.errorMessage = null;
+    await wrapper.find(".danger-ghost-btn").trigger("click");
+    await flushPromises();
+    expect(apiMocks.deleteSnapshot).not.toHaveBeenCalled();
+    expect(ws.errorMessage).toContain("正在执行云端同步");
+
+    // Restore snapshot blocked
+    ws.errorMessage = null;
+    const restoreBtn = wrapper.findAll("button").find((b) => b.text().includes("恢复此版本"));
+    await restoreBtn!.trigger("click");
+    await flushPromises();
+    expect(apiMocks.restoreSnapshot).not.toHaveBeenCalled();
+    expect(ws.errorMessage).toContain("正在执行云端同步");
+    expect(sync.autoSyncPaused).toBe(false);
   });
 });

@@ -238,6 +238,13 @@ impl SyncManager {
         store: &WorkspaceStore,
         input: Option<TestSyncConnectionInput>,
     ) -> PaperkiteResult<SyncConnectionTestResult> {
+        let _guard = self.run_lock.try_lock().map_err(|err| match err {
+            std::sync::TryLockError::WouldBlock => {
+                PaperkiteError::Sync("当前正在执行同步或云端维护，请稍后再试".into())
+            }
+            std::sync::TryLockError::Poisoned(_) => PaperkiteError::Sync("同步互斥锁异常".into()),
+        })?;
+        let _active = self.mark_active();
         let creds = SystemCredentialStore;
         let (endpoint, remote_base_path, username, password) = match input {
             Some(inp) => {
@@ -834,6 +841,14 @@ impl SyncManager {
                 "安全宽限期不能超过 {MAX_PRUNE_GRACE_HOURS} 小时"
             )));
         }
+
+        let _guard = self.run_lock.try_lock().map_err(|err| match err {
+            std::sync::TryLockError::WouldBlock => {
+                PaperkiteError::Sync("当前正在执行同步或云端维护，请稍后再试".into())
+            }
+            std::sync::TryLockError::Poisoned(_) => PaperkiteError::Sync("同步互斥锁异常".into()),
+        })?;
+        let _active = self.mark_active();
 
         let cfg = store.load_sync_config()?;
         if !cfg.is_configured() {
@@ -4581,5 +4596,39 @@ mod tests {
         assert_eq!(usage.prunable_bytes, 250);
         assert_eq!(usage.total_bytes, usage.manifest_bytes + 470);
         assert_eq!(usage.grace_hours, 24);
+    }
+
+    #[test]
+    fn test_connection_and_storage_usage_fail_fast_when_run_lock_held() {
+        let root = std::env::temp_dir().join(format!("paperkite_run_lock_{}", Ulid::new()));
+        let store = WorkspaceStore::new(root.clone());
+        let manager = SyncManager::new();
+        let _held_guard = manager.run_lock.lock().unwrap();
+
+        let conn_err = manager
+            .test_connection(&store, None)
+            .expect_err("test_connection should fail fast when run_lock is held");
+        assert!(
+            conn_err.to_string().contains("正在执行同步或云端维护"),
+            "unexpected error: {conn_err}"
+        );
+
+        let usage_err = manager
+            .get_remote_storage_usage(&store, Some(24))
+            .expect_err("get_remote_storage_usage should fail fast when run_lock is held");
+        assert!(
+            usage_err.to_string().contains("正在执行同步或云端维护"),
+            "unexpected error: {usage_err}"
+        );
+
+        let invalid_hours_err = manager
+            .get_remote_storage_usage(&store, Some(0))
+            .expect_err("invalid grace_hours should be rejected before acquiring run_lock");
+        assert!(
+            invalid_hours_err.to_string().contains("至少为 1 小时"),
+            "unexpected error: {invalid_hours_err}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

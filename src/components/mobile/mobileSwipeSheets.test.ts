@@ -117,9 +117,11 @@ const MobileDrawerChapterPreviewStub = defineComponent({
   name: "MobileDrawerChapterPreview",
   props: {
     chapterId: { type: String, required: true },
+    readonly: { type: Boolean, default: false },
   },
   setup(props, { expose }) {
     expose({
+      flushSave: async () => true,
       getSnapshotRequest: async () => ({
         bookId: "book-1",
         target: { chapter: { chapterId: props.chapterId } },
@@ -127,7 +129,7 @@ const MobileDrawerChapterPreviewStub = defineComponent({
       }),
     });
     return () =>
-      h("div", { class: "stub-chapter-preview" }, [
+      h("div", { class: "stub-chapter-preview", "data-readonly": String(props.readonly) }, [
         h("button", { type: "button", class: "stub-chapter-focus" }, "预览操作"),
       ]);
   },
@@ -464,7 +466,7 @@ describe("Mobile swipe sheets integration", () => {
       await nextTick();
       expect(ui.mobileLeftDrawerOpen).toBe(false);
 
-      // Re-open with detail active -> backdrop click flushes and closes whole drawer directly
+      // Re-open with detail active -> backdrop click flushes and closes drawer while remembering detail
       ui.openMobileLeftDetail({ kind: "note", id: "note-1" });
       await nextTick();
       dispatchBackdropClick(wrapper.find(".mobile-drawer-mask").element);
@@ -472,7 +474,7 @@ describe("Mobile swipe sheets integration", () => {
       await nextTick();
       expect(noteControl.flushCalls).toBe(1);
       expect(ui.mobileLeftDrawerOpen).toBe(false);
-      expect(ui.mobileLeftDetail).toBeNull();
+      expect(ui.mobileLeftDetail).toEqual({ kind: "note", id: "note-1" });
     });
 
     it("dismisses drawer on swipe-left past threshold and verifies @after-leave resetDrawerSwipe binding", async () => {
@@ -808,6 +810,143 @@ describe("Mobile swipe sheets integration", () => {
       expect(wrapper.findComponent(NoteTabEditorStub).attributes("data-instance-id")).not.toBe(
         initialNoteInstance,
       );
+    });
+
+    it("restores remembered note detail when reopening drawer after backdrop close", async () => {
+      const pinia = createTestPinia();
+      const ui = useUiStore(pinia);
+      const ws = useWorkspaceStore(pinia);
+      seedWorkspace(ws);
+
+      const wrapper = track(
+        mount(MobileLeftDrawer, {
+          global: createComponentGlobal(pinia, { stubs: createDrawerStubs() }),
+          attachTo: document.body,
+        }),
+      );
+
+      ui.openMobileLeftDetail({ kind: "note", id: "note-1" });
+      await nextTick();
+      expect(wrapper.findComponent(NoteTabEditorStub).exists()).toBe(true);
+      expect(wrapper.findComponent(NoteTabEditorStub).props("noteId")).toBe("note-1");
+
+      // Backdrop close keeps remembered detail
+      dispatchBackdropClick(wrapper.find(".mobile-drawer-mask").element);
+      await flushPromises();
+      await nextTick();
+      expect(ui.mobileLeftDrawerOpen).toBe(false);
+      expect(ui.mobileLeftDetail).toEqual({ kind: "note", id: "note-1" });
+
+      // Reopening drawer restores NoteTabEditor on note-1
+      ui.openMobileLeftDrawer();
+      await nextTick();
+      expect(ui.mobileLeftDrawerOpen).toBe(true);
+      expect(wrapper.findComponent(NoteTabEditorStub).exists()).toBe(true);
+      expect(wrapper.findComponent(NoteTabEditorStub).props("noteId")).toBe("note-1");
+    });
+
+    it("clears remembered detail on two-step Escape so reopening lands on list view", async () => {
+      const pinia = createTestPinia();
+      const ui = useUiStore(pinia);
+      const ws = useWorkspaceStore(pinia);
+      seedWorkspace(ws);
+
+      const wrapper = track(
+        mount(MobileLeftDrawer, {
+          global: createComponentGlobal(pinia, { stubs: createDrawerStubs() }),
+          attachTo: document.body,
+        }),
+      );
+
+      // Open note-1 and dismiss via backdrop first to confirm memory persists
+      ui.openMobileLeftDetail({ kind: "note", id: "note-1" });
+      await nextTick();
+      dispatchBackdropClick(wrapper.find(".mobile-drawer-mask").element);
+      await flushPromises();
+      await nextTick();
+      expect(ui.mobileLeftDetail).toEqual({ kind: "note", id: "note-1" });
+
+      ui.openMobileLeftDrawer();
+      await nextTick();
+      expect(wrapper.findComponent(NoteTabEditorStub).exists()).toBe(true);
+
+      // First Escape pops back to list and clears detail memory
+      dispatchWindowKeydown("Escape");
+      await flushPromises();
+      await nextTick();
+      expect(ui.mobileLeftDrawerOpen).toBe(true);
+      expect(ui.mobileLeftDetail).toBeNull();
+      expect(wrapper.findComponent(NoteTabEditorStub).exists()).toBe(false);
+
+      // Second Escape closes drawer
+      dispatchWindowKeydown("Escape");
+      await flushPromises();
+      await nextTick();
+      expect(ui.mobileLeftDrawerOpen).toBe(false);
+      expect(ui.mobileLeftDetail).toBeNull();
+
+      // Reopening lands on the list view
+      ui.openMobileLeftDrawer();
+      await nextTick();
+      expect(ui.mobileLeftDrawerOpen).toBe(true);
+      expect(ui.mobileLeftDetail).toBeNull();
+      expect(wrapper.findComponent(NoteTabEditorStub).exists()).toBe(false);
+    });
+
+    it("blocks catalog open-conflict when drawer detail flushSave fails, and closes before emitting when it succeeds", async () => {
+      const pinia = createTestPinia();
+      const ui = useUiStore(pinia);
+      const ws = useWorkspaceStore(pinia);
+      seedWorkspace(ws);
+
+      const wrapper = track(
+        mount(MobileLeftDrawer, {
+          global: createComponentGlobal(pinia, { stubs: createDrawerStubs() }),
+          attachTo: document.body,
+        }),
+      );
+
+      // Keep entity detail open while switching list view behind overlay to catalog
+      ui.openMobileLeftDetail({ kind: "entity", id: "ent-1" });
+      ui.bookLeftTool = "catalog";
+      await nextTick();
+
+      entityControl.flushImpl = () => false;
+      const catalogStub = wrapper.findComponent(CatalogSidebarStub);
+      expect(catalogStub.exists()).toBe(true);
+      catalogStub.vm.$emit("open-conflict", "ch-1");
+      await flushPromises();
+      await nextTick();
+
+      expect(entityControl.flushCalls).toBe(1);
+      expect(ui.mobileLeftDrawerOpen).toBe(true);
+      expect(wrapper.emitted("open-conflict")).toBeUndefined();
+
+      // Verify drawer closes before emitting open-conflict once flush succeeds
+      let drawerOpenAtEmit: boolean | null = null;
+      const orderWrapper = track(
+        mount(MobileLeftDrawer, {
+          props: {
+            onOpenConflict: () => {
+              drawerOpenAtEmit = ui.mobileLeftDrawerOpen;
+            },
+          },
+          global: createComponentGlobal(pinia, { stubs: createDrawerStubs() }),
+          attachTo: document.body,
+        }),
+      );
+      unmountTracked(wrapper);
+      await nextTick();
+
+      entityControl.flushImpl = () => true;
+      entityControl.flushCalls = 0;
+      orderWrapper.findComponent(CatalogSidebarStub).vm.$emit("open-conflict", "ch-1");
+      await flushPromises();
+      await nextTick();
+
+      expect(entityControl.flushCalls).toBe(1);
+      expect(drawerOpenAtEmit).toBe(false);
+      expect(ui.mobileLeftDrawerOpen).toBe(false);
     });
   });
 

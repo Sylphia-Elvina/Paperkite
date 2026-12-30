@@ -78,8 +78,16 @@ export const useOperationLockStore = defineStore("operationLock", () => {
     return token;
   }
 
-  function endLock(token?: number) {
-    if (token !== undefined && activeLock.value?.token !== token) {
+  function updateDetail(token: number, detail: string | null) {
+    if (activeLock.value?.token !== token) return;
+    activeLock.value = {
+      ...activeLock.value,
+      detail,
+    };
+  }
+
+  function endLock(token: number) {
+    if (activeLock.value?.token !== token) {
       return;
     }
     clearRevealTimer();
@@ -107,6 +115,7 @@ export const useOperationLockStore = defineStore("operationLock", () => {
     cardVisible,
     isLocked,
     beginLock,
+    updateDetail,
     endLock,
     runLocked,
   };

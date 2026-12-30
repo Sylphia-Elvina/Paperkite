@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertCircle, CheckCircle2, KeyRound, ShieldCheck, Wifi } from "@lucide/vue";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { formatErrorMessage } from "@/utils/error";
@@ -11,6 +12,7 @@ const emit = defineEmits<{
 
 const sync = useSyncStore();
 const ws = useWorkspaceStore();
+const operationLock = useOperationLockStore();
 
 const endpoint = ref("https://dav.jianguoyun.com/dav/");
 const remoteBasePath = ref("Paperkite");
@@ -25,11 +27,19 @@ const hasUserEdited = ref(false);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
 const actionError = ref<string | null>(null);
 
-const isBusy = computed(() => testing.value || saving.value);
+const isBusy = computed(() => testing.value || saving.value || sync.syncing || operationLock.isLocked);
 const canSave = computed(() => Boolean(sync.config) && !isBusy.value);
 
-watch(isBusy, (busy) => {
-  emit("busy-change", busy);
+watch(
+  isBusy,
+  (busy) => {
+    emit("busy-change", busy);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  emit("busy-change", false);
 });
 
 watch(password, (val) => {
@@ -63,6 +73,7 @@ function markEdited() {
 }
 
 function toggleClearPassword() {
+  if (isBusy.value) return;
   hasUserEdited.value = true;
   clearPassword.value = !clearPassword.value;
   if (clearPassword.value) {
@@ -71,6 +82,7 @@ function toggleClearPassword() {
 }
 
 function applyPreset(preset: "jianguoyun" | "nextcloud") {
+  if (isBusy.value) return;
   hasUserEdited.value = true;
   testResult.value = null;
   actionError.value = null;
@@ -111,6 +123,7 @@ async function handleTest() {
   testing.value = true;
   testResult.value = null;
   actionError.value = null;
+  sync.pauseAutoSync();
   try {
     testResult.value = await sync.testConnection({
       endpoint: endpoint.value,
@@ -124,12 +137,13 @@ async function handleTest() {
       message: formatErrorMessage(err),
     };
   } finally {
+    sync.resumeAutoSync();
     testing.value = false;
   }
 }
 
 async function handleSave() {
-  if (!canSave.value) return;
+  if (isBusy.value || !canSave.value) return;
   const cfg = sync.config;
   if (!cfg) {
     actionError.value = "同步配置尚未加载完成，请稍后重试";
@@ -142,6 +156,7 @@ async function handleSave() {
   }
   saving.value = true;
   actionError.value = null;
+  sync.pauseAutoSync();
   try {
     const effectivePassword = clearPassword.value ? undefined : password.value || undefined;
     await sync.saveConfig({
@@ -158,10 +173,12 @@ async function handleSave() {
       minIntervalSecs: cfg.minIntervalSecs,
     });
     hydrateFromStore();
+    testResult.value = null;
     ws.showToast("服务器与账号配置已保存");
   } catch (err) {
     actionError.value = formatErrorMessage(err);
   } finally {
+    sync.resumeAutoSync();
     saving.value = false;
   }
 }
@@ -189,7 +206,7 @@ onMounted(async () => {
       <button type="button" class="btn-outline small" :disabled="isBusy" @click="applyPreset('nextcloud')">
         Nextcloud / NAS
       </button>
-      <button type="button" class="link-btn" @click="showGuide = !showGuide">
+      <button type="button" class="link-btn" :disabled="isBusy" @click="showGuide = !showGuide">
         {{ showGuide ? "收起坚果云配置说明" : "如何获取坚果云应用密码？" }}
       </button>
     </div>
@@ -336,8 +353,13 @@ onMounted(async () => {
   color: var(--accent);
 }
 
+.link-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 @media (hover: hover) and (pointer: fine) {
-  .link-btn:hover {
+  .link-btn:hover:not(:disabled) {
     text-decoration: underline;
   }
 }

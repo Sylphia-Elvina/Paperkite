@@ -156,10 +156,12 @@ async function handleResolve() {
       conflict.kind === "chapter" &&
       conflict.bookId &&
       conflict.chapterId &&
-      ws.currentBook?.id === conflict.bookId &&
-      ws.currentChapterId === conflict.chapterId
+      ws.currentBook?.id === conflict.bookId
     ) {
-      ws.applyRestoredChapterContent(resolvedText);
+      if (ws.currentChapterId === conflict.chapterId) {
+        ws.applyRestoredChapterContent(resolvedText);
+      }
+      launcher.notifyChapterRestored(conflict.chapterId);
       await ws.refreshCurrentBookTree();
     } else if (conflict.kind === "outline") {
       const outlineMatch = /^books\/[^/]+\/outlines\/([^/.]+)\.md$/.exec(conflict.targetPath);

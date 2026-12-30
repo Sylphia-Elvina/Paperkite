@@ -550,6 +550,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   async function reloadAfterSync() {
     if (!isTauriRuntime()) return;
+    flushEditorInputBuffers();
     const seq = ++reloadSeq;
     try {
       const [ws, profile, trash, tCfg, stats] = await Promise.all([
@@ -589,10 +590,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         if (draft.currentChapterId.value) {
           const cid = draft.currentChapterId.value;
           if (book.chapters.some((c) => c.id === cid)) {
+            flushEditorInputBuffers();
             const wasChapterClean = draft.saveState.value === "saved";
             const chapterVerBefore = draft.chapterEditVersion.value;
-            const wasOutlineClean = draft.outlineSaveState.value === "saved";
-            const outlineVerBefore = draft.outlineEditVersion.value;
             const [chDoc, outlineDoc, snapList] = await Promise.all([
               api.readChapter(bid, cid),
               api.readOutline(bid, { chapter: { chapterId: cid } }),
@@ -601,6 +601,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
             if (seq !== reloadSeq || currentBook.value?.id !== bid || draft.currentChapterId.value !== cid) {
               return;
             }
+            flushEditorInputBuffers();
             if (
               wasChapterClean &&
               draft.saveState.value === "saved" &&
@@ -608,28 +609,40 @@ export const useWorkspaceStore = defineStore("workspace", () => {
             ) {
               draft.chapterContent.value = chDoc.content;
             }
-            if (
-              wasOutlineClean &&
-              draft.outlineSaveState.value === "saved" &&
-              draft.outlineEditVersion.value === outlineVerBefore
-            ) {
-              draft.chapterOutline.value = outlineDoc.content;
-            }
+            draft.chapterOutline.value = outlineDoc.content;
             snapshots.value = snapList;
           } else {
             draft.clearActiveChapterState();
           }
         }
+        const tabSyncResult = await tabs.reconcileBookTabsAfterSync(book, ents, notes, {
+          allowSelectChapter: !ui.isMobileViewport,
+        });
+        if (seq !== reloadSeq || currentBook.value?.id !== bid) return;
+        if (!ui.isMobileViewport && tabSyncResult.closedActiveTab) {
+          showToast("当前打开的文档已在云端删除");
+        }
+        const mobileSyncResult = ui.reconcileMobilePagesAfterSync(book, ents, notes);
+        if (ui.isMobileViewport && mobileSyncResult.clearedTop) {
+          draft.clearActiveChapterState();
+          showToast("当前查看的文档已在云端删除，已返回书籍主页");
+        }
         const launcher = useModalLauncherStore();
+        launcher.notifyAllChaptersUpdated();
         launcher.notifyAllOutlinesUpdated();
         launcher.notifyAllNotesUpdated();
+        launcher.notifyEntityRestored("*");
       } else if (ui.surface === "book") {
         currentBook.value = null;
         draft.clearActiveChapterState();
         entities.value = [];
         bookNotes.value = [];
         snapshots.value = [];
-        ui.surface = "lobby";
+        if (ui.isMobileViewport) {
+          ui.leaveMobileBookToLobby();
+        } else {
+          ui.surface = "lobby";
+        }
       }
     } catch (err) {
       errorMessage.value = formatErrorMessage(err);
@@ -924,9 +937,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     chapterContent: draft.chapterContent,
     chapterOutline: draft.chapterOutline,
     saveState: draft.saveState,
-    outlineSaveState: draft.outlineSaveState,
     chapterEditVersion: draft.chapterEditVersion,
-    outlineEditVersion: draft.outlineEditVersion,
     dailyStats: draft.dailyStats,
     todayNetWords: draft.todayNetWords,
     todayActiveSeconds: draft.todayActiveSeconds,
@@ -962,6 +973,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     showToast,
     triggerToastAction,
     registerEditorInputFlusher,
+    flushEditorInputBuffers,
     registerPendingSaveFlusher,
     registerAutoSaveController,
     suspendPendingSaves,
@@ -1019,8 +1031,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     selectChapter: draft.selectChapter,
     updateChapterDraft: draft.updateChapterDraft,
     saveCurrentChapterNow: draft.saveCurrentChapterNow,
-    updateChapterOutlineDraft: draft.updateChapterOutlineDraft,
-    saveCurrentOutlineNow: draft.saveCurrentOutlineNow,
     syncChapterOutlineFromTab: draft.syncChapterOutlineFromTab,
     setChapterOutlineContent: draft.setChapterOutlineContent,
     applyRestoredChapterContent: draft.applyRestoredChapterContent,

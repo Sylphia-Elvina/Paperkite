@@ -316,4 +316,232 @@ describe("useWorkspaceTabs", () => {
     expect(order).toEqual(["clear:ch_2", "select:ch_1:prev=null"]);
     expect(tabs.activeTabKey.value).toBe("chapter:ch_1");
   });
+
+  it("reconcileBookTabsAfterSync prunes deleted tabs across kinds, syncs live titles, and switches active tab without flushing", async () => {
+    const book: BookMeta = {
+      ...makeBook(),
+      volumes: [{ id: "vol_1", title: "第一卷", order: 0, collapsed: false }],
+      bookOutlines: [
+        { id: "bo_1", title: "作品总纲", order: 0, updatedAt: "2026-12-20T00:00:00Z" },
+        { id: "bo_2", title: "支线总纲", order: 1, updatedAt: "2026-12-20T00:00:00Z" },
+      ],
+    };
+    const entities: EntityCard[] = [
+      {
+        schemaVersion: 1,
+        id: "ent_1",
+        icon: "user",
+        name: "角色甲",
+        aliases: [],
+        highlightEnabled: true,
+        colorToken: "character",
+        summaryFields: [],
+        detailMarkdown: "",
+        tags: [],
+        createdAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+        extensions: {},
+      },
+      {
+        schemaVersion: 1,
+        id: "ent_2",
+        icon: "user",
+        name: "角色乙",
+        aliases: [],
+        highlightEnabled: true,
+        colorToken: "character",
+        summaryFields: [],
+        detailMarkdown: "",
+        tags: [],
+        createdAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+        extensions: {},
+      },
+    ];
+    const notes: NoteItem[] = [
+      {
+        schemaVersion: 1,
+        id: "nt_1",
+        scope: "book",
+        bookId: "bk_1",
+        title: "笔记甲",
+        tags: [],
+        content: "",
+        createdAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+        extensions: {},
+      },
+      {
+        schemaVersion: 1,
+        id: "nt_2",
+        scope: "book",
+        bookId: "bk_1",
+        title: "笔记乙",
+        tags: [],
+        content: "",
+        createdAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+        extensions: {},
+      },
+    ];
+
+    const currentBook = ref<BookMeta | null>(book);
+    const currentChapterId = ref<string | null>(null);
+    const entityList = ref<EntityCard[]>(entities);
+    const entityById = computed(() => new Map(entityList.value.map((e) => [e.id, e])));
+    const bookNotes = ref<NoteItem[]>(notes);
+    const flushAndNotifyLeaveIfDirty = vi.fn(async () => true);
+    const selectChapter = vi.fn(async (id: string) => {
+      currentChapterId.value = id;
+    });
+    const clearActiveChapterState = vi.fn(() => {
+      currentChapterId.value = null;
+    });
+
+    const tabs = useWorkspaceTabs({
+      currentBook,
+      currentChapterId,
+      entityById,
+      bookNotes,
+      flushAndNotifyLeaveIfDirty,
+      selectChapter,
+      clearActiveChapterState,
+    });
+
+    await tabs.openChapterTab("ch_1");
+    await tabs.openChapterTab("ch_2");
+    await tabs.openEntityTab("ent_1");
+    await tabs.openEntityTab("ent_2");
+    await tabs.openNoteTab("nt_1");
+    await tabs.openNoteTab("nt_2");
+    await tabs.openOutlineTab({ book: { outlineId: "bo_1" } }, "总纲 · 作品总纲");
+    await tabs.openOutlineTab({ book: { outlineId: "bo_2" } }, "总纲 · 支线总纲");
+    await tabs.openOutlineTab({ volume: { volumeId: "vol_1" } }, "卷纲 · 第一卷");
+    await tabs.openOutlineTab({ chapter: { chapterId: "ch_1" } }, "章纲 · 第一章");
+    // Activate ch_2 (which will be deleted by remote sync)
+    await tabs.activateTab("chapter:ch_2");
+    flushAndNotifyLeaveIfDirty.mockClear();
+    selectChapter.mockClear();
+
+    // Sync result removes ch_2, ent_2, nt_2, bo_2 and renames all surviving items
+    const syncedBook: BookMeta = {
+      ...book,
+      volumes: [{ id: "vol_1", title: "第一卷 新", order: 0, collapsed: false }],
+      bookOutlines: [
+        { id: "bo_1", title: "作品总纲 新", order: 0, updatedAt: "2026-12-21T00:00:00Z" },
+      ],
+      chapters: [
+        { ...book.chapters[0], title: "第一章 新" },
+      ],
+    };
+    const syncedEntities: EntityCard[] = [{ ...entities[0], name: "角色甲 新" }];
+    const syncedNotes: NoteItem[] = [{ ...notes[0], title: "笔记甲 新" }];
+
+    const res = await tabs.reconcileBookTabsAfterSync(syncedBook, syncedEntities, syncedNotes);
+    expect(res).toEqual({ closedActiveTab: true, closedCount: 4 });
+    expect(flushAndNotifyLeaveIfDirty).not.toHaveBeenCalled();
+
+    expect(tabs.currentBookTabs.value.map((t) => [t.key, t.title])).toEqual([
+      ["chapter:ch_1", "第一章 新"],
+      ["entity:ent_1", "角色甲 新"],
+      ["note:nt_1", "笔记甲 新"],
+      ["outline:book:bo_1", "总纲 · 作品总纲 新"],
+      ["outline:vol:vol_1", "卷纲 · 第一卷 新"],
+      ["outline:chap:ch_1", "章纲 · 第一章 新"],
+    ]);
+    // Falls back to first surviving tab and selects chapter ch_1
+    expect(tabs.activeTabKey.value).toBe("chapter:ch_1");
+    expect(selectChapter).toHaveBeenCalledWith("ch_1");
+
+    // When all remaining tabs are deleted remotely, clears active state & sets activeTabKey to null
+    clearActiveChapterState.mockClear();
+    const emptyBook: BookMeta = {
+      ...syncedBook,
+      volumes: [],
+      bookOutlines: [],
+      chapters: [],
+    };
+    const resEmpty = await tabs.reconcileBookTabsAfterSync(emptyBook, [], []);
+    expect(resEmpty).toEqual({ closedActiveTab: true, closedCount: 6 });
+    expect(flushAndNotifyLeaveIfDirty).not.toHaveBeenCalled();
+    expect(tabs.currentBookTabs.value).toEqual([]);
+    expect(tabs.activeTabKey.value).toBeNull();
+    expect(clearActiveChapterState).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconcileBookTabsAfterSync respects allowSelectChapter=false, guards concurrent activateTab seq, and falls back empty note title", async () => {
+    const book = makeBook();
+    const currentBook = ref<BookMeta | null>(book);
+    const currentChapterId = ref<string | null>("ch_2");
+    let trapSelect = false;
+    let resolveSelect!: () => void;
+    const selectChapter = vi.fn(async (id: string) => {
+      if (trapSelect) {
+        trapSelect = false;
+        await new Promise<void>((res) => {
+          resolveSelect = () => {
+            currentChapterId.value = id;
+            res();
+          };
+        });
+        return;
+      }
+      currentChapterId.value = id;
+    });
+    const clearActiveChapterState = vi.fn();
+    const notes: NoteItem[] = [
+      {
+        schemaVersion: 1,
+        id: "nt_1",
+        scope: "book",
+        bookId: "bk_1",
+        title: "原笔记标题",
+        tags: [],
+        content: "",
+        createdAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+        extensions: {},
+      },
+    ];
+    const tabs = useWorkspaceTabs({
+      currentBook,
+      currentChapterId,
+      entityById: computed(() => new Map()),
+      bookNotes: ref(notes),
+      flushAndNotifyLeaveIfDirty: vi.fn(async () => true),
+      selectChapter,
+      clearActiveChapterState,
+    });
+
+    await tabs.openChapterTab("ch_1");
+    await tabs.openChapterTab("ch_2");
+    await tabs.openNoteTab("nt_1");
+    await tabs.activateTab("chapter:ch_2");
+    selectChapter.mockClear();
+
+    // 1) allowSelectChapter=false (mobile viewport) prunes deleted tab & syncs empty note fallback without calling selectChapter
+    const syncedBookNoCh2: BookMeta = { ...book, chapters: [book.chapters[0]] };
+    const unnamedNotes: NoteItem[] = [{ ...notes[0], title: "" }];
+    const mobileRes = await tabs.reconcileBookTabsAfterSync(syncedBookNoCh2, [], unnamedNotes, {
+      allowSelectChapter: false,
+    });
+    expect(mobileRes).toEqual({ closedActiveTab: true, closedCount: 1 });
+    expect(selectChapter).not.toHaveBeenCalled();
+    expect(tabs.currentBookTabs.value.find((t) => t.key === "note:nt_1")?.title).toBe("无标题笔记");
+
+    // 2) Concurrent activateTab during reconcile selectChapter invalidates stale seq
+    await tabs.openChapterTab("ch_1");
+    await tabs.openChapterTab("ch_2");
+    await tabs.activateTab("chapter:ch_2");
+    selectChapter.mockClear();
+    currentChapterId.value = "ch_2";
+    trapSelect = true;
+
+    const reconcilePromise = tabs.reconcileBookTabsAfterSync(syncedBookNoCh2, [], unnamedNotes);
+    await Promise.resolve();
+    await tabs.activateTab("note:nt_1");
+    resolveSelect();
+    await reconcilePromise;
+    expect(tabs.activeTabKey.value).toBe("note:nt_1");
+  });
 });

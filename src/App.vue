@@ -153,7 +153,15 @@ async function handleStatusSyncClick() {
       ws.setError("当前存在未保存成功的修改，请先重试保存后再同步");
       return;
     }
-    const report = await sync.triggerSync(true, "manual");
+    if (operationLock.isLocked || sync.syncing) return;
+    const report = await operationLock.runLocked(
+      {
+        title: "正在同步云端数据",
+        detail: "请稍候，同步完成后即可继续操作",
+        delayMs: 0,
+      },
+      () => sync.triggerSync(true, "manual"),
+    );
     if (report) ws.showToast(report.message);
   } catch (err) {
     ws.setError(err);
@@ -203,14 +211,16 @@ async function openSnapshotModal(request?: SnapshotModalRequest) {
     ws.showToast("请先打开章节、大纲、设定或笔记后再查看历史快照");
     return;
   }
+  const chapterId = ws.currentChapterId;
   await launcher.openSnapshotModal({
     targetKind: "chapter",
     bookId: ws.currentBook.id,
-    targetId: ws.currentChapterId,
+    targetId: chapterId,
     title: ws.currentChapter.title,
     currentContent: ws.chapterContent,
     onRestored: async (content) => {
       ws.applyRestoredChapterContent(content);
+      launcher.notifyChapterRestored(chapterId);
       await ws.refreshCurrentBookTree();
       ws.notifyMutation();
     },
@@ -245,7 +255,6 @@ const hasActiveBackLayer = computed(
     ui.mobilePunctuationCustomizeOpen ||
     Boolean(ui.mobileEntityPreview) ||
     ui.mobileBottomSheetOpen ||
-    Boolean(ui.mobileLeftDetail) ||
     ui.mobileLeftDrawerOpen ||
     (ui.isMobileViewport && ui.surface === "book") ||
     (ui.isMobileViewport && ui.surface === "lobby" && ui.lobbyTab !== "books"),
@@ -312,20 +321,36 @@ async function handleTopbarDblClick(event: MouseEvent) {
   }
 }
 
-async function handleVisibilityChange() {
+let mobileBackgroundFlushInFlight = false;
+
+async function flushAndSyncOnMobileBackground() {
   // Desktop handles exit sync via window close interception; only mobile uses background hook.
   const isMobilePlatform =
     appInfo.value?.platform === "android" ||
     appInfo.value?.platform === "ios" ||
     (!appInfo.value &&
       (ui.isMobileViewport || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)));
-  if (!isMobilePlatform) return;
-  if (document.visibilityState === "hidden") {
-    await ws.flushPendingSaves();
+  if (!isMobilePlatform || mobileBackgroundFlushInFlight) return;
+  mobileBackgroundFlushInFlight = true;
+  try {
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) return;
     if (sync.isConfigured && sync.config?.autoSync) {
       void sync.syncBeforeLeave(5000);
     }
+  } finally {
+    mobileBackgroundFlushInFlight = false;
   }
+}
+
+async function handleVisibilityChange() {
+  if (document.visibilityState === "hidden") {
+    await flushAndSyncOnMobileBackground();
+  }
+}
+
+function handlePageHide() {
+  void flushAndSyncOnMobileBackground();
 }
 
 async function handleGlobalKeydown(event: KeyboardEvent) {
@@ -382,6 +407,7 @@ async function initializeRuntimeStores() {
     });
   }
   await ws.init();
+  sync.setBeforeSyncFlushCallback(() => ws.flushPendingSaves());
   sync.setAfterRemoteChangeCallback(async () => {
     await ws.reloadAfterSync();
   });
@@ -457,6 +483,7 @@ onMounted(async () => {
   });
   window.addEventListener("keydown", handleGlobalKeydown, true);
   document.addEventListener("visibilitychange", handleVisibilityChange);
+  window.addEventListener("pagehide", handlePageHide);
   try {
     appInfo.value = await getAppInfo();
   } catch {
@@ -483,6 +510,14 @@ onMounted(async () => {
         // during confirm dialog or exit sync can never bypass protection and kill the window.
         event.preventDefault();
         if (isClosingWindow) return;
+        if (operationLock.isLocked) {
+          ws.showToast("正在执行关键数据操作，请等待完成后再关闭窗口");
+          return;
+        }
+        if (sync.syncing) {
+          ws.showToast("正在同步云端数据，请等待完成后再关闭窗口");
+          return;
+        }
         isClosingWindow = true;
         let shouldDestroy = false;
         let lockToken: number | undefined;
@@ -556,6 +591,7 @@ onBeforeUnmount(() => {
   unregisterDialogStack = null;
   window.removeEventListener("keydown", handleGlobalKeydown, true);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
+  window.removeEventListener("pagehide", handlePageHide);
   unregisterMutation?.();
   unlistenCloseRequested?.();
   sync.clearScheduledSync();

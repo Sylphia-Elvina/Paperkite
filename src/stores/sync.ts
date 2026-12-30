@@ -65,7 +65,8 @@ export const useSyncStore = defineStore("sync", () => {
   let manualCooldownTimer: number | null = null;
   let lastAttemptMs = 0;
   let lastRunFailed = false;
-  let inFlightSyncPromise: Promise<SyncReport | null> | null = null;
+  let inFlightSyncPromise: Promise<unknown> | null = null;
+  let beforeSyncFlushCb: (() => Promise<boolean>) | null = null;
   let afterRemoteChangeCb: (() => Promise<void>) | null = null;
   const autoSyncPauseDepth = ref(0);
   const autoSyncPaused = computed(() => autoSyncPauseDepth.value > 0);
@@ -121,6 +122,10 @@ export const useSyncStore = defineStore("sync", () => {
     if (lastSyncedAt.value) return "synced";
     return "idle";
   });
+
+  function setBeforeSyncFlushCallback(cb: () => Promise<boolean>) {
+    beforeSyncFlushCb = cb;
+  }
 
   function setAfterRemoteChangeCallback(cb: () => Promise<void>) {
     afterRemoteChangeCb = cb;
@@ -266,12 +271,18 @@ export const useSyncStore = defineStore("sync", () => {
       startManualCooldown();
     }
 
-    const capturedVersion = localChangeVersion.value;
     syncing.value = true;
     lastAttemptMs = Date.now();
     const run = async (): Promise<SyncReport | null> => {
       lastRunFailed = false;
       try {
+        if (beforeSyncFlushCb) {
+          const flushed = await beforeSyncFlushCb();
+          if (!flushed) {
+            return null;
+          }
+        }
+        const capturedVersion = localChangeVersion.value;
         const outcome = await api.prepareSyncPlan(force, origin === "leave");
         if (outcome.outcome === "completed") {
           const report = outcome.report;
@@ -362,88 +373,109 @@ export const useSyncStore = defineStore("sync", () => {
     if (!plan) {
       return { status: "stale", message: "待确认的同步预览计划已失效" };
     }
+    if (syncing.value || inFlightSyncPromise) {
+      throw new Error("当前已有同步任务正在执行，请稍后再试");
+    }
     const capturedVersion = localChangeVersion.value;
     syncing.value = true;
-    try {
-      const report = await api.commitSyncPlan(plan.planId);
-      pendingPlan.value = null;
-      showPreviewModal.value = false;
-      lastReport.value = report;
-      lastSyncedAt.value = report.syncedAt;
-      lastError.value = null;
-      syncedVersion.value = Math.max(syncedVersion.value, capturedVersion);
-      await refreshStatusAndConflicts();
-
-      if (
-        (report.downloaded > 0 ||
-          report.deletedLocal > 0 ||
-          report.merged > 0 ||
-          report.conflictsCreated > 0) &&
-        afterRemoteChangeCb
-      ) {
-        await afterRemoteChangeCb();
-      }
-      return { status: "committed", report };
-    } catch (err) {
-      if (isSyncPlanStaleError(err)) {
-        // Keep current pendingPlan mounted until refreshed so SyncPreviewModal does not unmount/flicker or lose errors
+    const run = async (): Promise<CommitPendingPlanResult> => {
+      try {
+        const report = await api.commitSyncPlan(plan.planId);
+        pendingPlan.value = null;
+        showPreviewModal.value = false;
+        lastReport.value = report;
+        lastSyncedAt.value = report.syncedAt;
+        lastError.value = null;
+        syncedVersion.value = Math.max(syncedVersion.value, capturedVersion);
         await refreshStatusAndConflicts();
-        return { status: "stale", message: formatErr(err) };
+
+        if (
+          (report.downloaded > 0 ||
+            report.deletedLocal > 0 ||
+            report.merged > 0 ||
+            report.conflictsCreated > 0) &&
+          afterRemoteChangeCb
+        ) {
+          await afterRemoteChangeCb();
+        }
+        return { status: "committed", report };
+      } catch (err) {
+        if (isSyncPlanStaleError(err)) {
+          // Keep current pendingPlan mounted until refreshed so SyncPreviewModal does not unmount/flicker or lose errors
+          await refreshStatusAndConflicts();
+          return { status: "stale", message: formatErr(err) };
+        }
+        lastError.value = formatErr(err);
+        await refreshStatusAndConflicts();
+        throw err;
+      } finally {
+        syncing.value = false;
+        inFlightSyncPromise = null;
       }
-      lastError.value = formatErr(err);
-      await refreshStatusAndConflicts();
-      throw err;
-    } finally {
-      syncing.value = false;
-    }
+    };
+    const promise = run();
+    inFlightSyncPromise = promise;
+    return promise;
   }
 
   async function refreshPendingPlanAfterStale(): Promise<
     | { status: "refreshed"; summary: PendingSyncSummary }
     | { status: "completed"; report: SyncReport }
   > {
+    if (syncing.value || inFlightSyncPromise) {
+      throw new Error("当前已有同步任务正在执行，请稍后再试");
+    }
     const capturedVersion = localChangeVersion.value;
     syncing.value = true;
-    try {
-      const outcome = await api.prepareSyncPlan(true, false);
-      if (outcome.outcome === "completed") {
+    const run = async (): Promise<
+      | { status: "refreshed"; summary: PendingSyncSummary }
+      | { status: "completed"; report: SyncReport }
+    > => {
+      try {
+        const outcome = await api.prepareSyncPlan(true, false);
+        if (outcome.outcome === "completed") {
+          pendingPlan.value = null;
+          showPreviewModal.value = false;
+          lastReport.value = outcome.report;
+          lastSyncedAt.value = outcome.report.syncedAt;
+          lastError.value = null;
+          syncedVersion.value = Math.max(syncedVersion.value, capturedVersion);
+          await refreshStatusAndConflicts();
+          if (
+            (outcome.report.downloaded > 0 ||
+              outcome.report.deletedLocal > 0 ||
+              outcome.report.merged > 0 ||
+              outcome.report.conflictsCreated > 0) &&
+            afterRemoteChangeCb
+          ) {
+            await afterRemoteChangeCb();
+          }
+          return { status: "completed", report: outcome.report };
+        }
+        if (outcome.outcome === "pending") {
+          pendingPlan.value = outcome.summary;
+          showPreviewModal.value = true;
+          lastError.value = null;
+          clearScheduledSync();
+          await refreshStatusAndConflicts();
+          return { status: "refreshed", summary: outcome.summary };
+        }
+        // Fallback: should not happen with skipPullIfPending=false
         pendingPlan.value = null;
         showPreviewModal.value = false;
-        lastReport.value = outcome.report;
-        lastSyncedAt.value = outcome.report.syncedAt;
-        lastError.value = null;
-        syncedVersion.value = Math.max(syncedVersion.value, capturedVersion);
+        throw new Error("未能获取到最新云端同步清单");
+      } catch (err) {
+        lastError.value = formatErr(err);
         await refreshStatusAndConflicts();
-        if (
-          (outcome.report.downloaded > 0 ||
-            outcome.report.deletedLocal > 0 ||
-            outcome.report.merged > 0 ||
-            outcome.report.conflictsCreated > 0) &&
-          afterRemoteChangeCb
-        ) {
-          await afterRemoteChangeCb();
-        }
-        return { status: "completed", report: outcome.report };
+        throw err;
+      } finally {
+        syncing.value = false;
+        inFlightSyncPromise = null;
       }
-      if (outcome.outcome === "pending") {
-        pendingPlan.value = outcome.summary;
-        showPreviewModal.value = true;
-        lastError.value = null;
-        clearScheduledSync();
-        await refreshStatusAndConflicts();
-        return { status: "refreshed", summary: outcome.summary };
-      }
-      // Fallback: should not happen with skipPullIfPending=false
-      pendingPlan.value = null;
-      showPreviewModal.value = false;
-      throw new Error("未能获取到最新云端同步清单");
-    } catch (err) {
-      lastError.value = formatErr(err);
-      await refreshStatusAndConflicts();
-      throw err;
-    } finally {
-      syncing.value = false;
-    }
+    };
+    const promise = run();
+    inFlightSyncPromise = promise;
+    return promise;
   }
 
   async function exportPendingPlanZip(): Promise<ExportPendingSyncZipResult> {
@@ -542,12 +574,27 @@ export const useSyncStore = defineStore("sync", () => {
   }
 
   async function resetSyncBaseline() {
-    await api.resetSyncBaseline();
-    pendingPlan.value = null;
-    showPreviewModal.value = false;
-    lastSyncedAt.value = null;
-    lastError.value = null;
-    await refreshStatusAndConflicts();
+    pauseAutoSync();
+    let succeeded = false;
+    try {
+      await api.resetSyncBaseline();
+      succeeded = true;
+      clearScheduledSync();
+      pendingPlan.value = null;
+      showPreviewModal.value = false;
+      lastSyncedAt.value = null;
+      lastError.value = null;
+      await refreshStatusAndConflicts();
+    } finally {
+      if (succeeded) {
+        if (autoSyncPauseDepth.value > 0) {
+          autoSyncPauseDepth.value -= 1;
+        }
+        clearScheduledSync();
+      } else {
+        resumeAutoSync();
+      }
+    }
   }
 
   async function pruneRemoteBlobs(graceHours?: number): Promise<PruneRemoteBlobsReport> {
@@ -630,6 +677,7 @@ export const useSyncStore = defineStore("sync", () => {
     isConfigured,
     conflictCount,
     uiState,
+    setBeforeSyncFlushCallback,
     setAfterRemoteChangeCallback,
     init,
     refreshStatusAndConflicts,

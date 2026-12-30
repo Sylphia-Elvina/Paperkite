@@ -65,6 +65,14 @@ const isWritableDetail = computed(
     (ui.mobileBookDetail?.kind === "outline" || ui.mobileBookDetail?.kind === "note"),
 );
 
+const hasDrawerDetail = computed(
+  () =>
+    ui.mobileBookPage === "detail" &&
+    (ui.mobileBookDetail?.kind === "outline" ||
+      ui.mobileBookDetail?.kind === "note" ||
+      ui.mobileBookDetail?.kind === "entity"),
+);
+
 const detailDocKind = computed<"outline" | "note">(() =>
   ui.mobileBookDetail?.kind === "note" ? "note" : "outline",
 );
@@ -291,7 +299,7 @@ function handleBackPress(): boolean {
       ui.closeMobileBottomSheet();
       return true;
     }
-    if (ui.mobileLeftDetail) {
+    if (ui.mobileLeftDrawerOpen && ui.mobileLeftDetail) {
       if (ui.mobileBookPage === "chapter" && chapterViewRef.value) {
         void chapterViewRef.value.handleBackFromDrawerDetail();
       } else if (detailLeftDrawerRef.value) {
@@ -441,9 +449,9 @@ defineExpose({
 
         <div
           class="subpage-body"
-          @touchstart="isWritableDetail ? onStageTouchStart($event) : undefined"
-          @touchmove="isWritableDetail ? onStageTouchMove($event) : undefined"
-          @touchend="isWritableDetail ? onStageTouchEnd() : undefined"
+          @touchstart="hasDrawerDetail ? onStageTouchStart($event) : undefined"
+          @touchmove="hasDrawerDetail ? onStageTouchMove($event) : undefined"
+          @touchend="hasDrawerDetail ? onStageTouchEnd() : undefined"
         >
           <EntityTabEditor
             v-if="ui.mobileBookDetail.kind === 'entity'"
@@ -482,7 +490,15 @@ defineExpose({
           />
         </div>
 
-        <!-- Outline & Note Punctuation Bar + Drawers (Aligned with Chapter Editor) -->
+        <!-- Left Drawer across Entity / Outline / Note Main Detail Pages -->
+        <MobileLeftDrawer
+          v-if="hasDrawerDetail"
+          ref="detailLeftDrawerRef"
+          @open-conflict="(chId) => emit('open-conflict', chId)"
+          @open-snapshots="(req) => emit('open-snapshots', req)"
+        />
+
+        <!-- Outline & Note Punctuation Bar + Bottom Sheets (Aligned with Chapter Editor) -->
         <template v-if="isWritableDetail">
           <MobilePunctuationBar
             :cursor-entity-card="detailCursorEntityCard"
@@ -490,12 +506,6 @@ defineExpose({
             @insert="handleDetailInsertPunctuation"
             @open-bottom-sheet="ui.openMobileBottomSheet()"
             @open-entity-preview="(id, term) => ui.openMobileEntityPreview({ entityId: id, term })"
-          />
-
-          <MobileLeftDrawer
-            ref="detailLeftDrawerRef"
-            @open-conflict="(chId) => emit('open-conflict', chId)"
-            @open-snapshots="(req) => emit('open-snapshots', req)"
           />
 
           <Transition name="pk-sheet-up">

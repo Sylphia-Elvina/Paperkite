@@ -109,31 +109,73 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
     if (found) found.title = title;
   }
 
-  async function restoreBookTabs(book: BookMeta, ents: EntityCard[], notes: NoteItem[]) {
-    const seq = ++tabActionSeq;
+  function resolveLiveTabTitle(
+    tab: EditorTab,
+    book: BookMeta,
+    ents: EntityCard[],
+    notes: NoteItem[],
+  ): string {
+    if (tab.kind === "chapter") {
+      return book.chapters.find((c) => c.id === tab.id)?.title ?? tab.title;
+    }
+    if (tab.kind === "entity") {
+      if (tab.id === "new") return tab.title;
+      return ents.find((e) => e.id === tab.id)?.name ?? tab.title;
+    }
+    if (tab.kind === "note") {
+      if (tab.id === "new") return tab.title;
+      const note = notes.find((n) => n.id === tab.id);
+      return note ? note.title || "无标题笔记" : tab.title;
+    }
+    if ("book" in tab.scope) {
+      const outlineId = tab.scope.book.outlineId;
+      const bo = (book.bookOutlines ?? []).find((o) => o.id === outlineId);
+      return bo ? `总纲 · ${bo.title}` : tab.title;
+    }
+    if ("volume" in tab.scope) {
+      const volumeId = tab.scope.volume.volumeId;
+      const vol = book.volumes.find((v) => v.id === volumeId);
+      return vol ? `卷纲 · ${vol.title}` : tab.title;
+    }
+    const chapterId = tab.scope.chapter.chapterId;
+    const ch = book.chapters.find((c) => c.id === chapterId);
+    return ch ? `章纲 · ${ch.title}` : tab.title;
+  }
+
+  function filterAndSyncTabs(book: BookMeta, ents: EntityCard[], notes: NoteItem[]): EditorTab[] {
     const bookId = book.id;
     ensureBookTabsInitialized(bookId);
     const tabs = openTabsByBook.value[bookId];
-    const savedActiveKey = activeTabKeyByBook.value[bookId];
-
     const validChapterIds = new Set(book.chapters.map((c) => c.id));
     const validVolumeIds = new Set(book.volumes.map((v) => v.id));
     const validBookOutlineIds = new Set((book.bookOutlines ?? []).map((o) => o.id));
     const validEntityIds = new Set(ents.map((e) => e.id));
     const validNoteIds = new Set(notes.map((n) => n.id));
-    openTabsByBook.value[bookId] = tabs.filter((t) => {
-      if (t.kind === "chapter") return validChapterIds.has(t.id);
-      if (t.kind === "entity") return t.id === "new" || validEntityIds.has(t.id);
-      if (t.kind === "note") return t.id === "new" || validNoteIds.has(t.id);
-      if (t.kind === "outline") {
-        if ("book" in t.scope) return validBookOutlineIds.has(t.scope.book.outlineId);
-        if ("volume" in t.scope) return validVolumeIds.has(t.scope.volume.volumeId);
-        return validChapterIds.has(t.scope.chapter.chapterId);
-      }
-      return true;
-    });
+    const surviving = tabs
+      .filter((t) => {
+        if (t.kind === "chapter") return validChapterIds.has(t.id);
+        if (t.kind === "entity") return t.id === "new" || validEntityIds.has(t.id);
+        if (t.kind === "note") return t.id === "new" || validNoteIds.has(t.id);
+        if (t.kind === "outline") {
+          if ("book" in t.scope) return validBookOutlineIds.has(t.scope.book.outlineId);
+          if ("volume" in t.scope) return validVolumeIds.has(t.scope.volume.volumeId);
+          return validChapterIds.has(t.scope.chapter.chapterId);
+        }
+        return true;
+      })
+      .map((t) => {
+        const nextTitle = resolveLiveTabTitle(t, book, ents, notes);
+        return nextTitle === t.title ? t : { ...t, title: nextTitle };
+      });
+    openTabsByBook.value[bookId] = surviving;
+    return surviving;
+  }
 
-    const surviving = openTabsByBook.value[bookId];
+  async function restoreBookTabs(book: BookMeta, ents: EntityCard[], notes: NoteItem[]) {
+    const seq = ++tabActionSeq;
+    const bookId = book.id;
+    const savedActiveKey = activeTabKeyByBook.value[bookId];
+    const surviving = filterAndSyncTabs(book, ents, notes);
     const targetTab = surviving.find((t) => t.key === savedActiveKey) ?? surviving[0] ?? null;
 
     if (targetTab) {
@@ -143,6 +185,50 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
       deps.clearActiveChapterState();
       activeTabKeyByBook.value[bookId] = null;
     }
+  }
+
+  async function reconcileBookTabsAfterSync(
+    book: BookMeta,
+    ents: EntityCard[],
+    notes: NoteItem[],
+    options?: { allowSelectChapter?: boolean },
+  ): Promise<{ closedActiveTab: boolean; closedCount: number }> {
+    const seq = ++tabActionSeq;
+    const bookId = book.id;
+    ensureBookTabsInitialized(bookId);
+    const prevTabs = openTabsByBook.value[bookId];
+    const savedActiveKey = activeTabKeyByBook.value[bookId];
+    const surviving = filterAndSyncTabs(book, ents, notes);
+    const closedCount = prevTabs.length - surviving.length;
+    const activeStillExists =
+      savedActiveKey !== null && surviving.some((t) => t.key === savedActiveKey);
+    const closedActiveTab = savedActiveKey !== null && !activeStillExists;
+
+    if (!closedActiveTab) {
+      return { closedActiveTab: false, closedCount };
+    }
+
+    const nextTab = surviving[0] ?? null;
+    if (!nextTab) {
+      if (options?.allowSelectChapter !== false) {
+        deps.clearActiveChapterState();
+      }
+      activeTabKeyByBook.value[bookId] = null;
+      return { closedActiveTab: true, closedCount };
+    }
+
+    if (
+      options?.allowSelectChapter !== false &&
+      nextTab.kind === "chapter" &&
+      deps.currentChapterId?.value !== nextTab.id
+    ) {
+      await deps.selectChapter(nextTab.id);
+      if (seq !== tabActionSeq || deps.currentBook.value?.id !== bookId) {
+        return { closedActiveTab: true, closedCount };
+      }
+    }
+    activeTabKeyByBook.value[bookId] = nextTab.key;
+    return { closedActiveTab: true, closedCount };
   }
 
   async function openChapterTab(chapterId: string) {
@@ -363,6 +449,7 @@ export function useWorkspaceTabs(deps: UseWorkspaceTabsDeps) {
     replaceTabKey,
     updateTabTitle,
     restoreBookTabs,
+    reconcileBookTabsAfterSync,
     openChapterTab,
     openEntityTab,
     openOutlineTab,

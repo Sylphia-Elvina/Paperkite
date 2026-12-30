@@ -97,6 +97,7 @@ export function useBatchFormatting() {
                 } catch {
                   // Keep original formatting error if partial refresh also fails
                 }
+                launcher.notifyAllChaptersUpdated();
               }
               ws.notifyMutation();
             }

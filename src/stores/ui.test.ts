@@ -385,4 +385,158 @@ describe("ui store privacy & persistence", () => {
     });
     expect(storage.getItem("paperkite.ui.typographyVersion")).toBe("3");
   });
+
+  it("closeMobileLeftDrawer keeps mobileLeftDetail memory while main page navigation clears it", () => {
+    const ui = useUiStore();
+    ui.enterMobileBookHub();
+
+    ui.openMobileLeftDetail({ kind: "note", id: "nt_1" });
+    expect(ui.mobileLeftDrawerOpen).toBe(true);
+    expect(ui.mobileLeftDetail).toEqual({ kind: "note", id: "nt_1" });
+
+    // Closing drawer keeps mobileLeftDetail remembered
+    ui.closeMobileLeftDrawer();
+    expect(ui.mobileLeftDrawerOpen).toBe(false);
+    expect(ui.mobileLeftDetail).toEqual({ kind: "note", id: "nt_1" });
+
+    // Switching main edit page clears mobileLeftDetail
+    ui.openMobileChapterPage(null, "ch_1");
+    expect(ui.mobileLeftDetail).toBeNull();
+
+    ui.openMobileLeftDetail({ kind: "entity", id: "ent_1" });
+    expect(ui.mobileLeftDetail).toEqual({ kind: "entity", id: "ent_1" });
+    ui.openMobileDetailPage({ kind: "note", id: "nt_2" });
+    expect(ui.mobileLeftDetail).toBeNull();
+
+    ui.openMobileLeftDetail({ kind: "chapter", chapterId: "ch_2" });
+    expect(ui.mobileLeftDetail).toEqual({ kind: "chapter", chapterId: "ch_2" });
+    ui.backToMobileBookHub();
+    expect(ui.mobileLeftDetail).toBeNull();
+  });
+
+  it("reconcileMobilePagesAfterSync handles deleted top page vs deleted lower stack frame & drawer detail", () => {
+    const baseBook = {
+      schemaVersion: 1,
+      id: "bk_1",
+      title: "测试作品",
+      author: "",
+      summary: "",
+      status: "ongoing" as const,
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+      volumes: [],
+      bookOutlines: [],
+      entityTagOrder: [],
+      noteTagOrder: [],
+      chapters: [
+        {
+          id: "ch_1",
+          volumeId: null,
+          title: "第一章",
+          order: 0,
+          format: "plain" as const,
+          wordCount: 100,
+          updatedAt: "2026-12-20T00:00:00Z",
+          hasConflict: false,
+        },
+        {
+          id: "ch_2",
+          volumeId: null,
+          title: "第二章",
+          order: 1,
+          format: "plain" as const,
+          wordCount: 120,
+          updatedAt: "2026-12-20T00:00:00Z",
+          hasConflict: false,
+        },
+      ],
+      extensions: {},
+    };
+    const ent1 = {
+      schemaVersion: 1,
+      id: "ent_1",
+      icon: "user",
+      name: "角色甲",
+      aliases: [],
+      highlightEnabled: true,
+      colorToken: "character",
+      summaryFields: [],
+      detailMarkdown: "",
+      tags: [],
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+      extensions: {},
+    };
+    const note1 = {
+      schemaVersion: 1,
+      id: "nt_1",
+      scope: "book" as const,
+      bookId: "bk_1",
+      title: "笔记甲",
+      tags: [],
+      content: "",
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+      extensions: {},
+    };
+
+    const ui = useUiStore();
+    ui.enterMobileBookHub();
+
+    // Case 1: top page survives, lower frame and drawer detail are deleted
+    ui.openMobileChapterPage(null, "ch_1");
+    ui.pushMobilePage({ page: "detail", detail: { kind: "entity", id: "ent_1" } });
+    ui.pushMobilePage({ page: "chapter", chapterId: "ch_2" });
+    ui.openMobileLeftDetail({ kind: "note", id: "nt_1" });
+
+    const res1 = ui.reconcileMobilePagesAfterSync(
+      { ...baseBook, chapters: [baseBook.chapters[1]] },
+      [ent1],
+      [],
+    );
+    expect(res1).toEqual({ clearedTop: false, clearedDrawerDetail: true });
+    expect(ui.mobileLeftDetail).toBeNull();
+    expect(ui.mobileBookPage).toBe("chapter");
+    expect(ui.mobileBookPageStack).toEqual([
+      { page: "detail", detail: { kind: "entity", id: "ent_1" } },
+      { page: "chapter", chapterId: "ch_2" },
+    ]);
+
+    // Case 2: top page itself is deleted -> clears entire stack back to hub
+    const res2 = ui.reconcileMobilePagesAfterSync(
+      { ...baseBook, chapters: [] },
+      [ent1],
+      [note1],
+    );
+    expect(res2).toEqual({ clearedTop: true, clearedDrawerDetail: false });
+    expect(ui.mobileBookPage).toBe("hub");
+    expect(ui.mobileBookPageStack).toEqual([]);
+
+    // Case 3: clears deleted mobileEntityPreview, refreshes entity-appearances/outline titles,
+    // and verifies two-step backFromMobileLeftDetail (appearances -> entity -> null)
+    ui.openMobileChapterPage(null, "ch_1");
+    ui.openMobileEntityPreview({ entityId: "ent_1", term: "角色甲" });
+    ui.openMobileLeftDetail({ kind: "entity-appearances", id: "ent_1", name: "角色甲" });
+    const res3 = ui.reconcileMobilePagesAfterSync(
+      { ...baseBook, chapters: [{ ...baseBook.chapters[0], title: "第一章 新标题" }] },
+      [{ ...ent1, name: "角色甲 新名" }],
+      [note1],
+    );
+    expect(res3).toEqual({ clearedTop: false, clearedDrawerDetail: false });
+    expect(ui.mobileLeftDetail).toEqual({
+      kind: "entity-appearances",
+      id: "ent_1",
+      name: "角色甲 新名",
+    });
+
+    ui.backFromMobileLeftDetail();
+    expect(ui.mobileLeftDetail).toEqual({ kind: "entity", id: "ent_1" });
+    ui.backFromMobileLeftDetail();
+    expect(ui.mobileLeftDetail).toBeNull();
+
+    // Deleted entity preview is cleared by reconcile
+    ui.openMobileEntityPreview({ entityId: "ent_1", term: "角色甲" });
+    ui.reconcileMobilePagesAfterSync(baseBook, [], [note1]);
+    expect(ui.mobileEntityPreview).toBeNull();
+  });
 });

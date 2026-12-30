@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Eraser, History, Pencil, Trash2, Upload } from "@lucide/vue";
 import { api } from "@/api/tauri";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import { useAutoSaveController } from "@/composables/useAutoSaveController";
 import { formatErrorMessage } from "@/utils/error";
 import NovelEditor from "@/components/NovelEditor.vue";
@@ -16,11 +17,17 @@ import { outlineScopeKeyToSnapshotTargetId } from "@/stores/workspace/useWorkspa
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { OutlineScope, SnapshotModalRequest } from "@/types/models";
 
-const props = defineProps<{
-  scopeKey: string;
-  scope: OutlineScope;
-  title: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    scopeKey: string;
+    scope: OutlineScope;
+    title: string;
+    readonly?: boolean;
+  }>(),
+  {
+    readonly: false,
+  },
+);
 
 const emit = defineEmits<{
   (e: "entity-hover", payload: EntityHoverPayload | null): void;
@@ -54,16 +61,20 @@ const loadedBookId = ref<string | null>(null);
 const loadedScopeKey = ref<string | null>(null);
 const loadedScope = ref<OutlineScope | null>(null);
 const loadedTitle = ref(props.title);
+const loading = ref(false);
+const loadError = ref<string | null>(null);
 let loadSeq = 0;
 let switchSeq = 0;
 let isDeleted = false;
+let loadedWasWritable = false;
+let selfRestoredVersion = -1;
 let unregisterFlusher: (() => void) | null = null;
 
 const effectiveScope = computed<OutlineScope>(() => loadedScope.value ?? props.scope);
 
 const saver = useAutoSaveController({
   delayMs: () => ui.autoSaveDelayMs,
-  canSave: () => Boolean(loadedBookId.value && loadedScope.value && !isDeleted),
+  canSave: () => Boolean(loadedWasWritable && loadedBookId.value && loadedScope.value && !isDeleted),
   capture: () => ({
     bookId: loadedBookId.value!,
     scope: loadedScope.value!,
@@ -119,6 +130,7 @@ function emitState() {
 watch(
   () => launcher.outlineRestoredVersion,
   async () => {
+    if (launcher.outlineRestoredVersion === selfRestoredVersion) return;
     const bookId = loadedBookId.value;
     const scope = loadedScope.value;
     const scopeKey = loadedScopeKey.value;
@@ -127,7 +139,8 @@ watch(
     const isTargeted = launcher.lastRestoredOutlineKey === myTargetId;
     const isBroadcast = launcher.lastRestoredOutlineKey === "*";
     if (!isTargeted && !isBroadcast) return;
-    if (isBroadcast && (saver.saveState.value !== "saved" || saver.hasPending())) {
+    ws.flushEditorInputBuffers();
+    if (isBroadcast && !props.readonly && (saver.saveState.value !== "saved" || saver.hasPending())) {
       return;
     }
     const editVerBefore = saver.editVersion.value;
@@ -135,8 +148,10 @@ watch(
     try {
       const doc = await api.readOutline(bookId, scope);
       if (seq !== loadSeq) return;
+      ws.flushEditorInputBuffers();
       if (
         isBroadcast &&
+        !props.readonly &&
         (saver.editVersion.value !== editVerBefore ||
           saver.saveState.value !== "saved" ||
           saver.hasPending())
@@ -160,7 +175,7 @@ const scopeSubtitle = computed(() => {
   if ("volume" in scope) {
     return "分卷卷纲，用于梳理本卷核心事件、阶段目标与卷末高潮";
   }
-  return "单章章纲，与正文顶部的「章纲」实时双向同步";
+  return "单章章纲，保存后自动同步更新正文顶部的章纲预览";
 });
 
 const scopePlaceholder = computed(() => {
@@ -181,10 +196,17 @@ async function loadDoc() {
   const scopeKey = props.scopeKey;
   const nextTitle = props.title;
   const seq = ++loadSeq;
+  loading.value = true;
+  loadError.value = null;
+  loadedWasWritable = false;
+  loadedBookId.value = null;
+  loadedScope.value = null;
+  loadedScopeKey.value = null;
   try {
     const doc = await api.readOutline(bookId, scope);
     if (seq !== loadSeq) return;
     isDeleted = false;
+    loadedWasWritable = !props.readonly;
     loadedBookId.value = bookId;
     loadedScope.value = scope;
     loadedScopeKey.value = scopeKey;
@@ -196,18 +218,32 @@ async function loadDoc() {
     emitState();
   } catch (err) {
     if (seq === loadSeq) {
-      ws.errorMessage = formatErrorMessage(err);
+      const msg = formatErrorMessage(err);
+      loadError.value = msg;
+      ws.errorMessage = msg;
+    }
+  } finally {
+    if (seq === loadSeq) {
+      loading.value = false;
     }
   }
 }
 
-async function saveNow(): Promise<boolean> {
-  if (isDeleted || !loadedBookId.value || !loadedScope.value) return true;
+async function saveNow(options?: { allowWhenReadonly?: boolean }): Promise<boolean> {
+  if (
+    (!options?.allowWhenReadonly && props.readonly) ||
+    !loadedWasWritable ||
+    isDeleted ||
+    !loadedBookId.value ||
+    !loadedScope.value
+  ) {
+    return true;
+  }
   return saver.flush();
 }
 
 function handleInput(val: string) {
-  if (isDeleted || !loadedScope.value) return;
+  if (!loadedWasWritable || isDeleted || loading.value || loadError.value || !loadedScope.value) return;
   content.value = val;
   if ("chapter" in loadedScope.value) {
     ws.setChapterOutlineContent(
@@ -264,18 +300,40 @@ function applyRestoredContent(nextContent: string, options?: { force?: boolean }
 async function buildSnapshotRequest(): Promise<SnapshotModalRequest | null> {
   const bookId = loadedBookId.value;
   const scopeKey = loadedScopeKey.value;
-  if (!bookId || !loadedScope.value || !scopeKey) return null;
-  if (saver.hasPending()) {
-    const ok = await saveNow();
+  if (!bookId || !loadedScope.value || !scopeKey || loading.value || loadError.value) return null;
+  const targetId = outlineScopeKeyToSnapshotTargetId(scopeKey);
+  let snapshotCurrentContent = content.value;
+  if (props.readonly) {
+    const ok = await ws.flushPendingSaves();
     if (!ok) return null;
+    try {
+      const fresh = await api.readOutline(bookId, loadedScope.value);
+      content.value = fresh.content;
+      snapshotCurrentContent = fresh.content;
+    } catch (err) {
+      ws.setError(err);
+      return null;
+    }
+  } else {
+    ws.flushEditorInputBuffers();
+    if (saver.hasPending()) {
+      const ok = await saveNow();
+      if (!ok) return null;
+    }
+    snapshotCurrentContent = content.value;
   }
   return {
     targetKind: "outline",
     bookId,
-    targetId: outlineScopeKeyToSnapshotTargetId(scopeKey),
+    targetId,
     title: resolvedTitle.value,
-    currentContent: content.value,
-    onRestored: (restored) => applyRestoredContent(restored),
+    currentContent: snapshotCurrentContent,
+    onRestored: (restored) => {
+      applyRestoredContent(restored);
+      launcher.notifyOutlineRestored(targetId);
+      selfRestoredVersion = launcher.outlineRestoredVersion;
+      ws.notifyMutation();
+    },
   };
 }
 
@@ -357,7 +415,7 @@ function openMoreMenu(
   if (options?.extraLeadingItems?.length) {
     items.push(...options.extraLeadingItems, { type: "divider" });
   }
-  if ("book" in activeScope) {
+  if (!props.readonly && "book" in activeScope) {
     const outlineId = activeScope.book.outlineId;
     items.push({
       id: "outline-rename-book",
@@ -366,16 +424,19 @@ function openMoreMenu(
       action: () => handleRenameBookOutline(outlineId),
     });
   }
+  const isDocUnavailable = loading.value || Boolean(loadError.value);
   items.push({
     id: "outline-snapshots",
     label: "历史快照",
     icon: History,
+    disabled: isDocUnavailable,
     action: () => triggerSnapshots(options?.onOpenSnapshots),
   });
   items.push({
     id: "outline-export",
     label: "导出大纲",
     icon: Upload,
+    disabled: isDocUnavailable,
     action: () => {
       const bookId = loadedBookId.value ?? ws.currentBook?.id;
       if (!bookId || !ws.currentBook) return;
@@ -388,25 +449,27 @@ function openMoreMenu(
       });
     },
   });
-  items.push({ type: "divider" });
-  if ("book" in activeScope) {
-    const outlineId = activeScope.book.outlineId;
-    items.push({
-      id: "outline-delete-book",
-      label: "删除总纲",
-      icon: Trash2,
-      danger: true,
-      action: () => handleDeleteBookOutline(outlineId),
-    });
-  } else {
-    items.push({
-      id: "outline-clear",
-      label: "清空大纲内容",
-      icon: Eraser,
-      danger: true,
-      disabled: !content.value.trim(),
-      action: () => handleClearOutline(),
-    });
+  if (!props.readonly) {
+    items.push({ type: "divider" });
+    if ("book" in activeScope) {
+      const outlineId = activeScope.book.outlineId;
+      items.push({
+        id: "outline-delete-book",
+        label: "删除总纲",
+        icon: Trash2,
+        danger: true,
+        action: () => handleDeleteBookOutline(outlineId),
+      });
+    } else {
+      items.push({
+        id: "outline-clear",
+        label: "清空大纲内容",
+        icon: Eraser,
+        danger: true,
+        disabled: !content.value.trim(),
+        action: () => handleClearOutline(),
+      });
+    }
   }
 
   ctxMenu.toggleNearElement(el, items, { align: "right", menuWidth: 176 });
@@ -453,32 +516,78 @@ watch(
   () => [ws.currentBook?.id, props.scopeKey] as const,
   async () => {
     const seq = ++switchSeq;
-    if (!isDeleted && saver.hasPending()) {
-      const ok = await saveNow();
-      if (seq !== switchSeq || !ok) return;
+    if (loadedWasWritable && !isDeleted) {
+      ws.flushEditorInputBuffers();
+      if (saver.hasPending()) {
+        const ok = await saveNow({ allowWhenReadonly: true });
+        if (seq !== switchSeq || !ok) return;
+      }
     }
     if (seq !== switchSeq) return;
     await loadDoc();
+    if (seq === switchSeq) {
+      syncFlusherRegistration();
+    }
   },
   { immediate: true },
 );
 
-onMounted(() => {
+function syncFlusherRegistration() {
+  unregisterFlusher?.();
+  unregisterFlusher = null;
+  if (props.readonly) {
+    if (!loadedWasWritable) {
+      saver.reset("saved");
+    }
+    return;
+  }
   unregisterFlusher = ws.registerAutoSaveController(saver, {
     getDocKey: () => (loadedScopeKey.value ? `outline:${loadedScopeKey.value}` : null),
     flush: () => saveNow(),
     onAbandon: () => {
       isDeleted = true;
     },
-    canResume: () => !isDeleted,
+    canResume: () => !isDeleted && !props.readonly && loadedWasWritable,
   });
+}
+
+watch(
+  () => props.readonly,
+  async (nextReadonly) => {
+    const seq = ++switchSeq;
+    if (nextReadonly) {
+      if (loadedWasWritable && !isDeleted) {
+        ws.flushEditorInputBuffers();
+        if (saver.hasPending()) {
+          const ok = await saveNow({ allowWhenReadonly: true });
+          if (seq !== switchSeq || !ok) return;
+        }
+      }
+      if (seq !== switchSeq || !props.readonly) return;
+      loadedWasWritable = false;
+      saver.reset("saved");
+      syncFlusherRegistration();
+    } else {
+      if (loadedBookId.value && loadedScope.value && !loading.value && !loadError.value) {
+        loadedWasWritable = true;
+      }
+      syncFlusherRegistration();
+    }
+  },
+);
+
+onMounted(() => {
+  syncFlusherRegistration();
 });
 
 onBeforeUnmount(() => {
+  if (loadedWasWritable && !isDeleted) {
+    ws.flushEditorInputBuffers();
+  }
   unregisterFlusher?.();
   unregisterFlusher = null;
-  if (!isDeleted && saver.hasPending()) {
-    void ws.trackPendingBackgroundSave(saveNow());
+  if (loadedWasWritable && !isDeleted && saver.hasPending()) {
+    void ws.trackPendingBackgroundSave(saveNow({ allowWhenReadonly: true }));
   } else {
     saver.cancel();
   }
@@ -490,17 +599,34 @@ onBeforeUnmount(() => {
     <div class="outline-inner">
       <div class="outline-head">
         <div class="head-left">
-          <h2>{{ resolvedTitle }}</h2>
+          <div class="head-title-row">
+            <h2>{{ resolvedTitle }}</h2>
+            <span v-if="readonly" class="readonly-badge">当前编辑</span>
+          </div>
           <p class="outline-desc">{{ scopeSubtitle }}</p>
         </div>
       </div>
 
+      <AppStateNotice v-if="loading" variant="loading" message="正在读取大纲内容…" />
+      <AppStateNotice
+        v-else-if="loadError"
+        variant="error"
+        title="大纲读取失败"
+        :message="loadError"
+        bordered
+      >
+        <template #action>
+          <button type="button" class="retry-btn" @click="void loadDoc()">重新加载</button>
+        </template>
+      </AppStateNotice>
       <NovelEditor
+        v-else
         ref="editorRef"
         :model-value="content"
         :doc-key="`${loadedBookId ?? ''}:${loadedScopeKey ?? ''}`"
         variant="outline"
-        :placeholder="scopePlaceholder"
+        :readonly="readonly"
+        :placeholder="readonly ? '暂无大纲内容' : scopePlaceholder"
         :pure-mode="ui.pureMode"
         :format-rule="ui.typography.docFormatting.outline"
         :entity-matcher="ws.entityMatcher"
@@ -556,6 +682,33 @@ onBeforeUnmount(() => {
   font-size: 18px;
   font-weight: 700;
   color: var(--text-primary);
+}
+
+.head-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.readonly-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.retry-btn {
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .outline-desc {

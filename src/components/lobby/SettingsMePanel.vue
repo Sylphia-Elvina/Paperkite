@@ -33,7 +33,6 @@ import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
 import { formatBlankLineModeLabel, useUiStore, type FontPreset, type MeSubpage } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
-import { formatErrorMessage } from "@/utils/error";
 import { formatNumberingPreview } from "@/utils/numbering";
 
 const props = defineProps<{
@@ -171,6 +170,24 @@ const meTransitionName = computed(() => {
   return ui.meSubpageDirection === "back" ? "pk-page-back" : "pk-page-forward";
 });
 
+const isNavBlocked = computed(() => operationLock.isLocked || sync.syncing);
+let manualSyncBusy = false;
+
+function navigateSubpage(target: MeSubpage) {
+  if (isNavBlocked.value) return;
+  ui.navigateMeSubpage(target);
+}
+
+function handleOpenPendingPreview() {
+  if (isNavBlocked.value) return;
+  sync.openPendingPreview();
+}
+
+function handleOpenConflicts() {
+  if (isNavBlocked.value) return;
+  emit("open-conflicts");
+}
+
 function handleBackClick() {
   if (syncSubpageBusy.value || operationLock.isLocked) return;
   ui.goBackMeSubpage();
@@ -178,14 +195,40 @@ function handleBackClick() {
 
 async function handleManualSync() {
   if (sync.hasPendingPull) {
+    if (isNavBlocked.value) return;
     sync.openPendingPreview();
     return;
   }
+  if (manualSyncBusy || isNavBlocked.value || sync.manualCooldownActive) {
+    return;
+  }
+  manualSyncBusy = true;
   try {
-    const report = await sync.triggerSync(true, "manual");
+    const flushed = await ws.flushPendingSaves();
+    if (!flushed) {
+      ws.setError("当前存在未保存成功的修改，请先重试保存后再同步");
+      return;
+    }
+    if (isNavBlocked.value || sync.manualCooldownActive) {
+      return;
+    }
+    if (sync.hasPendingPull) {
+      sync.openPendingPreview();
+      return;
+    }
+    const report = await operationLock.runLocked(
+      {
+        title: "正在同步云端数据",
+        detail: "请稍候，同步完成后即可继续操作",
+        delayMs: 0,
+      },
+      () => sync.triggerSync(true, "manual"),
+    );
     if (report) ws.showToast(report.message);
   } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
+    ws.setError(err);
+  } finally {
+    manualSyncBusy = false;
   }
 }
 </script>
@@ -250,11 +293,13 @@ async function handleManualSync() {
         <section class="menu-card">
           <div
             class="entry-row clickable"
+            :class="{ 'is-disabled': isNavBlocked }"
             role="button"
-            tabindex="0"
-            @click="ui.navigateMeSubpage('sync')"
-            @keydown.enter.prevent="ui.navigateMeSubpage('sync')"
-            @keydown.space.prevent="ui.navigateMeSubpage('sync')"
+            :tabindex="isNavBlocked ? -1 : 0"
+            :aria-disabled="isNavBlocked"
+            @click="navigateSubpage('sync')"
+            @keydown.enter.prevent="navigateSubpage('sync')"
+            @keydown.space.prevent="navigateSubpage('sync')"
           >
             <div class="entry-icon tint-blue">
               <Cloud :size="17" />
@@ -275,14 +320,16 @@ async function handleManualSync() {
               <button
                 v-if="sync.hasPendingPull"
                 class="pill-accent"
-                @click="sync.openPendingPreview()"
+                :disabled="isNavBlocked"
+                @click="handleOpenPendingPreview"
               >
                 <span>待确认 ({{ sync.pendingPullCount }})</span>
               </button>
               <button
                 v-if="sync.conflictCount > 0"
                 class="pill-danger"
-                @click="emit('open-conflicts')"
+                :disabled="isNavBlocked"
+                @click="handleOpenConflicts"
               >
                 <AlertTriangle :size="12" />
                 <span>冲突 ({{ sync.conflictCount }})</span>
@@ -290,7 +337,7 @@ async function handleManualSync() {
               <button
                 v-if="sync.isConfigured"
                 class="mini-icon-btn"
-                :disabled="sync.syncing || sync.manualCooldownActive"
+                :disabled="isNavBlocked || sync.manualCooldownActive"
                 title="立即同步"
                 @click="handleManualSync"
               >
@@ -302,7 +349,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="ui.navigateMeSubpage('trash')">
+          <button class="entry-row" :disabled="isNavBlocked" @click="navigateSubpage('trash')">
             <div class="entry-icon tint-amber">
               <Trash2 :size="17" />
             </div>
@@ -317,7 +364,7 @@ async function handleManualSync() {
 
         <!-- Settings & About Main Entries -->
         <section class="menu-card">
-          <button class="entry-row" @click="ui.navigateMeSubpage('settings')">
+          <button class="entry-row" :disabled="isNavBlocked" @click="navigateSubpage('settings')">
             <div class="entry-icon tint-indigo">
               <Settings :size="17" />
             </div>
@@ -330,7 +377,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="ui.navigateMeSubpage('about')">
+          <button class="entry-row" :disabled="isNavBlocked" @click="navigateSubpage('about')">
             <div class="entry-icon tint-slate">
               <Info :size="17" />
             </div>
@@ -346,7 +393,7 @@ async function handleManualSync() {
       <!-- Level 2: Settings Category List -->
       <template v-else-if="ui.meSubpage === 'settings'">
         <section class="menu-card">
-          <button class="entry-row" @click="ui.navigateMeSubpage('settings-appearance')">
+          <button class="entry-row" :disabled="isNavBlocked" @click="navigateSubpage('settings-appearance')">
             <div class="entry-icon tint-indigo">
               <Palette :size="17" />
             </div>
@@ -359,7 +406,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="ui.navigateMeSubpage('settings-editor')">
+          <button class="entry-row" :disabled="isNavBlocked" @click="navigateSubpage('settings-editor')">
             <div class="entry-icon tint-blue">
               <Type :size="17" />
             </div>
@@ -376,7 +423,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="ui.navigateMeSubpage('settings-numbering')">
+          <button class="entry-row" :disabled="isNavBlocked" @click="navigateSubpage('settings-numbering')">
             <div class="entry-icon tint-amber">
               <Hash :size="17" />
             </div>
@@ -392,7 +439,7 @@ async function handleManualSync() {
 
           <div class="row-divider" />
 
-          <button class="entry-row" @click="ui.navigateMeSubpage('settings-storage')">
+          <button class="entry-row" :disabled="isNavBlocked" @click="navigateSubpage('settings-storage')">
             <div class="entry-icon tint-slate">
               <HardDrive :size="17" />
             </div>
@@ -428,6 +475,7 @@ async function handleManualSync() {
       <SettingsSyncPage
         v-else-if="ui.meSubpage === 'sync'"
         @open-conflicts="emit('open-conflicts')"
+        @busy-change="setSubpageBusy('sync', $event)"
       />
 
       <SettingsSyncServerPage
@@ -453,7 +501,11 @@ async function handleManualSync() {
       />
 
             <!-- Level 2B: About -->
-            <SettingsAboutPage v-else-if="ui.meSubpage === 'about'" :app-info="props.appInfo" />
+            <SettingsAboutPage
+              v-else-if="ui.meSubpage === 'about'"
+              :app-info="props.appInfo"
+              @busy-change="setSubpageBusy('about', $event)"
+            />
           </div>
         </div>
       </Transition>
@@ -653,6 +705,23 @@ async function handleManualSync() {
   color: var(--accent);
 }
 
+.entry-row:disabled,
+.entry-row.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.entry-row.is-disabled:active {
+  background: transparent;
+}
+
+.pill-accent:disabled,
+.pill-danger:disabled,
+.mini-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .back-btn:hover:not(:disabled) {
     background: var(--bg-hover);
@@ -665,6 +734,10 @@ async function handleManualSync() {
   .mini-icon-btn:hover:not(:disabled) {
     background: var(--bg-active);
     color: var(--accent);
+  }
+
+  .entry-row.is-disabled:hover {
+    background: transparent;
   }
 }
 

@@ -334,6 +334,7 @@ async function runReplaceSelected() {
                 for (const note of ws.bookNotes) {
                   ws.updateTabTitle(`note:${note.id}`, note.title || "无标题笔记");
                 }
+                launcher.notifyAllChaptersUpdated();
                 launcher.notifyAllOutlinesUpdated();
                 launcher.notifyAllNotesUpdated();
                 launcher.notifyEntityRestored("*");

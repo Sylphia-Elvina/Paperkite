@@ -47,6 +47,7 @@ export interface CreateNovelEditorOptions {
   parent: HTMLElement;
   initialDoc: string;
   placeholderText?: string;
+  readonly?: boolean;
   pureMode?: boolean;
   privacyConfig?: PrivacyEditorConfig;
   firstLineIndent?: boolean;
@@ -66,6 +67,7 @@ export interface NovelEditorHandle {
   setContent: (next: string, opts?: { addToHistory?: boolean }) => void;
   resetDocument: (next: string) => void;
   setPlaceholderText: (text: string) => void;
+  setReadonly: (readonly: boolean) => void;
   setPureMode: (pure: boolean) => void;
   setPrivacyConfig: (config: PrivacyEditorConfig) => void;
   setFirstLineIndent: (enabled: boolean) => void;
@@ -188,11 +190,17 @@ function buildVisualIndentExtension(enabled: boolean): Extension {
   return enabled ? EditorView.editorAttributes.of({ class: "pk-visual-indent" }) : [];
 }
 
+function buildReadonlyExtensions(readonly: boolean): Extension {
+  return [EditorState.readOnly.of(readonly), EditorView.editable.of(!readonly)];
+}
+
 export function createNovelEditor(options: CreateNovelEditorOptions): NovelEditorHandle {
   const registry = options.registry ?? defaultEditorExtensions;
   const pluginCompartment = new Compartment();
   const visualIndentCompartment = new Compartment();
+  const readonlyCompartment = new Compartment();
   let currentPlaceholder = options.placeholderText ?? "在这里开始书写你的故事……";
+  let currentReadonly = options.readonly ?? false;
   let currentPureMode = options.pureMode ?? false;
   let currentPrivacyConfig: PrivacyEditorConfig = {
     ...(options.privacyConfig ?? DEFAULT_PRIVACY_EDITOR_CONFIG),
@@ -286,6 +294,7 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       keymap.of([...defaultKeymap, ...historyKeymap]),
       createParagraphFormattingExtension(() => currentRule),
       visualIndentCompartment.of(buildVisualIndentExtension(currentRule.firstLineIndent)),
+      readonlyCompartment.of(buildReadonlyExtensions(currentReadonly)),
       layoutTheme,
       createCleanPlaceholderExtension(currentPlaceholder),
       createEntityHighlightExtension(
@@ -378,6 +387,16 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
         effects: setPlaceholderTextEffect.of(text),
       });
     },
+    setReadonly: (readonly: boolean) => {
+      if (readonly === currentReadonly) return;
+      if (readonly) {
+        flushPendingChange();
+      }
+      currentReadonly = readonly;
+      view.dispatch({
+        effects: readonlyCompartment.reconfigure(buildReadonlyExtensions(readonly)),
+      });
+    },
     setPureMode: (pure: boolean) => {
       if (disableEntityHighlight || pure === currentPureMode) return;
       currentPureMode = pure;
@@ -414,6 +433,7 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       }
     },
     formatContent: (formatOpts: NovelFormatOptions) => {
+      if (currentReadonly) return false;
       const current = view.state.doc.toString();
       const formatted = formatDocumentContent(current, formatOpts);
       if (formatted === current) return false;
@@ -435,7 +455,7 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
       });
     },
     insertText: (snippet: string, cursorOffsetFromEnd = 0) => {
-      if (view.composing) return;
+      if (currentReadonly || view.composing) return;
       const docLen = view.state.doc.length;
       const rawSelection = view.state.selection.main;
       const from = Math.max(0, Math.min(docLen, rawSelection.from));
@@ -451,11 +471,13 @@ export function createNovelEditor(options: CreateNovelEditorOptions): NovelEdito
     },
     flushPendingChange,
     undo: () => {
+      if (currentReadonly) return false;
       const ok = undo(view);
       view.focus();
       return ok;
     },
     redo: () => {
+      if (currentReadonly) return false;
       const ok = redo(view);
       view.focus();
       return ok;

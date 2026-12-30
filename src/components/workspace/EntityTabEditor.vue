@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ChevronRight, Eye, History, Pencil, Search, Trash2, Upload } from "@lucide/vue";
+import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import EntityAppearancesView from "@/components/workspace/EntityAppearancesView.vue";
 import EntityArchivePreview from "@/components/workspace/entity/EntityArchivePreview.vue";
 import EntityEditForm from "@/components/workspace/entity/EntityEditForm.vue";
@@ -15,9 +16,15 @@ import { entityCardToSnapshotJson } from "@/utils/entitySnapshot";
 import { formatErrorMessage } from "@/utils/error";
 import { computeOrderedTags } from "@/utils/tags";
 
-const props = defineProps<{
-  entityId: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    entityId: string;
+    readonly?: boolean;
+  }>(),
+  {
+    readonly: false,
+  },
+);
 
 const emit = defineEmits<{
   (e: "saved", id: string): void;
@@ -34,6 +41,7 @@ const launcher = useModalLauncherStore();
 
 const activeEntityId = ref<string | null>(null);
 const isEditing = ref(false);
+const notFound = ref(false);
 
 const name = ref("");
 const icon = ref("sparkles");
@@ -71,7 +79,7 @@ function hasSubstantialContent(): boolean {
 
 const saver = useAutoSaveController({
   delayMs: () => ui.autoSaveDelayMs,
-  canSave: () => Boolean(ws.currentBook && !isDeleted && name.value.trim()),
+  canSave: () => Boolean(!props.readonly && !notFound.value && ws.currentBook && !isDeleted && name.value.trim()),
   capture: () => ({
     wasNew: activeEntityId.value === null,
     payload: {
@@ -125,17 +133,14 @@ function hydrateForTargetId(targetId: string) {
   editFormRef.value?.closeIconPicker();
   showInlineAppearances.value = false;
   isDeleted = false;
-
-  activeEntityId.value = targetId === "new" ? null : targetId;
-  isEditing.value = targetId === "new" || ui.consumePendingEditEntity(targetId);
   saver.reset("saved");
   hasHydratedCurrent = false;
   lastHydratedUpdatedAt = "";
 
-  const card = activeEntityId.value ? ws.entityById.get(activeEntityId.value) : undefined;
-  if (card) {
-    applyCardToForm(card);
-  } else {
+  if (targetId === "new") {
+    notFound.value = false;
+    activeEntityId.value = null;
+    isEditing.value = !props.readonly;
     name.value = "";
     icon.value = "sparkles";
     aliases.value = [];
@@ -145,6 +150,27 @@ function hydrateForTargetId(targetId: string) {
     summaryFields.value = [{ label: "", value: "" }];
     detailMarkdown.value = "";
     hasHydratedCurrent = true;
+  } else {
+    const card = ws.entityById.get(targetId);
+    if (card) {
+      notFound.value = false;
+      activeEntityId.value = card.id;
+      isEditing.value = !props.readonly && ui.consumePendingEditEntity(targetId);
+      applyCardToForm(card);
+    } else {
+      notFound.value = true;
+      activeEntityId.value = null;
+      isEditing.value = false;
+      name.value = "";
+      icon.value = "sparkles";
+      aliases.value = [];
+      tags.value = [];
+      highlightEnabled.value = true;
+      colorToken.value = "character";
+      summaryFields.value = [{ label: "", value: "" }];
+      detailMarkdown.value = "";
+      hasHydratedCurrent = true;
+    }
   }
 
   if (isEditing.value) {
@@ -156,7 +182,7 @@ async function saveNow(options?: {
   suppressEmitSaved?: boolean;
   notifyEmptyName?: boolean;
 }): Promise<boolean> {
-  if (!ws.currentBook || isDeleted) return true;
+  if (props.readonly || notFound.value || !ws.currentBook || isDeleted) return true;
   if (!saver.hasPending()) return true;
 
   if (!name.value.trim()) {
@@ -180,7 +206,7 @@ async function saveNow(options?: {
 }
 
 function scheduleSave() {
-  if (isDeleted) return;
+  if (props.readonly || notFound.value || isDeleted) return;
   saver.markDirty();
 }
 
@@ -209,6 +235,18 @@ watch(
     hydrateForTargetId(newId);
   },
   { immediate: true },
+);
+
+watch(
+  () =>
+    notFound.value && props.entityId !== "new"
+      ? (ws.entityById.get(props.entityId) ?? null)
+      : null,
+  (recovered) => {
+    if (recovered && notFound.value) {
+      hydrateForTargetId(props.entityId);
+    }
+  },
 );
 
 watch(
@@ -261,6 +299,7 @@ function removeSummaryField(idx: number) {
 }
 
 async function enterEditMode() {
+  if (props.readonly || notFound.value) return;
   editFormRef.value?.closeIconPicker();
   isEditing.value = true;
   await nextTick();
@@ -287,7 +326,10 @@ function handleBackdropClick() {
 
 async function buildSnapshotRequest(): Promise<SnapshotModalRequest | null> {
   if (!ws.currentBook) return null;
-  if (saver.hasPending() || !activeEntityId.value) {
+  if (props.readonly) {
+    const ok = await ws.flushPendingSaves();
+    if (!ok) return null;
+  } else if (saver.hasPending() || !activeEntityId.value) {
     const ok = await saveNow();
     if (!ok) return null;
   }
@@ -298,6 +340,9 @@ async function buildSnapshotRequest(): Promise<SnapshotModalRequest | null> {
   }
   const bookId = ws.currentBook.id;
   const currentCard = ws.entities.find((e) => e.id === targetId);
+  if (props.readonly && currentCard) {
+    applyCardToForm(currentCard);
+  }
   const currentContent = entityCardToSnapshotJson({
     name: name.value.trim(),
     icon: icon.value || "sparkles",
@@ -384,14 +429,16 @@ function openMoreMenu(
         });
       },
     });
-    items.push({ type: "divider" });
-    items.push({
-      id: "entity-delete",
-      label: "删除设定",
-      icon: Trash2,
-      danger: true,
-      action: () => handleDelete(),
-    });
+    if (!props.readonly) {
+      items.push({ type: "divider" });
+      items.push({
+        id: "entity-delete",
+        label: "删除设定",
+        icon: Trash2,
+        danger: true,
+        action: () => handleDelete(),
+      });
+    }
   }
   if (items.length === 0) return;
   ctxMenu.toggleNearElement(el, items, { align: "right", menuWidth: 176 });
@@ -448,21 +495,39 @@ async function handleOpenAppearanceChapter(chapterId: string) {
   }
 }
 
-onMounted(() => {
+function syncFlusherRegistration() {
+  unregisterFlusher?.();
+  unregisterFlusher = null;
+  if (props.readonly) {
+    isEditing.value = false;
+    saver.reset("saved");
+    return;
+  }
   unregisterFlusher = ws.registerAutoSaveController(saver, {
     getDocKey: () => (activeEntityId.value ? `entity:${activeEntityId.value}` : "entity:new"),
     flush: () => saveNow(),
     onAbandon: () => {
       isDeleted = true;
     },
-    canResume: () => !isDeleted,
+    canResume: () => !isDeleted && !props.readonly && !notFound.value,
   });
+}
+
+watch(
+  () => props.readonly,
+  () => {
+    syncFlusherRegistration();
+  },
+);
+
+onMounted(() => {
+  syncFlusherRegistration();
 });
 
 onBeforeUnmount(() => {
   unregisterFlusher?.();
   unregisterFlusher = null;
-  if (!isDeleted && saver.hasPending() && name.value.trim()) {
+  if (!props.readonly && !isDeleted && saver.hasPending() && name.value.trim()) {
     void ws.trackPendingBackgroundSave(
       saveNow({ suppressEmitSaved: true, notifyEmptyName: false }),
     );
@@ -484,81 +549,91 @@ onBeforeUnmount(() => {
 
   <div v-else class="tab-editor-scroll" @click="handleBackdropClick">
     <div class="tab-editor-inner">
-      <!-- Unified Top Action Bar -->
-      <div class="editor-head">
-        <div class="head-title-block">
-          <span class="preview-head-label">设定档案</span>
-        </div>
-
-        <div class="head-actions">
-          <button
-            v-if="isEditing"
-            type="button"
-            class="btn-mode-toggle is-preview-btn"
-            title="保存并切换到预览"
-            @click="enterPreviewMode"
-          >
-            <Eye :size="14" />
-            <span>预览</span>
-          </button>
-          <button
-            v-else
-            type="button"
-            class="btn-mode-toggle is-edit-btn"
-            title="进入编辑模式"
-            @click="enterEditMode"
-          >
-            <Pencil :size="14" />
-            <span>编辑</span>
-          </button>
-        </div>
-      </div>
-
-      <EntityArchivePreview
-        v-if="!isEditing"
-        :name="name"
-        :icon="icon"
-        :color-token="colorToken"
-        :aliases="aliases"
-        :tags="tags"
-        :highlight-enabled="highlightEnabled"
-        :summary-fields="summaryFields"
-        :detail-markdown="detailMarkdown"
+      <AppStateNotice
+        v-if="notFound"
+        variant="warn"
+        title="设定卡不存在或已被删除"
+        message="该设定可能已在其他设备或回收站中删除，无法继续编辑。"
+        bordered
       />
+      <template v-else>
+        <!-- Unified Top Action Bar -->
+        <div class="editor-head">
+          <div class="head-title-block">
+            <span class="preview-head-label">设定档案</span>
+            <span v-if="readonly" class="readonly-badge">当前编辑</span>
+          </div>
 
-      <EntityEditForm
-        v-else
-        ref="editFormRef"
-        v-model:name="name"
-        v-model:icon="icon"
-        v-model:color-token="colorToken"
-        v-model:aliases="aliases"
-        v-model:tags="tags"
-        v-model:highlight-enabled="highlightEnabled"
-        v-model:detail-markdown="detailMarkdown"
-        :summary-fields="summaryFields"
-        :available-book-tags="availableBookTags"
-        @add-summary-field="addSummaryField"
-        @remove-summary-field="removeSummaryField"
-        @change="scheduleSave"
-      />
-
-      <!-- Lazy Entry for Full-Book Appearances -->
-      <button
-        v-if="activeEntityId"
-        type="button"
-        class="entry-card-btn"
-        @click="openAppearancesEntry"
-      >
-        <div class="entry-left">
-          <Search :size="15" class="entry-icon" />
-          <div class="entry-texts">
-            <strong>全书出场章节</strong>
-            <span>查看该设定在全书正文中的所有出场记录</span>
+          <div v-if="!readonly" class="head-actions">
+            <button
+              v-if="isEditing"
+              type="button"
+              class="btn-mode-toggle is-preview-btn"
+              title="保存并切换到预览"
+              @click="enterPreviewMode"
+            >
+              <Eye :size="14" />
+              <span>预览</span>
+            </button>
+            <button
+              v-else
+              type="button"
+              class="btn-mode-toggle is-edit-btn"
+              title="进入编辑模式"
+              @click="enterEditMode"
+            >
+              <Pencil :size="14" />
+              <span>编辑</span>
+            </button>
           </div>
         </div>
-        <ChevronRight :size="16" class="entry-arrow" />
-      </button>
+
+        <EntityArchivePreview
+          v-if="readonly || !isEditing"
+          :name="name"
+          :icon="icon"
+          :color-token="colorToken"
+          :aliases="aliases"
+          :tags="tags"
+          :highlight-enabled="highlightEnabled"
+          :summary-fields="summaryFields"
+          :detail-markdown="detailMarkdown"
+        />
+
+        <EntityEditForm
+          v-else
+          ref="editFormRef"
+          v-model:name="name"
+          v-model:icon="icon"
+          v-model:color-token="colorToken"
+          v-model:aliases="aliases"
+          v-model:tags="tags"
+          v-model:highlight-enabled="highlightEnabled"
+          v-model:detail-markdown="detailMarkdown"
+          :summary-fields="summaryFields"
+          :available-book-tags="availableBookTags"
+          @add-summary-field="addSummaryField"
+          @remove-summary-field="removeSummaryField"
+          @change="scheduleSave"
+        />
+
+        <!-- Lazy Entry for Full-Book Appearances -->
+        <button
+          v-if="activeEntityId"
+          type="button"
+          class="entry-card-btn"
+          @click="openAppearancesEntry"
+        >
+          <div class="entry-left">
+            <Search :size="15" class="entry-icon" />
+            <div class="entry-texts">
+              <strong>全书出场章节</strong>
+              <span>查看该设定在全书正文中的所有出场记录</span>
+            </div>
+          </div>
+          <ChevronRight :size="16" class="entry-arrow" />
+        </button>
+      </template>
     </div>
   </div>
 </template>
@@ -604,6 +679,16 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
   letter-spacing: 0.02em;
   line-height: 1;
+}
+
+.readonly-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
 }
 
 .head-actions {

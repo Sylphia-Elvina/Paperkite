@@ -97,9 +97,84 @@ watch(
   },
 );
 
+const mainActiveDocKey = computed<string | null>(() => {
+  if (ui.mobileBookPage === "chapter" && ws.currentChapterId) {
+    return `chapter:${ws.currentChapterId}`;
+  }
+  if (ui.mobileBookPage === "detail" && ui.mobileBookDetail) {
+    const detail = ui.mobileBookDetail;
+    if (detail.kind === "outline") return `outline:${detail.scopeKey}`;
+    if (detail.kind === "note" && detail.id !== "new") return `note:${detail.id}`;
+    if (detail.kind === "entity" && detail.id !== "new") return `entity:${detail.id}`;
+  }
+  return null;
+});
+
+const drawerDetailDocKey = computed<string | null>(() => {
+  const detail = ui.mobileLeftDetail;
+  if (!detail) return null;
+  if (detail.kind === "chapter") return `chapter:${detail.chapterId}`;
+  if (detail.kind === "outline") return `outline:${detail.scopeKey}`;
+  if (detail.kind === "note" && detail.id !== "new") return `note:${detail.id}`;
+  if (detail.kind === "entity" && detail.id !== "new") return `entity:${detail.id}`;
+  return null;
+});
+
+const isDrawerSameAsMain = computed(
+  () => Boolean(mainActiveDocKey.value && drawerDetailDocKey.value === mainActiveDocKey.value),
+);
+
+function pruneStaleDrawerDetail() {
+  const detail = ui.mobileLeftDetail;
+  if (!detail || !ws.currentBook) return;
+  if (detail.kind === "chapter") {
+    if (!ws.currentBook.chapters.some((c) => c.id === detail.chapterId)) {
+      ui.mobileLeftDetail = null;
+    }
+    return;
+  }
+  if (detail.kind === "entity") {
+    if (detail.id !== "new" && !ws.entityById.has(detail.id)) {
+      ui.mobileLeftDetail = null;
+    }
+    return;
+  }
+  if (detail.kind === "entity-appearances") {
+    if (!ws.entityById.has(detail.id)) {
+      ui.mobileLeftDetail = null;
+    }
+    return;
+  }
+  if (detail.kind === "note") {
+    if (detail.id !== "new" && !ws.bookNotes.some((n) => n.id === detail.id)) {
+      ui.mobileLeftDetail = null;
+    }
+    return;
+  }
+  if ("book" in detail.scope) {
+    const outlineId = detail.scope.book.outlineId;
+    if (!(ws.currentBook.bookOutlines ?? []).some((o) => o.id === outlineId)) {
+      ui.mobileLeftDetail = null;
+    }
+  } else if ("volume" in detail.scope) {
+    const volumeId = detail.scope.volume.volumeId;
+    if (!ws.currentBook.volumes.some((v) => v.id === volumeId)) {
+      ui.mobileLeftDetail = null;
+    }
+  } else {
+    const chapterId = detail.scope.chapter.chapterId;
+    if (!ws.currentBook.chapters.some((c) => c.id === chapterId)) {
+      ui.mobileLeftDetail = null;
+    }
+  }
+}
+
 async function flushCurrentDrawerDetail(): Promise<boolean> {
   const detail = ui.mobileLeftDetail;
-  if (!detail) return true;
+  if (!detail || isDrawerSameAsMain.value) return true;
+  if (detail.kind === "chapter" && drawerChapterRef.value?.flushSave) {
+    return await drawerChapterRef.value.flushSave();
+  }
   if (detail.kind === "outline" && drawerOutlineEditorRef.value) {
     return await drawerOutlineEditorRef.value.flushSave();
   }
@@ -197,7 +272,13 @@ async function openCurrentDetailInMainEditor() {
   await runDrawerNavLocked(async () => {
     const detail = ui.mobileLeftDetail;
     if (!detail) return;
+    if (isDrawerSameAsMain.value) {
+      ui.closeMobileLeftDrawer();
+      return;
+    }
     if (detail.kind === "chapter") {
+      const ok = await drawerChapterRef.value?.flushSave();
+      if (ok === false) return;
       await ws.openMobileChapter(detail.chapterId, null, true);
       return;
     }
@@ -277,22 +358,27 @@ async function handleSelectTargetVolume(targetVolumeId: string | null) {
 function openDrawerDetailMoreMenu(event: MouseEvent) {
   const detail = ui.mobileLeftDetail;
   if (!detail) return;
-  const openInMainEntry: ContextMenuEntry = {
-    id: "drawer-open-in-main",
-    label: "在主编辑页打开",
-    icon: ExternalLink,
-    action: () => openCurrentDetailInMainEditor(),
-  };
+  const leadingItems: ContextMenuEntry[] = isDrawerSameAsMain.value
+    ? []
+    : [
+        {
+          id: "drawer-open-in-main",
+          label: "在主编辑页打开",
+          icon: ExternalLink,
+          action: () => openCurrentDetailInMainEditor(),
+        },
+      ];
 
   if (detail.kind === "chapter") {
     const ch = ws.currentBook?.chapters.find((c) => c.id === detail.chapterId);
     if (!ch) return;
     const el = event.currentTarget as HTMLElement | null;
-    ctxMenu.toggleNearElement(
-      el,
-      [
-        openInMainEntry,
-        { type: "divider" },
+    const items: ContextMenuEntry[] = [];
+    if (leadingItems.length > 0) {
+      items.push(...leadingItems, { type: "divider" });
+    }
+    if (!isDrawerSameAsMain.value) {
+      items.push(
         {
           id: "drawer-ch-rename",
           label: "重命名章节",
@@ -307,30 +393,36 @@ function openDrawerDetailMoreMenu(event: MouseEvent) {
             moveVolumeChapter.value = ch;
           },
         },
-        {
-          id: "drawer-ch-snapshots",
-          label: "历史快照",
-          icon: History,
-          action: async () => {
-            const req = await drawerChapterRef.value?.getSnapshotRequest();
-            if (req) emit("open-snapshots", req);
-          },
+      );
+    }
+    items.push(
+      {
+        id: "drawer-ch-snapshots",
+        label: "历史快照",
+        icon: History,
+        action: async () => {
+          const req = await drawerChapterRef.value?.getSnapshotRequest();
+          if (req) emit("open-snapshots", req);
         },
-        {
-          id: "drawer-ch-export",
-          label: "导出章节",
-          icon: Upload,
-          action: () => {
-            if (!ws.currentBook) return;
-            launcher.openTransfer({
-              mode: "export-chapters",
-              bookId: ws.currentBook.id,
-              bookTitle: ws.currentBook.title,
-              scope: { chapter: { chapterId: ch.id } },
-              scopeLabel: `章节：${ch.title}`,
-            });
-          },
+      },
+      {
+        id: "drawer-ch-export",
+        label: "导出章节",
+        icon: Upload,
+        action: () => {
+          if (!ws.currentBook) return;
+          launcher.openTransfer({
+            mode: "export-chapters",
+            bookId: ws.currentBook.id,
+            bookTitle: ws.currentBook.title,
+            scope: { chapter: { chapterId: ch.id } },
+            scopeLabel: `章节：${ch.title}`,
+          });
         },
+      },
+    );
+    if (!isDrawerSameAsMain.value) {
+      items.push(
         { type: "divider" },
         {
           id: "drawer-ch-delete",
@@ -339,25 +431,25 @@ function openDrawerDetailMoreMenu(event: MouseEvent) {
           danger: true,
           action: () => handleDrawerChapterDelete(ch),
         },
-      ],
-      { align: "right", menuWidth: 180 },
-    );
+      );
+    }
+    ctxMenu.toggleNearElement(el, items, { align: "right", menuWidth: 180 });
     return;
   }
 
   if (detail.kind === "entity") {
     drawerEntityEditorRef.value?.openMoreMenu(event, {
-      extraLeadingItems: [openInMainEntry],
+      extraLeadingItems: leadingItems,
       onOpenSnapshots: (req) => emit("open-snapshots", req),
     });
   } else if (detail.kind === "outline") {
     drawerOutlineEditorRef.value?.openMoreMenu(event, {
-      extraLeadingItems: [openInMainEntry],
+      extraLeadingItems: leadingItems,
       onOpenSnapshots: (req) => emit("open-snapshots", req),
     });
   } else if (detail.kind === "note") {
     drawerNoteEditorRef.value?.openMoreMenu(event, {
-      extraLeadingItems: [openInMainEntry],
+      extraLeadingItems: leadingItems,
       onOpenSnapshots: (req) => emit("open-snapshots", req),
     });
   }
@@ -451,6 +543,7 @@ watch(
   () => ui.mobileLeftDrawerOpen,
   (open) => {
     if (open) {
+      pruneStaleDrawerDetail();
       resetDrawerSwipe();
       if (dialogId !== null) return;
       previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -488,8 +581,9 @@ async function handleMobileLeftToolClick(tool: BookLeftTool) {
   });
 }
 
-function handleMobileConflictFromCatalog(chapterId: string) {
-  ui.closeMobileLeftDrawer();
+async function handleMobileConflictFromCatalog(chapterId: string) {
+  const closed = await handleCloseDrawer();
+  if (!closed) return;
   emit("open-conflict", chapterId);
 }
 
@@ -575,12 +669,14 @@ defineExpose({
                   v-if="ui.mobileLeftDetail.kind === 'chapter'"
                   ref="drawerChapterRef"
                   :chapter-id="ui.mobileLeftDetail.chapterId"
+                  :readonly="isDrawerSameAsMain"
                 />
                 <EntityTabEditor
                   v-else-if="ui.mobileLeftDetail.kind === 'entity'"
                   :key="`drawer-ent-${entityEditorInstanceKey}`"
                   ref="drawerEntityEditorRef"
                   :entity-id="ui.mobileLeftDetail.id"
+                  :readonly="isDrawerSameAsMain"
                   @saved="handleDrawerEntitySaved"
                   @deleted="ui.mobileLeftDetail = null"
                   @open-snapshots="(req) => emit('open-snapshots', req)"
@@ -607,6 +703,7 @@ defineExpose({
                   :scope-key="ui.mobileLeftDetail.scopeKey"
                   :scope="ui.mobileLeftDetail.scope"
                   :title="ui.mobileLeftDetail.title"
+                  :readonly="isDrawerSameAsMain"
                   @open-snapshots="(req) => emit('open-snapshots', req)"
                 />
                 <NoteTabEditor
@@ -614,6 +711,7 @@ defineExpose({
                   :key="`drawer-note-${noteEditorInstanceKey}`"
                   ref="drawerNoteEditorRef"
                   :note-id="ui.mobileLeftDetail.id"
+                  :readonly="isDrawerSameAsMain"
                   @saved="handleDrawerNoteSaved"
                   @deleted="ui.mobileLeftDetail = null"
                   @open-snapshots="(req) => emit('open-snapshots', req)"

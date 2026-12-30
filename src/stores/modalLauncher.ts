@@ -72,6 +72,8 @@ export type TransferDialogRequest =
 export const useModalLauncherStore = defineStore("modalLauncher", () => {
   const transferRequest = ref<TransferDialogRequest | null>(null);
   const snapshotRequest = ref<SnapshotModalRequest | null>(null);
+  const chapterRestoredVersion = ref(0);
+  const lastRestoredChapterId = ref<string | null>(null);
   const outlineRestoredVersion = ref(0);
   const lastRestoredOutlineKey = ref<string | null>(null);
   const noteRestoredVersion = ref(0);
@@ -93,6 +95,7 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
       if (ws.currentBook?.id === bookId && ws.currentChapterId === chapterId) {
         ws.applyRestoredChapterContent(restored);
       }
+      notifyChapterRestored(chapterId);
       if (ws.currentBook?.id === bookId) {
         await ws.refreshCurrentBookTree();
       } else {
@@ -292,6 +295,11 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     snapshotRequest.value = null;
   }
 
+  function notifyChapterRestored(chapterId: string) {
+    lastRestoredChapterId.value = chapterId;
+    chapterRestoredVersion.value += 1;
+  }
+
   function notifyOutlineRestored(targetId: string) {
     lastRestoredOutlineKey.value = targetId;
     outlineRestoredVersion.value += 1;
@@ -307,6 +315,10 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     entityRestoredVersion.value += 1;
   }
 
+  function notifyAllChaptersUpdated() {
+    notifyChapterRestored("*");
+  }
+
   function notifyAllOutlinesUpdated() {
     notifyOutlineRestored("*");
   }
@@ -318,6 +330,8 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
   return {
     transferRequest,
     snapshotRequest,
+    chapterRestoredVersion,
+    lastRestoredChapterId,
     outlineRestoredVersion,
     lastRestoredOutlineKey,
     noteRestoredVersion,
@@ -332,9 +346,11 @@ export const useModalLauncherStore = defineStore("modalLauncher", () => {
     openNoteSnapshots,
     openEntitySnapshots,
     closeSnapshotModal,
+    notifyChapterRestored,
     notifyOutlineRestored,
     notifyNoteRestored,
     notifyEntityRestored,
+    notifyAllChaptersUpdated,
     notifyAllOutlinesUpdated,
     notifyAllNotesUpdated,
   };

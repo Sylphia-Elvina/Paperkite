@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Camera, ChevronRight, History, RotateCcw, Trash2 } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import { useDialogStore } from "@/stores/dialog";
+import { useOperationLockStore } from "@/stores/operationLock";
+import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import AppWorkflowShell from "@/components/common/AppWorkflowShell.vue";
@@ -31,6 +33,8 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const ws = useWorkspaceStore();
 const dialog = useDialogStore();
+const sync = useSyncStore();
+const operationLock = useOperationLockStore();
 
 type SnapshotFilter = "all" | "manual" | "system" | "auto";
 
@@ -46,6 +50,22 @@ const loadingRecord = ref(false);
 const acting = ref(false);
 let readSeq = 0;
 let listSeq = 0;
+let activePauseCount = 0;
+let confirming = false;
+let isUnmounted = false;
+
+function acquireAutoSyncPause(): () => void {
+  let released = false;
+  activePauseCount += 1;
+  sync.pauseAutoSync();
+  return () => {
+    if (released) return;
+    released = true;
+    if (activePauseCount <= 0) return;
+    activePauseCount -= 1;
+    sync.resumeAutoSync();
+  };
+}
 
 const REASON_LABELS: Record<string, string> = {
   auto: "自动快照",
@@ -261,7 +281,11 @@ watch(filterMode, async () => {
 });
 
 async function handleManualSnapshot() {
-  if (acting.value) return;
+  if (acting.value || operationLock.isLocked) return;
+  if (sync.syncing) {
+    ws.setError("当前正在执行云端同步，请稍后再操作历史快照");
+    return;
+  }
   acting.value = true;
   try {
     const flushed = await ws.flushPendingSaves();
@@ -301,14 +325,22 @@ async function handleManualSnapshot() {
 
 async function handleDeleteSnapshot(snap: SnapshotMeta, event?: Event) {
   event?.stopPropagation();
-  if (acting.value) return;
+  if (acting.value || operationLock.isLocked) return;
+  if (sync.syncing) {
+    ws.setError("当前正在执行云端同步，请稍后再操作历史快照");
+    return;
+  }
   const ok = await dialog.confirm({
     title: "删除历史快照",
     message: `确定删除这条「${reasonLabel(snap.reason)}」（${formatTime(snap.createdAt)}）吗？删除后无法恢复。`,
     confirmText: "删除快照",
     danger: true,
   });
-  if (!ok || acting.value) return;
+  if (!ok || isUnmounted || acting.value || operationLock.isLocked) return;
+  if (sync.syncing) {
+    ws.setError("当前正在执行云端同步，请稍后再操作历史快照");
+    return;
+  }
 
   acting.value = true;
   try {
@@ -338,47 +370,77 @@ async function handleDeleteSnapshot(snap: SnapshotMeta, event?: Event) {
 }
 
 async function handleRestore() {
-  if (!selectedRecord.value || acting.value) return;
-  const ok = await dialog.confirm({
-    title: "恢复历史快照",
-    message: "确定恢复到此历史快照吗？当前最新稿件会自动先存一份「恢复前备份」快照。",
-    confirmText: "确认恢复",
-  });
-  if (!ok || acting.value || !selectedRecord.value) return;
-
-  acting.value = true;
+  if (!selectedRecord.value || acting.value || confirming || operationLock.isLocked) return;
+  if (sync.syncing) {
+    ws.setError("当前正在执行云端同步，请等待同步完成后再恢复快照");
+    return;
+  }
+  const targetSnapId = selectedRecord.value.id;
+  confirming = true;
+  const releasePause = acquireAutoSyncPause();
   try {
-    const flushed = await ws.flushPendingSaves();
-    if (!flushed) {
-      ws.setError("当前修改尚未保存成功，已中止恢复快照以防覆盖未落盘内容");
+    const ok = await dialog.confirm({
+      title: "恢复历史快照",
+      message: "确定恢复到此历史快照吗？当前最新稿件会自动先存一份「恢复前备份」快照。",
+      confirmText: "确认恢复",
+    });
+    if (!ok || isUnmounted || acting.value || operationLock.isLocked) return;
+    if (sync.syncing) {
+      ws.setError("当前正在执行云端同步，请等待同步完成后再恢复快照");
       return;
     }
-    const restored = await api.restoreSnapshot(
-      props.request.bookId,
-      props.request.targetId,
-      selectedRecord.value.id,
-      props.request.targetKind,
-    );
-    await props.request.onRestored?.(restored);
-    const seq = ++listSeq;
-    const refreshed = await api.listSnapshots(
-      props.request.bookId,
-      props.request.targetId,
-      props.request.targetKind,
-    );
-    if (seq === listSeq) {
-      syncWorkspaceSnapshotsCache(refreshed);
+
+    acting.value = true;
+    try {
+      const flushed = await ws.flushPendingSaves();
+      if (!flushed) {
+        ws.setError("当前修改尚未保存成功，已中止恢复快照以防覆盖未落盘内容");
+        return;
+      }
+      if (isUnmounted || operationLock.isLocked) return;
+      if (sync.syncing) {
+        ws.setError("当前正在执行云端同步，请等待同步完成后再恢复快照");
+        return;
+      }
+      await operationLock.runLocked(
+        {
+          title: "正在恢复历史快照",
+          detail: "请稍候，恢复完成后即可继续编辑…",
+          delayMs: 0,
+        },
+        async () => {
+          const restored = await api.restoreSnapshot(
+            props.request.bookId,
+            props.request.targetId,
+            targetSnapId,
+            props.request.targetKind,
+          );
+          await props.request.onRestored?.(restored);
+          const seq = ++listSeq;
+          const refreshed = await api.listSnapshots(
+            props.request.bookId,
+            props.request.targetId,
+            props.request.targetKind,
+          );
+          if (seq === listSeq) {
+            syncWorkspaceSnapshotsCache(refreshed);
+          }
+          ws.showToast("已恢复至选定历史快照（原稿已自动留档备份）");
+          emit("close");
+        },
+      );
+    } catch (err) {
+      ws.errorMessage = formatErrorMessage(err);
+    } finally {
+      acting.value = false;
     }
-    ws.showToast("已恢复至选定历史快照（原稿已自动留档备份）");
-    emit("close");
-  } catch (err) {
-    ws.errorMessage = formatErrorMessage(err);
   } finally {
-    acting.value = false;
+    releasePause();
+    confirming = false;
   }
 }
 
-const isBusy = computed(() => acting.value);
+const isBusy = computed(() => acting.value || operationLock.isLocked);
 
 function handleClose() {
   if (isBusy.value) return;
@@ -398,8 +460,13 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  isUnmounted = true;
   listSeq += 1;
   readSeq += 1;
+  while (activePauseCount > 0) {
+    activePauseCount -= 1;
+    sync.resumeAutoSync();
+  }
 });
 </script>
 
@@ -439,7 +506,7 @@ onBeforeUnmount(() => {
           class="detail-icon-btn danger"
           title="删除快照"
           aria-label="删除快照"
-          :disabled="acting || loadingRecord || !selectedRecord"
+          :disabled="isBusy || loadingRecord || !selectedRecord"
           @click="selectedRecord && handleDeleteSnapshot(selectedRecord)"
         >
           <Trash2 :size="16" />
@@ -447,14 +514,14 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="primary-btn compact"
-          :disabled="acting || loadingRecord || !selectedRecord"
+          :disabled="isBusy || loadingRecord || !selectedRecord"
           @click="handleRestore"
         >
           <RotateCcw :size="13" />
           <span>恢复</span>
         </button>
       </div>
-      <button v-else type="button" class="secondary-btn" :disabled="acting" @click="handleManualSnapshot">
+      <button v-else type="button" class="secondary-btn" :disabled="isBusy" @click="handleManualSnapshot">
         <Camera :size="13" />
         <span>立即留档</span>
       </button>
@@ -543,7 +610,7 @@ onBeforeUnmount(() => {
                       type="button"
                       class="snap-del-btn"
                       title="删除此快照"
-                      :disabled="acting"
+                      :disabled="isBusy"
                       @click.stop="handleDeleteSnapshot(snap, $event)"
                     >
                       <Trash2 :size="13" />
@@ -599,7 +666,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="danger-ghost-btn"
                   title="删除此快照"
-                  :disabled="acting || loadingRecord || !selectedRecord"
+                  :disabled="isBusy || loadingRecord || !selectedRecord"
                   @click="selectedRecord && handleDeleteSnapshot(selectedRecord)"
                 >
                   <Trash2 :size="13" />
@@ -608,7 +675,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="primary-btn"
-                  :disabled="acting || loadingRecord || !selectedRecord"
+                  :disabled="isBusy || loadingRecord || !selectedRecord"
                   @click="handleRestore"
                 >
                   <RotateCcw :size="13" />
@@ -636,7 +703,7 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="secondary-btn retry-btn"
-                :disabled="acting"
+                :disabled="isBusy"
                 @click="selectedSnapId && selectSnapshot(selectedSnapId, false)"
               >
                 重新加载
@@ -707,7 +774,7 @@ onBeforeUnmount(() => {
                 v-if="selectedSnapId"
                 type="button"
                 class="secondary-btn retry-btn"
-                :disabled="acting"
+                :disabled="isBusy"
                 @click="selectSnapshot(selectedSnapId, true)"
               >
                 重新加载

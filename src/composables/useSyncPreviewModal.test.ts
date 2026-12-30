@@ -8,6 +8,7 @@ import {
   useSyncPreviewModal,
 } from "./useSyncPreviewModal";
 import { useDialogStore } from "@/stores/dialog";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type {
@@ -528,5 +529,35 @@ describe("useSyncPreviewModal", () => {
     expect(modal.isFullTextDeletedPreview.value).toBe(true);
     expect(modal.fullTextContent.value).toBe("即将移除的第一段\n即将移除的第二段");
     expect(modal.fullTextLines.value).toEqual(["即将移除的第一段", "即将移除的第二段"]);
+  });
+
+  it("keeps operationLock held continuously across commitPendingPlan stale and refreshPendingPlanAfterStale", async () => {
+    const sync = useSyncStore();
+    const ws = useWorkspaceStore();
+    const operationLock = useOperationLockStore();
+    sync.config = makeConfig();
+    sync.pendingPlan = makeSummary("sp_lock_old");
+    sync.showPreviewModal = true;
+    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
+
+    let lockedDuringRefresh: boolean | null = null;
+    vi.spyOn(sync, "commitPendingPlan").mockResolvedValueOnce({
+      status: "stale",
+      message: "云端内容已更新",
+    });
+    vi.spyOn(sync, "refreshPendingPlanAfterStale").mockImplementationOnce(async () => {
+      lockedDuringRefresh = operationLock.isLocked;
+      return {
+        status: "refreshed",
+        summary: makeSummary("sp_lock_new"),
+      };
+    });
+
+    const modal = useSyncPreviewModal();
+    await modal.handleApply();
+
+    expect(lockedDuringRefresh).toBe(true);
+    expect(operationLock.isLocked).toBe(false);
+    expect(modal.actionBusy.value).toBe(false);
   });
 });
