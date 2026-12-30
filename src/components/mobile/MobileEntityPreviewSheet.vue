@@ -41,7 +41,7 @@ const {
 } = useDrawerSwipeGesture({
   direction: "down",
   dismissDistancePx: 64,
-  onClose: () => emit("close"),
+  onClose: handleClose,
 });
 
 function isLeavingSheet(): boolean {

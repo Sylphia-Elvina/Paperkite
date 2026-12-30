@@ -163,7 +163,10 @@ const {
   onHeightCommit: (snappedVh) => {
     ui.mobileBottomSheetHeightVh = snappedVh;
   },
-  onClose: () => emit("close"),
+  onClose: () => {
+    if (isLeavingSheet()) return;
+    emit("close");
+  },
 });
 
 function isLeavingSheet(): boolean {

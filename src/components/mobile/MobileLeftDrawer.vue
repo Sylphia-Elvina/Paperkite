@@ -64,11 +64,17 @@ let lastPromotedNoteId: string | null = null;
 watch(
   () => (ui.mobileLeftDetail?.kind === "entity" ? ui.mobileLeftDetail.id : null),
   (nextId, prevId) => {
-    if (!nextId || !prevId || nextId === prevId) return;
+    if (!nextId || !prevId || nextId === prevId) {
+      if (nextId !== lastPromotedEntityId) {
+        lastPromotedEntityId = null;
+      }
+      return;
+    }
     if (prevId === "new" && nextId === lastPromotedEntityId) {
       lastPromotedEntityId = null;
       return;
     }
+    lastPromotedEntityId = null;
     entityEditorInstanceKey.value += 1;
   },
 );
@@ -76,11 +82,17 @@ watch(
 watch(
   () => (ui.mobileLeftDetail?.kind === "note" ? ui.mobileLeftDetail.id : null),
   (nextId, prevId) => {
-    if (!nextId || !prevId || nextId === prevId) return;
+    if (!nextId || !prevId || nextId === prevId) {
+      if (nextId !== lastPromotedNoteId) {
+        lastPromotedNoteId = null;
+      }
+      return;
+    }
     if (prevId === "new" && nextId === lastPromotedNoteId) {
       lastPromotedNoteId = null;
       return;
     }
+    lastPromotedNoteId = null;
     noteEditorInstanceKey.value += 1;
   },
 );
@@ -385,6 +397,15 @@ function shouldIgnoreDrawerSwipeStart(event: TouchEvent): boolean {
   return hasHorizontalScrollableAncestor(target, drawerPanelRef.value);
 }
 
+function isLeavingDrawer(): boolean {
+  return Boolean(drawerMaskRef.value?.classList.contains("pk-drawer-left-leave-active"));
+}
+
+function handleBackdropCloseDrawer() {
+  if (isLeavingDrawer()) return;
+  void handleCloseDrawer();
+}
+
 const {
   isDragging: isDraggingDrawer,
   panelStyle: drawerPanelStyle,
@@ -399,9 +420,13 @@ const {
   axisRatio: 1.5,
   shouldIgnoreStart: shouldIgnoreDrawerSwipeStart,
   onClose: () => {
-    void handleCloseDrawer().then((closed) => {
-      if (!closed) resetDrawerSwipe();
-    });
+    void handleCloseDrawer()
+      .then((closed) => {
+        if (!closed) resetDrawerSwipe();
+      })
+      .catch(() => {
+        resetDrawerSwipe();
+      });
   },
 });
 
@@ -440,6 +465,8 @@ watch(
         },
       });
     } else {
+      lastPromotedEntityId = null;
+      lastPromotedNoteId = null;
       releaseDrawerDialog();
     }
   },
@@ -481,7 +508,7 @@ defineExpose({
       aria-label="导航抽屉"
       tabindex="-1"
       class="mobile-drawer-mask"
-      v-backdrop-close="() => void handleCloseDrawer()"
+      v-backdrop-close="handleBackdropCloseDrawer"
     >
       <aside
         ref="drawerPanelRef"

@@ -3,7 +3,6 @@ import appVueSource from "@/App.vue?raw";
 import appConfirmDialogSource from "@/components/common/AppConfirmDialog.vue?raw";
 import appDialogFrameSource from "@/components/common/AppDialogFrame.vue?raw";
 import appWorkflowShellSource from "@/components/common/AppWorkflowShell.vue?raw";
-import bookshelfPanelSource from "@/components/lobby/BookshelfPanel.vue?raw";
 import mobileBookHubSource from "@/views/mobile/MobileBookHubView.vue?raw";
 import statsOverviewSource from "./StatsOverviewPanel.vue?raw";
 import settingsEditorSource from "./settings/SettingsEditorPage.vue?raw";
@@ -81,9 +80,7 @@ describe("Package 1-4 stats cleanup, repo-wide touch hover guard, settings selec
     expect(appWorkflowShellSource).toContain("var(--z-workflow)");
     expect(appVueSource).toContain("var(--z-toast)");
     expect(appVueSource).toContain("tryCloseTopDialog");
-    expect(bookshelfPanelSource).toContain("BookEditModal");
     expect(mobileBookHubSource).toContain("BookEditModal");
-    expect(bookshelfPanelSource).not.toContain("AppModalShell");
     expect(mobileBookHubSource).not.toContain("AppModalShell");
   });
 

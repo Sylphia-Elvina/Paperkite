@@ -414,7 +414,7 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
     } finally {
       cancelConfirmOpen = false;
     }
-    if (!ok) return;
+    if (!ok || actionBusy.value) return;
 
     actionBusy.value = true;
     actionError.value = null;

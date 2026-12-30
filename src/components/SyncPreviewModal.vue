@@ -252,6 +252,7 @@ onUnmounted(() => {
               type="button"
               class="toggle-chip"
               :class="{ active: onlyChangedLines }"
+              :disabled="actionBusy"
               @click="onlyChangedLines = true"
             >
               仅看变动行
@@ -260,6 +261,7 @@ onUnmounted(() => {
               type="button"
               class="toggle-chip"
               :class="{ active: !onlyChangedLines }"
+              :disabled="actionBusy"
               @click="onlyChangedLines = false"
             >
               查看全文
@@ -275,7 +277,7 @@ onUnmounted(() => {
         <div v-else-if="detailError" class="detail-state error">
           <AlertCircle :size="16" />
           <span>{{ detailError }}</span>
-          <button type="button" class="secondary-btn" @click="retryLoadDetail">重新加载</button>
+          <button type="button" class="secondary-btn" :disabled="actionBusy" @click="retryLoadDetail">重新加载</button>
         </div>
 
         <template v-else-if="detail">

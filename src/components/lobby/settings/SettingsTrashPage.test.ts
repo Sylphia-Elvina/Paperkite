@@ -1,11 +1,15 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { nextTick } from "vue";
-import { createPinia, setActivePinia } from "pinia";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsTrashPage from "@/components/lobby/settings/SettingsTrashPage.vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useWorkspaceStore } from "@/stores/workspace";
+import {
+  createDeferred,
+  createTestPinia,
+  resetDialogEnvironment,
+} from "@/test-utils/componentHarness";
 
 vi.mock("@/api/tauri", () => ({
   isTauriRuntime: () => false,
@@ -13,29 +17,46 @@ vi.mock("@/api/tauri", () => ({
 }));
 
 describe("SettingsTrashPage busy-change lock & failure recovery", () => {
+  const wrappers: Array<VueWrapper<any>> = [];
+
+  function track<T extends VueWrapper<any>>(w: T): T {
+    wrappers.push(w);
+    return w;
+  }
+
+  function unmountTracked(w: VueWrapper<any>) {
+    w.unmount();
+    const idx = wrappers.indexOf(w);
+    if (idx >= 0) wrappers.splice(idx, 1);
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
-    document.body.innerHTML = "";
+    resetDialogEnvironment();
   });
 
   afterEach(() => {
+    while (wrappers.length > 0) {
+      wrappers.pop()?.unmount();
+    }
     vi.restoreAllMocks();
-    document.body.innerHTML = "";
+    resetDialogEnvironment();
   });
 
   function mountTrashPage() {
-    const pinia = createPinia();
-    setActivePinia(pinia);
+    const pinia = createTestPinia();
     const events: boolean[] = [];
-    const wrapper = mount(SettingsTrashPage, {
-      props: {
-        onBusyChange: (busy: boolean) => {
-          events.push(busy);
+    const wrapper = track(
+      mount(SettingsTrashPage, {
+        props: {
+          onBusyChange: (busy: boolean) => {
+            events.push(busy);
+          },
         },
-      },
-      global: { plugins: [pinia] },
-      attachTo: document.body,
-    });
+        global: { plugins: [pinia] },
+        attachTo: document.body,
+      }),
+    );
     return {
       wrapper,
       ws: useWorkspaceStore(),
@@ -92,7 +113,7 @@ describe("SettingsTrashPage busy-change lock & failure recovery", () => {
     expect(vm.isBusy()).toBe(false);
     expect(busyEvents().at(-1)).toBe(false);
 
-    wrapper.unmount();
+    unmountTracked(wrapper);
   });
 
   it("releases busy lock and reports error when restore or purge fails, and resets on unmount", async () => {
@@ -111,28 +132,41 @@ describe("SettingsTrashPage busy-change lock & failure recovery", () => {
     await nextTick();
 
     const vm = wrapper.vm as unknown as { isBusy: () => boolean };
-    const setErrorSpy = vi.spyOn(ws, "setError");
-    vi.spyOn(ws, "restoreTrashItem").mockRejectedValueOnce(new Error("disk busy"));
+    const setErrorSpy = vi.spyOn(ws, "setError").mockImplementation(() => {});
+    const restoreError = new Error("disk busy");
+    vi.spyOn(ws, "restoreTrashItem").mockRejectedValueOnce(restoreError);
 
     await wrapper.find(".restore-btn").trigger("click");
-    await nextTick();
+    await flushPromises();
 
     expect(setErrorSpy).toHaveBeenCalledTimes(1);
+    expect(setErrorSpy).toHaveBeenNthCalledWith(1, restoreError);
     expect(vm.isBusy()).toBe(false);
     expect(busyEvents().at(-1)).toBe(false);
 
-    // Purge failure also releases lock
+    // Purge emits busy-change true -> false and reports exact error on failure
+    const purgeError = new Error("permission denied");
+    const purgeDeferred = createDeferred<void>();
     vi.spyOn(dialog, "confirm").mockResolvedValueOnce(true);
-    vi.spyOn(ws, "purgeTrashItem").mockRejectedValueOnce(new Error("permission denied"));
+    vi.spyOn(ws, "purgeTrashItem").mockReturnValueOnce(purgeDeferred.promise);
+    const countBeforePurge = busyEvents().length;
+
     await wrapper.find(".purge-btn").trigger("click");
-    await nextTick();
+    await flushPromises();
+    expect(vm.isBusy()).toBe(true);
+    expect(busyEvents().slice(countBeforePurge)).toEqual([true]);
+
+    purgeDeferred.reject(purgeError);
+    await flushPromises();
 
     expect(setErrorSpy).toHaveBeenCalledTimes(2);
+    expect(setErrorSpy).toHaveBeenNthCalledWith(2, purgeError);
     expect(vm.isBusy()).toBe(false);
+    expect(busyEvents().slice(countBeforePurge)).toEqual([true, false]);
 
     // Unmount emits final busy-change(false)
     const countBeforeUnmount = busyEvents().length;
-    wrapper.unmount();
+    unmountTracked(wrapper);
     expect(busyEvents().length).toBeGreaterThan(countBeforeUnmount);
     expect(busyEvents().at(-1)).toBe(false);
   });

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Camera, ChevronRight, History, RotateCcw, Trash2 } from "@lucide/vue";
 import { api } from "@/api/tauri";
 import { useDialogStore } from "@/stores/dialog";
@@ -114,7 +114,7 @@ function syncWorkspaceSnapshotsCache(list: SnapshotMeta[]) {
   }
 }
 
-async function refreshSnapshots(preferSelectId?: string | null) {
+async function refreshSnapshots(preferSelectId?: string | null, forceSelect = false) {
   const seq = ++listSeq;
   loadingList.value = true;
   try {
@@ -150,7 +150,7 @@ async function refreshSnapshots(preferSelectId?: string | null) {
           : visible[0]?.id ?? null;
 
     if (nextId) {
-      await selectSnapshot(nextId, false);
+      await selectSnapshot(nextId, false, forceSelect);
     } else {
       readSeq += 1;
       loadingRecord.value = false;
@@ -298,7 +298,7 @@ async function handleDeleteSnapshot(snap: SnapshotMeta, event?: Event) {
         mobileDetailOpen.value = false;
       }
     }
-    await refreshSnapshots();
+    await refreshSnapshots(null, true);
     ws.showToast("已删除该历史快照");
   } catch (err) {
     ws.errorMessage = formatErrorMessage(err);
@@ -365,6 +365,11 @@ function formatTime(iso: string): string {
 
 onMounted(() => {
   void refreshSnapshots();
+});
+
+onBeforeUnmount(() => {
+  listSeq += 1;
+  readSeq += 1;
 });
 </script>
 

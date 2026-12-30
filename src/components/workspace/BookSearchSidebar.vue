@@ -145,7 +145,8 @@ function expandAll() {
   collapsedKeys.value = new Set();
 }
 
-function clearSearch() {
+function clearSearch(options?: { force?: boolean }) {
+  if (replacing.value && !options?.force) return;
   searchSeq += 1;
   searching.value = false;
   query.value = "";
@@ -158,7 +159,7 @@ function clearSearch() {
 }
 
 function handleSearchKeydown(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return;
+  if (event.isComposing || event.keyCode === 229 || replacing.value) return;
   void runSearch();
 }
 
@@ -174,7 +175,8 @@ function toggleReplaceMode() {
   }
 }
 
-async function runSearch(): Promise<boolean> {
+async function runSearch(options?: { allowDuringReplace?: boolean }): Promise<boolean> {
+  if (replacing.value && !options?.allowDuringReplace) return false;
   if (!ws.currentBook || !query.value.trim()) {
     searchSeq += 1;
     searching.value = false;
@@ -224,7 +226,7 @@ async function runSearch(): Promise<boolean> {
 }
 
 async function runReplaceSelected() {
-  if (!ws.currentBook || !query.value.trim() || replacing.value) return;
+  if (!ws.currentBook || !query.value.trim() || replacing.value || searching.value) return;
   const bookId = ws.currentBook.id;
 
   // Ensure search results reflect current query and case sensitivity before selective replacement
@@ -267,6 +269,7 @@ async function runReplaceSelected() {
   if (!ok || ws.currentBook?.id !== bookId) return;
 
   replacing.value = true;
+  showFilterPopover.value = false;
   try {
     await operationLock.runLocked(
       {
@@ -310,7 +313,7 @@ async function runReplaceSelected() {
         launcher.notifyEntityRestored("*");
         ws.notifyMutation();
         ws.showToast(`已更新 ${rep.filesUpdated} 份文档，共替换 ${rep.totalReplacements} 处`);
-        await runSearch();
+        await runSearch({ allowDuringReplace: true });
       },
     );
   } catch (err) {
@@ -389,7 +392,7 @@ function handleOutsideClick(event: PointerEvent) {
 watch(
   () => ws.currentBook?.id,
   () => {
-    clearSearch();
+    clearSearch({ force: true });
   },
 );
 
@@ -435,6 +438,7 @@ onBeforeUnmount(() => {
           :class="{ active: showFilterPopover || caseSensitive }"
           title="查找选项"
           aria-label="查找选项"
+          :disabled="replacing"
           @click="showFilterPopover = !showFilterPopover"
         >
           <Filter :size="14" />
@@ -444,7 +448,7 @@ onBeforeUnmount(() => {
         <div v-if="showFilterPopover" class="pk-search-filter-popover">
           <div class="pk-search-pop-title">查找选项</div>
           <label class="pk-search-pop-check">
-            <input v-model="caseSensitive" type="checkbox" />
+            <input v-model="caseSensitive" type="checkbox" :disabled="replacing" />
             <span>区分大小写</span>
           </label>
         </div>
@@ -460,6 +464,7 @@ onBeforeUnmount(() => {
             v-model="query"
             type="text"
             placeholder="输入关键词并回车查找"
+            :disabled="replacing"
             @keydown.enter="handleSearchKeydown"
           />
           <button
@@ -468,7 +473,8 @@ onBeforeUnmount(() => {
             class="pk-search-clear-btn"
             title="清空输入"
             aria-label="清空输入"
-            @click="clearSearch"
+            :disabled="replacing"
+            @click="clearSearch()"
           >
             <X :size="12" />
           </button>
@@ -492,6 +498,7 @@ onBeforeUnmount(() => {
             v-model="replacement"
             type="text"
             placeholder="替换为…"
+            :disabled="replacing"
             @keydown.enter="handleReplaceKeydown"
           />
           <button

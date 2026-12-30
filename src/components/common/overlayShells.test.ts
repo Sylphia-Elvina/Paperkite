@@ -1,12 +1,17 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { createCommentVNode, defineComponent, h, nextTick, ref } from "vue";
-import { mount } from "@vue/test-utils";
+import { mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AppDialogFrame from "@/components/common/AppDialogFrame.vue";
 import AppDialogPortal from "@/components/common/AppDialogPortal.vue";
 import AppWorkflowShell from "@/components/common/AppWorkflowShell.vue";
 import { vBackdropClose } from "@/directives/backdropClose";
-import { getActiveDialogCount, tryCloseTopDialog } from "@/utils/dialogStack";
+import {
+  dispatchWindowKeydown,
+  getActiveDialogCount,
+  resetDialogEnvironment,
+} from "@/test-utils/componentHarness";
+import { tryCloseTopDialog } from "@/utils/dialogStack";
 
 const globalMountOptions = {
   directives: {
@@ -14,15 +19,27 @@ const globalMountOptions = {
   },
 };
 
-function dispatchWindowKeydown(key: string, shiftKey = false): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", { key, shiftKey, cancelable: true });
-  window.dispatchEvent(event);
-  return event;
-}
-
 describe("AppDialogFrame, AppDialogPortal & AppWorkflowShell runtime integration", () => {
+  const wrappers: Array<VueWrapper<any>> = [];
+
+  function track<T extends VueWrapper<any>>(w: T): T {
+    wrappers.push(w);
+    return w;
+  }
+
+  function unmountTracked(w: VueWrapper<any>) {
+    w.unmount();
+    const idx = wrappers.indexOf(w);
+    if (idx >= 0) wrappers.splice(idx, 1);
+  }
+
   afterEach(() => {
-    document.body.innerHTML = "";
+    while (wrappers.length > 0) {
+      wrappers.pop()?.unmount();
+    }
+    const activeDialogs = getActiveDialogCount();
+    resetDialogEnvironment();
+    expect(activeDialogs).toBe(0);
   });
 
   it("omits footer for comment-only/empty slots and renders when footer has real nodes", async () => {
@@ -42,7 +59,7 @@ describe("AppDialogFrame, AppDialogPortal & AppWorkflowShell runtime integration
       },
     });
 
-    const wrapper = mount(Host, { global: globalMountOptions, attachTo: document.body });
+    const wrapper = track(mount(Host, { global: globalMountOptions, attachTo: document.body }));
     await nextTick();
     expect(wrapper.find(".pk-dialog-foot").exists()).toBe(false);
 
@@ -50,7 +67,7 @@ describe("AppDialogFrame, AppDialogPortal & AppWorkflowShell runtime integration
     await nextTick();
     expect(wrapper.find(".pk-dialog-foot").exists()).toBe(true);
 
-    wrapper.unmount();
+    unmountTracked(wrapper);
     expect(getActiveDialogCount()).toBe(0);
   });
 
@@ -102,7 +119,7 @@ describe("AppDialogFrame, AppDialogPortal & AppWorkflowShell runtime integration
       },
     });
 
-    const wrapper = mount(Host, { global: globalMountOptions, attachTo: document.body });
+    const wrapper = track(mount(Host, { global: globalMountOptions, attachTo: document.body }));
     await nextTick();
     await nextTick();
 
@@ -141,7 +158,7 @@ describe("AppDialogFrame, AppDialogPortal & AppWorkflowShell runtime integration
     expect(tryCloseTopDialog()).toBe(true);
     expect(bottomClosed).toHaveBeenCalledTimes(1);
 
-    wrapper.unmount();
+    unmountTracked(wrapper);
     expect(getActiveDialogCount()).toBe(0);
   });
 
@@ -168,7 +185,7 @@ describe("AppDialogFrame, AppDialogPortal & AppWorkflowShell runtime integration
       },
     });
 
-    const wrapper = mount(Host, { global: globalMountOptions, attachTo: document.body });
+    const wrapper = track(mount(Host, { global: globalMountOptions, attachTo: document.body }));
     await nextTick();
 
     // Detail subpage active -> Escape & Android back trigger back, NOT close
@@ -194,7 +211,7 @@ describe("AppDialogFrame, AppDialogPortal & AppWorkflowShell runtime integration
     dispatchWindowKeydown("Escape");
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    wrapper.unmount();
+    unmountTracked(wrapper);
     expect(getActiveDialogCount()).toBe(0);
   });
 });

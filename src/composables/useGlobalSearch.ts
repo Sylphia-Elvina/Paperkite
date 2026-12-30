@@ -101,9 +101,11 @@ export function useGlobalSearch(deps: GlobalSearchDeps) {
     }
     if (!deps.isRuntimeReady()) {
       searchSeq += 1;
+      lastSearchedQuery.value = "";
       allMatches.value = [];
       searched.value = false;
       searching.value = false;
+      collapsedBookIds.value = new Set();
       return;
     }
     const seq = ++searchSeq;

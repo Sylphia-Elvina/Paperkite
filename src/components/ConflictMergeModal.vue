@@ -112,7 +112,7 @@ async function selectConflictItem(conflictId: string) {
       confirmText: "放弃并切换",
       danger: true,
     });
-    if (!ok) return;
+    if (!ok || resolving.value) return;
   }
   userSelectedConflict = true;
   selectedId.value = conflictId;
@@ -120,14 +120,14 @@ async function selectConflictItem(conflictId: string) {
 
 async function pickBlock(blockId: number, pick: "left" | "right" | "both") {
   if (resolving.value) return;
-  if (!(await confirmOverwriteManualEdit())) return;
+  if (!(await confirmOverwriteManualEdit()) || resolving.value) return;
   choices.value = { ...choices.value, [blockId]: pick };
   rebuildMergedFromChoices();
 }
 
 async function adoptAll(side: "left" | "right") {
   if (resolving.value) return;
-  if (!(await confirmOverwriteManualEdit())) return;
+  if (!(await confirmOverwriteManualEdit()) || resolving.value) return;
   const next: Record<number, "left" | "right" | "both"> = {};
   for (const b of blocks.value) {
     if (b.kind === "diff") {
@@ -263,9 +263,12 @@ async function handleRequestClose() {
   emit("close");
 }
 
+let unmounted = false;
+
 onMounted(async () => {
   sync.pauseAutoSync();
   await sync.refreshStatusAndConflicts();
+  if (unmounted) return;
   if (props.focusChapterId && !userSelectedConflict) {
     const target = sync.conflicts.find((c) => c.chapterId === props.focusChapterId);
     if (target) {
@@ -275,6 +278,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  unmounted = true;
   sync.resumeAutoSync();
 });
 </script>

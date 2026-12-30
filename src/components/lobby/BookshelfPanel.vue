@@ -33,6 +33,8 @@ const launcher = useModalLauncherStore();
 
 const coverInputRef = ref<HTMLInputElement | null>(null);
 const coverTargetBookId = ref<string | null>(null);
+const coverUploadSeqByBook = new Map<string, number>();
+const reordering = ref(false);
 
 // Create book modal
 const showCreateModal = ref(false);
@@ -43,14 +45,19 @@ const editingBook = ref<BookSummary | null>(null);
 const editTitle = ref("");
 const editSummary = ref("");
 
+function getManualSortedBooks(): BookSummary[] {
+  return [...(ws.workspace?.books ?? [])].sort(
+    (a, b) => a.order - b.order || a.id.localeCompare(b.id),
+  );
+}
+
 const displayedBooks = computed<BookSummary[]>(() => {
-  const list = [...(ws.workspace?.books ?? [])];
   if (ui.bookSortMode === "updated") {
-    list.sort((a, b) => safeDateTimestamp(b.updatedAt) - safeDateTimestamp(a.updatedAt));
-  } else {
-    list.sort((a, b) => a.order - b.order);
+    return [...(ws.workspace?.books ?? [])].sort(
+      (a, b) => safeDateTimestamp(b.updatedAt) - safeDateTimestamp(a.updatedAt),
+    );
   }
-  return list;
+  return getManualSortedBooks();
 });
 
 function toggleSortMode() {
@@ -124,14 +131,22 @@ async function handleCoverFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (!file || !coverTargetBookId.value) return;
+  const targetBookId = coverTargetBookId.value;
+  if (!file || !targetBookId) return;
+  const uploadSeq = (coverUploadSeqByBook.get(targetBookId) ?? 0) + 1;
+  coverUploadSeqByBook.set(targetBookId, uploadSeq);
   try {
     const dataUrl = await compressImageFileToDataUrl(file, 480, 640, 0.85);
-    await ws.setBookCover(coverTargetBookId.value, dataUrl, false);
+    if (coverUploadSeqByBook.get(targetBookId) !== uploadSeq) return;
+    await ws.setBookCover(targetBookId, dataUrl, false);
   } catch (err) {
-    ws.setError(err);
+    if (coverUploadSeqByBook.get(targetBookId) === uploadSeq) {
+      ws.setError(err);
+    }
   } finally {
-    coverTargetBookId.value = null;
+    if (coverTargetBookId.value === targetBookId && coverUploadSeqByBook.get(targetBookId) === uploadSeq) {
+      coverTargetBookId.value = null;
+    }
   }
 }
 
@@ -148,16 +163,20 @@ function handleExportBook(book: BookSummary) {
 }
 
 async function moveBookManual(bookId: string, delta: -1 | 1) {
-  const list = [...(ws.workspace?.books ?? [])].sort((a, b) => a.order - b.order);
+  if (reordering.value) return;
+  const list = getManualSortedBooks();
   const idx = list.findIndex((b) => b.id === bookId);
   const targetIdx = idx + delta;
   if (idx === -1 || targetIdx < 0 || targetIdx >= list.length) return;
   [list[idx], list[targetIdx]] = [list[targetIdx], list[idx]];
-  ui.bookSortMode = "manual";
+  reordering.value = true;
   try {
     await ws.reorderBooks(list.map((b) => b.id));
+    ui.bookSortMode = "manual";
   } catch (err) {
     ws.setError(err);
+  } finally {
+    reordering.value = false;
   }
 }
 
@@ -176,7 +195,9 @@ async function handleDeleteBook(book: BookSummary) {
   }
 }
 
-function buildBookMenuItems(book: BookSummary, idx: number): ContextMenuEntry[] {
+function buildBookMenuItems(book: BookSummary): ContextMenuEntry[] {
+  const manualList = getManualSortedBooks();
+  const manualIdx = manualList.findIndex((b) => b.id === book.id);
   const items: ContextMenuEntry[] = [
     {
       id: "book-edit",
@@ -213,14 +234,14 @@ function buildBookMenuItems(book: BookSummary, idx: number): ContextMenuEntry[] 
         id: "book-move-prev",
         label: "前移一位",
         icon: ArrowLeft,
-        disabled: idx === 0,
+        disabled: reordering.value || manualIdx <= 0,
         action: () => moveBookManual(book.id, -1),
       },
       {
         id: "book-move-next",
         label: "后移一位",
         icon: ArrowRight,
-        disabled: idx === displayedBooks.value.length - 1,
+        disabled: reordering.value || manualIdx === -1 || manualIdx >= manualList.length - 1,
         action: () => moveBookManual(book.id, 1),
       },
     );
@@ -238,18 +259,18 @@ function buildBookMenuItems(book: BookSummary, idx: number): ContextMenuEntry[] 
   return items;
 }
 
-function handleBookContextMenu(event: MouseEvent, book: BookSummary, idx: number) {
+function handleBookContextMenu(event: MouseEvent, book: BookSummary) {
   if (ui.isMobileViewport) {
     event.preventDefault();
     return;
   }
-  ctxMenu.open(event, buildBookMenuItems(book, idx));
+  ctxMenu.open(event, buildBookMenuItems(book));
 }
 
-function handleBookMoreClick(event: MouseEvent, book: BookSummary, idx: number) {
+function handleBookMoreClick(event: MouseEvent, book: BookSummary) {
   event.stopPropagation();
   const btn = event.currentTarget as HTMLElement | null;
-  ctxMenu.toggleNearElement(btn, buildBookMenuItems(book, idx), {
+  ctxMenu.toggleNearElement(btn, buildBookMenuItems(book), {
     align: "right",
     menuWidth: 184,
   });
@@ -303,10 +324,10 @@ function openImportModal() {
 
       <div v-else class="book-grid">
         <div
-          v-for="(book, idx) in displayedBooks"
+          v-for="book in displayedBooks"
           :key="book.id"
           class="book-card"
-          @contextmenu="handleBookContextMenu($event, book, idx)"
+          @contextmenu="handleBookContextMenu($event, book)"
         >
           <div class="cover-box" @click="handleOpenBook(book.id)">
             <img
@@ -327,7 +348,7 @@ function openImportModal() {
             <button
               class="cover-more-btn"
               title="书籍操作"
-              @click.stop="handleBookMoreClick($event, book, idx)"
+              @click.stop="handleBookMoreClick($event, book)"
             >
               <MoreHorizontal :size="15" />
             </button>

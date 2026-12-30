@@ -5,6 +5,27 @@
 
 ---
 
+## 2026-12-30 — 组件交互测试全量补强与边界缺陷修复（未发版）
+
+### 测试补强
+- **测试 DOM 环境统一迁移至 `jsdom` 并移除 `happy-dom`**（`package.json`, `AGENTS.md`, `src/utils/markdown.dom.test.ts`, 全仓 11 个组件测试文件）：
+  - 实测 `happy-dom 21.0.4 + dompurify 3.5.2` 存在 `Node.prototype.nodeName` 返回空串与 `NodeIterator` 缺失 pre-removing steps 叠加缺陷导致清洗中止；卸载 `happy-dom` 改用 DOMPurify 官方支持的 `jsdom`（按文件头 `// @vitest-environment jsdom` 启用，纯逻辑单测维持默认 `node` 环境），避免维护双 DOM 依赖并新增 `src/utils/markdown.dom.test.ts` 补齐真实 DOMPurify + `afterSanitizeAttributes` 端到端安全测试。
+- **四大模块 11 个核心组件 Vue 真实挂载交互测试全量落地**（`src/test-utils/componentHarness.ts`, `src/components/lobby/{BookEditModal,BookshelfPanel}.test.ts`, `src/components/{GlobalSearchModal,SnapshotModal,SyncPreviewModal,ConflictMergeModal}.test.ts`, `src/components/workspace/BookSearchSidebar.test.ts`, `src/components/transfer/TransferDialog.test.ts`, `src/components/mobile/mobileSwipeSheets.test.ts`, `src/composables/useGlobalSearch.test.ts`, `src/components/lobby/statsAndSettingsGuard.test.ts`）：
+  - 抽取轻量共享测试脚手架 `componentHarness.ts`（统一注入 `v-backdrop-close`、Pinia、popover/DOM 清理与 `getActiveDialogCount()` 栈清零守卫，以及 IME/Touch/Pointer 事件构造器）。
+  - 完整覆盖异步回填脏标记、IME 合成态回车守卫、递增 `seq` 乱序丢弃、批量替换二次核对与锁定、跨上下文工作流弹窗二级返回与未保存草稿确认、导入导出临时书包清理与降级下载，以及移动端三手势弹层嵌套 `dialogStack`、离场防误触、真实 DOMPurify 渲染与移动端焦点回弹保护。
+  - 补齐 `useGlobalSearch.test.ts` 运行态与取消边界缺口，并精简 `statsAndSettingsGuard.test.ts` 中已被 AST 守卫与真实挂载测试覆盖的 `BookshelfPanel` 重叠源码字符串断言（全仓 `:hover` / `z-index` / AST / CSS 变量架构守卫全部保留）。
+
+### 缺陷修复
+- **书内查找与替换搜索/替换双向防并发重入**（`src/components/workspace/BookSearchSidebar.vue`）：为 `runReplaceSelected` 补充 `searching.value` 守卫（与按钮禁用态一致）；在 `replacing.value` 执行期间同步守卫 `runSearch`/`clearSearch`/`handleSearchKeydown` 并禁用搜索框、清空按钮、替换输入框与查找选项控件（同时保留替换收尾内部重搜与切书强制清理通路）。
+- **书架手动排序边界、失败回退与封面上传防串写/乱序**（`src/components/lobby/BookshelfPanel.vue`）：将右键/更多菜单中「前移一位/后移一位」的禁用判断改为基于稳定手动序（`order` + `id`）；为 `moveBookManual` 增加 `reordering` 并发锁并将 `ui.bookSortMode = "manual"` 延后至 `reorderBooks` 成功之后；封面上传在异步压缩前快照目标 `bookId` 并按书递增序号，杜绝跨书错写与同书慢压缩覆盖新图。
+- **全库查找非就绪态重置对齐**（`src/composables/useGlobalSearch.ts`）：`!isRuntimeReady()` 分支同步清理 `lastSearchedQuery` 与 `collapsedBookIds`，与 `clearSearch()` 保持一致。
+- **跨上下文弹窗与移动端手势弹层并发/离场边界加固**（`src/components/{SnapshotModal,ConflictMergeModal,SyncPreviewModal}.vue`, `src/composables/useSyncPreviewModal.ts`, `src/components/transfer/TransferDialog.vue`, `src/components/mobile/{MobileBottomSheet,MobileEntityPreviewSheet,MobileLeftDrawer}.vue`）：
+  - 修复桌面端 `SnapshotModal` 删除当前选中快照后因 `acting` 锁拦截未自动选中下一条的问题，并补充卸载时递增 `listSeq`/`readSeq` 防止在途请求污染错误态。
+  - 将 `TransferDialog` 写盘成功后的刷新/回读/开书副作用与导入结果解耦（单独上报 `ws.setError` 而不误报导入失败诱导重复提交）；为 `ConflictMergeModal` 与 `SyncPreviewModal` 补齐确认后并发状态复核、卸载守卫与忙碌态视图按钮禁用。
+  - 为 `MobileBottomSheet`/`MobileEntityPreviewSheet` 下拉关闭与 `MobileLeftDrawer` 遮罩关闭接入离场态保护，为左抽屉滑动刷盘补 `.catch` 复位，并清理陈旧晋升 ID。
+
+---
+
 ## 2026-12-29 — v1.5.0：双端 UI 三层形态规范落地、设置页升级、本机自定义字体与 WebDAV 体验升级
 
 ### 新增与优化（包 3 & 包 4）

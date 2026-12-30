@@ -486,6 +486,14 @@ const canSubmitImport = computed(() => {
   return Boolean(importRawText.value.trim());
 });
 
+async function runPostImportEffect(task: () => Promise<void>) {
+  try {
+    await task();
+  } catch (err) {
+    ws.setError(err);
+  }
+}
+
 async function handleImportSubmit() {
   if (!canSubmitImport.value) return;
   errorMsg.value = null;
@@ -517,11 +525,13 @@ async function handleImportSubmit() {
         // Staged file is consumed and removed by backend on execute
         zipFilePath.value = null;
         zipFileStaged.value = false;
-        await ws.refreshWorkspace();
-        await ws.refreshBookCovers();
+        await runPostImportEffect(async () => {
+          await ws.refreshWorkspace();
+          await ws.refreshBookCovers();
+        });
         ws.notifyMutation();
         emit("close");
-        await ws.openBookInTab(created.id);
+        await runPostImportEffect(() => ws.openBookInTab(created.id));
         ws.showToast(`已导入《${created.title}》，共 ${created.chapters.length} 章`);
         return;
       }
@@ -535,10 +545,10 @@ async function handleImportSubmit() {
         pattern: importPattern.value.trim() || null,
         fallbackTitle: title,
       });
-      await ws.refreshWorkspace();
+      await runPostImportEffect(() => ws.refreshWorkspace());
       ws.notifyMutation();
       emit("close");
-      await ws.openBookInTab(imported.book.id);
+      await runPostImportEffect(() => ws.openBookInTab(imported.book.id));
       ws.showToast(`已导入《${imported.book.title}》，共 ${imported.chapters.length} 章`);
       return;
     }
@@ -551,7 +561,7 @@ async function handleImportSubmit() {
         pattern: importPattern.value.trim() || null,
         fallbackTitle: importFilename.value ? stripTextExtension(importFilename.value) : null,
       });
-      await ws.refreshCurrentBookTree();
+      await runPostImportEffect(() => ws.refreshCurrentBookTree());
       ws.notifyMutation();
       ws.showToast(`已导入 ${chapters.length} 个章节`);
       emit("close");
@@ -565,7 +575,7 @@ async function handleImportSubmit() {
         filename: importFilename.value,
         strategy: importStrategy.value,
       });
-      await ws.refreshEntities();
+      await runPostImportEffect(() => ws.refreshEntities());
       ws.notifyMutation();
       ws.showToast(formatBatchResult("设定", res));
       emit("close");
@@ -573,19 +583,22 @@ async function handleImportSubmit() {
     }
 
     if (props.request.mode === "import-outlines") {
+      const bookId = props.request.bookId;
       const res = await api.executeImportOutlines({
-        bookId: props.request.bookId,
+        bookId,
         rawText: importRawText.value,
         filename: importFilename.value,
         strategy: importStrategy.value,
       });
-      await ws.refreshCurrentBookTree();
-      if (ws.currentBook?.id === props.request.bookId && ws.currentChapterId) {
-        const fresh = await api.readOutline(props.request.bookId, {
-          chapter: { chapterId: ws.currentChapterId },
-        });
-        ws.syncChapterOutlineFromTab(ws.currentChapterId, fresh.content);
-      }
+      await runPostImportEffect(async () => {
+        await ws.refreshCurrentBookTree();
+        if (ws.currentBook?.id === bookId && ws.currentChapterId) {
+          const fresh = await api.readOutline(bookId, {
+            chapter: { chapterId: ws.currentChapterId },
+          });
+          ws.syncChapterOutlineFromTab(ws.currentChapterId, fresh.content);
+        }
+      });
       launcher.notifyAllOutlinesUpdated();
       ws.notifyMutation();
       ws.showToast(formatBatchResult("大纲", res));
@@ -600,7 +613,7 @@ async function handleImportSubmit() {
         filename: importFilename.value,
         strategy: importStrategy.value,
       });
-      await ws.refreshBookNotes();
+      await runPostImportEffect(() => ws.refreshBookNotes());
       launcher.notifyAllNotesUpdated();
       ws.notifyMutation();
       ws.showToast(formatBatchResult("笔记", res));
