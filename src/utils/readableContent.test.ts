@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ENTITY_SNAPSHOT_FALLBACK_TEXT } from "@/utils/entitySnapshot";
 import {
+  ENTITY_READABLE_FALLBACK_TEXT,
   formatDocumentForDisplay,
   formatEntityJsonReadable,
   formatNoteJsonReadable,
@@ -65,16 +65,16 @@ describe("formatEntityJsonReadable", () => {
 
   it("returns fallback text and parseError for malformed or incompatible entity JSON", () => {
     expect(formatEntityJsonReadable("{broken")).toEqual({
-      text: ENTITY_SNAPSHOT_FALLBACK_TEXT,
-      parseError: ENTITY_SNAPSHOT_FALLBACK_TEXT,
+      text: ENTITY_READABLE_FALLBACK_TEXT,
+      parseError: ENTITY_READABLE_FALLBACK_TEXT,
     });
     expect(formatEntityJsonReadable("[]")).toEqual({
-      text: ENTITY_SNAPSHOT_FALLBACK_TEXT,
-      parseError: ENTITY_SNAPSHOT_FALLBACK_TEXT,
+      text: ENTITY_READABLE_FALLBACK_TEXT,
+      parseError: ENTITY_READABLE_FALLBACK_TEXT,
     });
     expect(formatEntityJsonReadable(JSON.stringify({ aliases: [] }))).toEqual({
-      text: ENTITY_SNAPSHOT_FALLBACK_TEXT,
-      parseError: ENTITY_SNAPSHOT_FALLBACK_TEXT,
+      text: ENTITY_READABLE_FALLBACK_TEXT,
+      parseError: ENTITY_READABLE_FALLBACK_TEXT,
     });
   });
 });
@@ -147,6 +147,18 @@ describe("formatProfileJsonReadable", () => {
     expect(noAvatar.text).toBe(
       ["笔名：未设置", "头像文件：未设置", "", "【个人签名】", "（暂无签名）"].join("\n"),
     );
+  });
+
+  it("outputs 头像文件：未设置 when avatarPath is empty, whitespace, or undefined", () => {
+    for (const avatarPath of ["", "   ", undefined]) {
+      const payload =
+        avatarPath === undefined
+          ? { nickname: "测试作者", bio: "签名" }
+          : { nickname: "测试作者", bio: "签名", avatarPath };
+      const res = formatProfileJsonReadable(JSON.stringify(payload));
+      expect(res.parseError).toBeNull();
+      expect(res.text).toContain("头像文件：未设置");
+    }
   });
 
   it("rejects corrupted JSON, arrays, and objects missing both nickname and bio", () => {

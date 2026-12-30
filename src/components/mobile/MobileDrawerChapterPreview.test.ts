@@ -4,6 +4,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MobileDrawerChapterPreview from "@/components/mobile/MobileDrawerChapterPreview.vue";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
+import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import {
   createComponentGlobal,
@@ -116,10 +117,12 @@ describe("MobileDrawerChapterPreview", () => {
 
   it("renders readonly badge and plain text body without inputs for the currently edited chapter", async () => {
     const pinia = createTestPinia();
+    const ui = useUiStore();
     const ws = useWorkspaceStore();
     ws.currentBook = createBook();
     ws.currentChapterId = "ch_1";
     ws.chapterContent = "当前正在编辑的正文内容";
+    ui.openMobileChapterPage(null, "ch_1");
 
     wrapper = mount(MobileDrawerChapterPreview, {
       props: { chapterId: "ch_1" },
@@ -468,9 +471,11 @@ describe("MobileDrawerChapterPreview", () => {
 
   it("flushes >16k buffered input even when chapter flips to readonly/active mid-buffer", async () => {
     const pinia = createTestPinia();
+    const ui = useUiStore();
     const ws = useWorkspaceStore();
     ws.currentBook = createBook();
     ws.currentChapterId = "ch_1";
+    ui.openMobileChapterPage(null, "ch_1");
 
     apiMock.readChapter.mockResolvedValueOnce({ content: "第二章初始长正文" });
     apiMock.readOutline.mockResolvedValueOnce({ content: "" });
@@ -500,11 +505,58 @@ describe("MobileDrawerChapterPreview", () => {
 
     // Simultaneously flip to readonly via isActiveEditingChapter becoming true
     ws.currentChapterId = "ch_2";
+    ui.openMobileChapterPage(null, "ch_2");
     await flushPromises();
     unregister();
 
     expect(apiMock.saveChapter).toHaveBeenCalledTimes(1);
     expect(apiMock.saveChapter).toHaveBeenCalledWith("bk_1", "ch_2", "第二章缓冲末尾新字", 0);
     expect(wrapper.find(".dcp-badge").text()).toBe("当前编辑");
+  });
+
+  it("allows editing and saving ch_1 when mobileBookPage is detail even if ws.currentChapterId is ch_1", async () => {
+    const pinia = createTestPinia();
+    const ui = useUiStore();
+    const ws = useWorkspaceStore();
+    ws.currentBook = createBook();
+    ws.currentChapterId = "ch_1";
+    ui.openMobileDetailPage({ kind: "note", id: "nt_1" });
+
+    apiMock.readChapter.mockResolvedValueOnce({ content: "第一章详情态正文" });
+    apiMock.readOutline.mockResolvedValueOnce({ content: "第一章章纲" });
+    apiMock.saveChapter.mockResolvedValueOnce({
+      chapter: {
+        ...ws.currentBook.chapters[0],
+        wordCount: 10,
+      },
+      todayNetWords: 2,
+      totalBookWords: 130,
+    });
+
+    wrapper = mount(MobileDrawerChapterPreview, {
+      props: { chapterId: "ch_1" },
+      global: createComponentGlobal(pinia, {
+        stubs: { NovelEditor: NovelEditorStub },
+      }),
+    });
+    await flushPromises();
+
+    expect(ui.mobileBookPage).toBe("detail");
+    expect(wrapper.find(".dcp-badge").exists()).toBe(false);
+    expect(wrapper.find("input.dcp-title-input").exists()).toBe(true);
+    const editor = wrapper.findComponent(NovelEditorStub);
+    expect(editor.exists()).toBe(true);
+    expect(editor.props("modelValue")).toBe("第一章详情态正文");
+
+    editor.vm.$emit("update:model-value", "第一章详情态修改正文");
+    await flushPromises();
+    const vm = wrapper.vm as unknown as { flushSave: () => Promise<boolean> };
+    expect(await vm.flushSave()).toBe(true);
+    expect(apiMock.saveChapter).toHaveBeenCalledWith(
+      "bk_1",
+      "ch_1",
+      "第一章详情态修改正文",
+      0,
+    );
   });
 });

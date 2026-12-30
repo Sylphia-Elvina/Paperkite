@@ -19,6 +19,7 @@ import AppStateNotice from "@/components/common/AppStateNotice.vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useOperationLockStore } from "@/stores/operationLock";
+import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { OutlineScope, SearchMatch, SearchScope } from "@/types/models";
@@ -30,6 +31,7 @@ const ws = useWorkspaceStore();
 const dialog = useDialogStore();
 const launcher = useModalLauncherStore();
 const operationLock = useOperationLockStore();
+const sync = useSyncStore();
 let searchSeq = 0;
 
 const query = ref("");
@@ -267,9 +269,14 @@ async function runReplaceSelected() {
     danger: false,
   });
   if (!ok || ws.currentBook?.id !== bookId) return;
+  if (sync.syncing) {
+    ws.showToast("正在同步云端数据，请等待完成后再批量替换");
+    return;
+  }
 
   replacing.value = true;
   showFilterPopover.value = false;
+  sync.pauseAutoSync();
   try {
     await operationLock.runLocked(
       {
@@ -278,6 +285,9 @@ async function runReplaceSelected() {
         delayMs: 180,
       },
       async () => {
+        if (sync.syncing) {
+          throw new Error("正在同步云端数据，请等待完成后再批量替换");
+        }
         const flushed = await ws.flushPendingSaves();
         if (!flushed) {
           throw new Error("当前文档保存失败，已中止批量替换以防覆盖最新修改");
@@ -324,6 +334,9 @@ async function runReplaceSelected() {
                 }
               }
               if (ws.currentBook?.id === bookId) {
+                for (const bo of ws.currentBook.bookOutlines ?? []) {
+                  ws.updateTabTitle(`outline:book:${bo.id}`, `总纲 · ${bo.title}`);
+                }
                 for (const ch of ws.currentBook.chapters) {
                   ws.updateTabTitle(`chapter:${ch.id}`, ch.title);
                   ws.updateTabTitle(`outline:chap:${ch.id}`, `章纲 · ${ch.title}`);
@@ -352,6 +365,7 @@ async function runReplaceSelected() {
   } catch (err) {
     ws.setError(err);
   } finally {
+    sync.resumeAutoSync();
     replacing.value = false;
   }
 }

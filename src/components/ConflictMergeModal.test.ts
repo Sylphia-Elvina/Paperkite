@@ -798,4 +798,71 @@ describe("ConflictMergeModal", () => {
     expect(resumeSpy).toHaveBeenCalledWith({ skipSchedule: false });
     expect(triggerClearedSpy).not.toHaveBeenCalled();
   });
+
+  it("holds operationLock during handleChoose and handleAbnormalCleanup, disables empty-state close when locked, and warns on newer local schema", async () => {
+    const schemaConflict = makeConflict({
+      id: "cf_schema_newer",
+      targetMissing: false,
+      localError: "本地 schemaVersion 高于当前应用支持版本",
+      remoteError: null,
+      canAdoptLocal: false,
+      canAdoptRemote: false,
+    });
+    const { wrapper, sync, ws, dialog, operationLock } = mountMergeModal({
+      conflicts: [schemaConflict],
+    });
+    await flushPromises();
+
+    // 1. Newer local schema warning + abnormal cleanup button visible
+    expect(wrapper.find(".abnormal-banner").text()).toContain("为防止降级覆写更高版本本地文件");
+    expect(wrapper.find(".danger-outline-btn").exists()).toBe(true);
+    expect(wrapper.find(".danger-outline-btn").text()).toContain("清理异常冲突副本");
+    expect((wrapper.find(".local-btn").element as HTMLButtonElement).disabled).toBe(true);
+    expect((wrapper.find(".remote-btn").element as HTMLButtonElement).disabled).toBe(true);
+
+    // 2. handleAbnormalCleanup holds operationLock while running and releases on completion
+    const discardDef = createDeferred<void>();
+    vi.spyOn(dialog, "confirm").mockResolvedValueOnce(true);
+    vi.spyOn(sync, "discardConflict").mockImplementationOnce(() => discardDef.promise);
+    await wrapper.find(".danger-outline-btn").trigger("click");
+    await flushPromises();
+    expect(operationLock.isLocked).toBe(true);
+    sync.conflicts = [];
+    discardDef.resolve();
+    await flushPromises();
+    expect(operationLock.isLocked).toBe(false);
+
+    // 3. Empty-state fallback close button respects operationLock (fresh mount with no conflicts)
+    const emptyModal = mountMergeModal({ conflicts: [] });
+    await flushPromises();
+    const emptyCloseBtn = emptyModal.wrapper.find(".empty-all button");
+    expect(emptyCloseBtn.exists()).toBe(true);
+    expect(emptyCloseBtn.text()).toBe("关闭");
+    const token = emptyModal.operationLock.beginLock({ title: "锁测试" });
+    await nextTick();
+    expect((emptyCloseBtn.element as HTMLButtonElement).disabled).toBe(true);
+    await emptyCloseBtn.trigger("click");
+    expect(emptyModal.wrapper.emitted("close")).toBeUndefined();
+    emptyModal.operationLock.endLock(token);
+    await nextTick();
+    expect((emptyCloseBtn.element as HTMLButtonElement).disabled).toBe(false);
+    await emptyCloseBtn.trigger("click");
+    expect(emptyModal.wrapper.emitted("close")).toHaveLength(1);
+
+    // 4. handleChoose holds operationLock while running and releases on completion
+    const chooseModal = mountMergeModal({
+      conflicts: [makeConflict({ id: "cf_choose_lock" })],
+    });
+    await flushPromises();
+    const resolveDef = createDeferred<void>();
+    vi.spyOn(ws, "flushPendingSaves").mockResolvedValueOnce(true);
+    vi.spyOn(sync, "resolveConflict").mockImplementationOnce(() => resolveDef.promise);
+    await chooseModal.wrapper.find(".local-btn").trigger("click");
+    await nextTick();
+    await nextTick();
+    expect(chooseModal.operationLock.isLocked).toBe(true);
+    resolveDef.resolve();
+    await flushPromises();
+    expect(chooseModal.operationLock.isLocked).toBe(false);
+  });
 });

@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { api, isTauriRuntime } from "@/api/tauri";
+import { useOperationLockStore } from "@/stores/operationLock";
 import { formatErrorMessage } from "@/utils/error";
 import type {
   ClearRemoteSyncResult,
@@ -59,6 +60,7 @@ export function isSyncConflictsPendingError(err: unknown): boolean {
 }
 
 export const useSyncStore = defineStore("sync", () => {
+  const operationLock = useOperationLockStore();
   const config = ref<SyncConfigView | null>(null);
   const status = ref<SyncStatusSnapshot | null>(null);
   const conflicts = ref<ConflictItem[]>([]);
@@ -261,6 +263,12 @@ export const useSyncStore = defineStore("sync", () => {
 
     debounceTimer = window.setTimeout(() => {
       debounceTimer = null;
+      if (operationLock.isLocked || autoSyncPauseDepth.value > 0) {
+        if (autoSyncPauseDepth.value === 0) {
+          scheduleAutoSync(false);
+        }
+        return;
+      }
       const latestCfg = config.value;
       if (
         latestCfg &&
@@ -588,8 +596,12 @@ export const useSyncStore = defineStore("sync", () => {
    * Best-effort bounded sync when leaving the app (Windows close or Android background).
    * Waits for any in-flight sync first and pushes remaining incremental edits within the timeout budget.
    */
-  async function syncBeforeLeave(timeoutMs = 5000): Promise<void> {
+  async function syncBeforeLeave(
+    timeoutMs = 5000,
+    options?: { ignoreAutoSyncPause?: boolean },
+  ): Promise<void> {
     if (!isTauriRuntime()) return;
+    if (!options?.ignoreAutoSyncPause && autoSyncPauseDepth.value > 0) return;
     const cfg = config.value;
     if (!cfg || !cfg.enabled || !cfg.autoSync || !cfg.hasPassword) return;
     if (hasUnresolvedConflicts.value) return;
@@ -622,9 +634,10 @@ export const useSyncStore = defineStore("sync", () => {
     const hadItem = conflicts.value.some((c) => c.id === conflictId);
     conflicts.value = conflicts.value.filter((c) => c.id !== conflictId);
     if (status.value) {
+      const decremented = Math.max(0, status.value.conflictCount - 1);
       const nextCount = hadItem
-        ? conflicts.value.length
-        : Math.max(0, status.value.conflictCount - 1);
+        ? Math.max(conflicts.value.length, decremented)
+        : decremented;
       status.value = {
         ...status.value,
         conflictCount: nextCount,
@@ -669,7 +682,12 @@ export const useSyncStore = defineStore("sync", () => {
    * - If manual-only mode is enabled, does not connect automatically and lets the caller toast.
    */
   function triggerSyncAfterConflictsCleared(): "auto_triggered" | "manual_ready" | "noop" {
-    if (hasUnresolvedConflicts.value || hasPendingPull.value || autoSyncPauseDepth.value > 0) {
+    if (
+      syncing.value ||
+      hasUnresolvedConflicts.value ||
+      hasPendingPull.value ||
+      autoSyncPauseDepth.value > 0
+    ) {
       return "noop";
     }
     const cfg = config.value;

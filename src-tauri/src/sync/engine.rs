@@ -854,7 +854,7 @@ pub(crate) fn run_incremental_sync_with_options(
             &base_manifest,
             &remote_manifest,
             &prefetched_remote,
-        );
+        )?;
 
         let mut next_files: BTreeMap<String, SyncFileEntry> = remote_manifest.files.clone();
         let mut skipped_base_overrides: BTreeMap<String, Option<SyncFileEntry>> = BTreeMap::new();
@@ -904,7 +904,7 @@ pub(crate) fn run_incremental_sync_with_options(
                                 abs,
                                 expected_local_sha: local_snap.map(|l| l.sha256.clone()),
                                 bytes: merged_bytes.clone(),
-                                snapshot_before_overwrite: false,
+                                snapshot_before_overwrite: local_snap.is_some(),
                                 base_entry: base_entry.cloned(),
                                 stage_base_on_write: true,
                                 count_as_download: false,
@@ -939,7 +939,7 @@ pub(crate) fn run_incremental_sync_with_options(
                                 abs,
                                 expected_local_sha: local_snap.map(|l| l.sha256.clone()),
                                 bytes: merged_bytes.clone(),
-                                snapshot_before_overwrite: false,
+                                snapshot_before_overwrite: local_snap.is_some(),
                                 base_entry: base_entry.cloned(),
                                 stage_base_on_write: true,
                                 count_as_download: false,

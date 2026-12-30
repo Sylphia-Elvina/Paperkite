@@ -182,7 +182,7 @@ async function handleWindowsAutoUpdate() {
     }
     if (sync.isConfigured) {
       operationLock.updateDetail(lockToken, "正在同步最新改动到云端…");
-      await sync.syncBeforeLeave().catch(() => {});
+      await sync.syncBeforeLeave(5000, { ignoreAutoSyncPause: true }).catch(() => {});
     }
 
     operationLock.updateDetail(lockToken, "正在连接更新服务器…");
@@ -191,7 +191,10 @@ async function handleWindowsAutoUpdate() {
       updateResult.value.assetName,
     );
     launchSucceeded = true;
-    operationLock.updateDetail(lockToken, "安装包已拉起，应用即将自动重启完成更新…");
+    operationLock.updateDetail(
+      lockToken,
+      "安装包已拉起，应用即将自动重启完成更新（若取消安装请重启应用）…",
+    );
     ws.showToast("安装包已就绪，正在自动覆盖更新并重启…");
   } catch (err) {
     updateError.value = formatErrorMessage(err);

@@ -6,6 +6,7 @@ import BookSearchSidebar from "@/components/workspace/BookSearchSidebar.vue";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useOperationLockStore } from "@/stores/operationLock";
+import { useSyncStore } from "@/stores/sync";
 import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import {
@@ -159,6 +160,7 @@ describe("BookSearchSidebar", () => {
     const dialog = useDialogStore();
     const launcher = useModalLauncherStore();
     const operationLock = useOperationLockStore();
+    const sync = useSyncStore();
 
     ws.currentBook = book;
     ws.currentChapterId = "c1";
@@ -210,7 +212,7 @@ describe("BookSearchSidebar", () => {
       attachTo: document.body,
     });
 
-    return { wrapper, ws, ui, dialog, launcher, operationLock };
+    return { wrapper, ws, ui, dialog, launcher, operationLock, sync };
   }
 
   it("searches on Enter, shows scope counts, folds/expands cards, highlights occurrences & snippet fallback, and re-searches on caseSensitive toggle", async () => {
@@ -482,7 +484,7 @@ describe("BookSearchSidebar", () => {
   });
 
   it("handles confirm cancel, book switch during confirm, flush failure, operationLock lifecycle, replace error, and post-replace re-search failure", async () => {
-    const { wrapper: w, ws, dialog, launcher, operationLock } = mountSidebar();
+    const { wrapper: w, ws, dialog, launcher, operationLock, sync } = mountSidebar();
     const errorSpy = vi.spyOn(ws, "setError");
     const toastSpy = vi.spyOn(ws, "showToast");
     const flushSpy = vi.spyOn(ws, "flushPendingSaves");
@@ -547,6 +549,7 @@ describe("BookSearchSidebar", () => {
     await w.find(".inline-replace-btn").trigger("click");
     await flushPromises();
     expect(operationLock.isLocked).toBe(true);
+    expect(sync.autoSyncPaused).toBe(true);
 
     // While replacing is in flight: search/replace inputs, filter, clear, and replace controls are disabled
     const clearBtn = w.find("button[aria-label='清空输入']");
@@ -570,6 +573,7 @@ describe("BookSearchSidebar", () => {
     failDeferred.reject(writeErr);
     await flushPromises();
     expect(operationLock.isLocked).toBe(false);
+    expect(sync.autoSyncPaused).toBe(false);
     expect((searchInput.element as HTMLInputElement).disabled).toBe(false);
     expect((clearBtn.element as HTMLButtonElement).disabled).toBe(false);
     expect((replaceInput.element as HTMLInputElement).disabled).toBe(false);
@@ -600,7 +604,9 @@ describe("BookSearchSidebar", () => {
     await flushPromises();
 
     expect(operationLock.isLocked).toBe(false);
+    expect(sync.autoSyncPaused).toBe(false);
     expect(ws.refreshCurrentBookTree).toHaveBeenCalled();
+    expect(ws.updateTabTitle).toHaveBeenCalledWith("outline:book:bo1", "总纲 · 主线");
     expect(ws.selectChapter).toHaveBeenCalledWith("c1");
     expect(ws.refreshEntities).toHaveBeenCalled();
     expect(ws.refreshBookNotes).toHaveBeenCalled();

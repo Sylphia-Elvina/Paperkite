@@ -534,4 +534,58 @@ describe("useSyncPreviewModal", () => {
     expect(operationLock.isLocked).toBe(false);
     expect(modal.actionBusy.value).toBe(false);
   });
+
+  it("releases operationLock before invoking onOpenConflicts on committed and stale-completed conflict paths", async () => {
+    const sync = useSyncStore();
+    const ws = useWorkspaceStore();
+    const operationLock = useOperationLockStore();
+    sync.config = makeConfig();
+    sync.showPreviewModal = true;
+    vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
+
+    const conflictReport = {
+      status: "conflict",
+      downloaded: 1,
+      uploaded: 0,
+      deletedLocal: 0,
+      deletedRemote: 0,
+      merged: 0,
+      conflictsCreated: 1,
+      rev: 8,
+      syncedAt: "2026-12-28T00:05:00Z",
+      message: "发现 1 处冲突",
+    };
+
+    const lockStates: boolean[] = [];
+    const onOpenConflicts = vi.fn(() => {
+      lockStates.push(operationLock.isLocked);
+    });
+    const modal = useSyncPreviewModal({ onOpenConflicts });
+
+    // 1. Direct committed path with conflictsCreated > 0
+    sync.pendingPlan = makeSummary("sp_commit_conflict");
+    vi.spyOn(sync, "commitPendingPlan").mockResolvedValueOnce({
+      status: "committed",
+      report: conflictReport,
+    });
+    await modal.handleApply();
+    expect(onOpenConflicts).toHaveBeenCalledTimes(1);
+    expect(lockStates[0]).toBe(false);
+    expect(operationLock.isLocked).toBe(false);
+
+    // 2. Stale -> refresh completed path with conflictsCreated > 0
+    sync.pendingPlan = makeSummary("sp_stale_conflict");
+    vi.spyOn(sync, "commitPendingPlan").mockResolvedValueOnce({
+      status: "stale",
+      message: "云端内容已更新",
+    });
+    vi.spyOn(sync, "refreshPendingPlanAfterStale").mockResolvedValueOnce({
+      status: "completed",
+      report: conflictReport,
+    });
+    await modal.handleApply();
+    expect(onOpenConflicts).toHaveBeenCalledTimes(2);
+    expect(lockStates[1]).toBe(false);
+    expect(operationLock.isLocked).toBe(false);
+  });
 });

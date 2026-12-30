@@ -458,4 +458,63 @@ describe("useWorkspaceStore race & state invariants", () => {
       bk_b: "data:image/png;base64,COVER_B",
     });
   });
+
+  it("openMobileDetail flushes saves, clears currentChapterId, pushes detail page, and blocks navigation on flush failure", async () => {
+    const ws = useWorkspaceStore();
+    const ui = useUiStore();
+    ws.currentBook = makeBook("bk_m", "ch_m1");
+    ws.currentChapterId = "ch_m1";
+    ui.openMobileChapterPage(null, "ch_m1");
+
+    const calls: string[] = [];
+    const detail = { kind: "note" as const, id: "nt_1" };
+
+    // 1. Flush fails -> blocks navigation and preserves currentChapterId
+    const unregisterFail = ws.registerAutoSaveController(
+      {
+        hasPending: () => true,
+        flush: async () => {
+          calls.push("flush-fail");
+          return false;
+        },
+        suspend: () => {},
+        reset: () => {},
+        waitForInFlight: async () => {},
+        resume: () => {},
+      },
+      { getDocKey: () => "chapter:ch_m1" },
+    );
+
+    const blocked = await ws.openMobileDetail(detail, true);
+    unregisterFail();
+    expect(blocked).toBe(false);
+    expect(calls).toEqual(["flush-fail"]);
+    expect(ws.currentChapterId).toBe("ch_m1");
+    expect(ui.mobileBookPage).toBe("chapter");
+
+    // 2. Flush succeeds -> clears currentChapterId and pushes mobile detail page
+    const unregisterOk = ws.registerAutoSaveController(
+      {
+        hasPending: () => true,
+        flush: async () => {
+          calls.push("flush-ok");
+          return true;
+        },
+        suspend: () => {},
+        reset: () => {},
+        waitForInFlight: async () => {},
+        resume: () => {},
+      },
+      { getDocKey: () => "chapter:ch_m1" },
+    );
+
+    const navigated = await ws.openMobileDetail(detail, true);
+    unregisterOk();
+    expect(navigated).toBe(true);
+    expect(calls).toEqual(["flush-fail", "flush-ok"]);
+    expect(ws.currentChapterId).toBeNull();
+    expect(ui.mobileBookPage).toBe("detail");
+    expect(ui.mobileBookDetail).toEqual(detail);
+    expect(ui.popMobilePage()).toEqual({ page: "chapter", chapterId: "ch_m1" });
+  });
 });

@@ -909,4 +909,39 @@ describe("useSyncStore version tracking, preview confirmation & syncBeforeLeave"
     });
     expect(sync.conflicts.map((c) => c.id)).toEqual(["cf_server"]);
   });
+
+  it("skips syncBeforeLeave while paused unless ignoreAutoSyncPause=true, returns noop when syncing, and floors conflictCount decrements", async () => {
+    const sync = useSyncStore();
+    sync.config = makeConfig();
+    sync.status = { ...makeStatus(), conflictCount: 0 };
+
+    // 1. syncBeforeLeave respects autoSyncPaused by default and bypasses when ignoreAutoSyncPause=true
+    sync.notifyLocalChange("typing");
+    sync.pauseAutoSync();
+    await sync.syncBeforeLeave(5000);
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+
+    apiMocks.prepareSyncPlan.mockResolvedValueOnce(makeCompletedOutcome(11));
+    await sync.syncBeforeLeave(5000, { ignoreAutoSyncPause: true });
+    expect(apiMocks.prepareSyncPlan).toHaveBeenCalledTimes(1);
+    sync.resumeAutoSync();
+    sync.clearScheduledSync();
+
+    // 2. triggerSyncAfterConflictsCleared returns "noop" while syncing === true
+    apiMocks.prepareSyncPlan.mockClear();
+    sync.syncing = true;
+    expect(sync.triggerSyncAfterConflictsCleared()).toBe("noop");
+    expect(apiMocks.prepareSyncPlan).not.toHaveBeenCalled();
+    sync.syncing = false;
+
+    // 3. removeResolvedConflictLocally does not drop below conflictCount - 1 when count exceeds loaded list length
+    sync.status = { ...makeStatus(), conflictCount: 3 };
+    sync.conflicts = [{ id: "cf_only_loaded" } as never];
+    apiMocks.resolveConflict.mockResolvedValueOnce(undefined);
+    apiMocks.getSyncStatus.mockRejectedValueOnce(new Error("status err"));
+    apiMocks.listConflicts.mockRejectedValueOnce(new Error("list err"));
+    await sync.resolveConflict("cf_only_loaded", "local");
+    expect(sync.conflicts).toHaveLength(0);
+    expect(sync.conflictCount).toBe(2);
+  });
 });

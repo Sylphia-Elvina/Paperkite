@@ -470,5 +470,50 @@ describe("Workspace editor guards (OutlineTabEditor, NoteTabEditor, EntityTabEdi
       expect(wrapper.find(".pk-state-notice.variant-warn").exists()).toBe(false);
       expect(wrapper.text()).toContain("角色甲");
     });
+
+    it("flushes draft via saveEntity and preserves original extensions when readonly flips from false to true", async () => {
+      const pinia = createTestPinia();
+      const ws = useWorkspaceStore();
+      const originalExtensions = { customMeta: { version: 2 }, keepFlag: true };
+      const entity: EntityCard = {
+        ...createEntity(),
+        extensions: originalExtensions,
+      };
+      ws.currentBook = createBook();
+      ws.entities = [entity];
+      apiMock.saveEntity.mockResolvedValueOnce({
+        ...entity,
+        detailMarkdown: "切换只读前的未保存草稿",
+        updatedAt: "2026-12-21T00:00:00Z",
+      });
+
+      wrapper = mount(EntityTabEditor, {
+        props: { entityId: "ent_1", readonly: false },
+        global: createComponentGlobal(pinia),
+      });
+      await flushPromises();
+
+      await wrapper.find(".is-edit-btn").trigger("click");
+      await flushPromises();
+
+      const detailTextarea = wrapper.find("textarea[placeholder='使用 Markdown 撰写详细设定内容……']");
+      expect(detailTextarea.exists()).toBe(true);
+      await detailTextarea.setValue("切换只读前的未保存草稿");
+      await flushPromises();
+
+      await wrapper.setProps({ readonly: true });
+      await flushPromises();
+
+      expect(apiMock.saveEntity).toHaveBeenCalledTimes(1);
+      expect(apiMock.saveEntity).toHaveBeenCalledWith(
+        "bk_1",
+        expect.objectContaining({
+          id: "ent_1",
+          detailMarkdown: "切换只读前的未保存草稿",
+          extensions: originalExtensions,
+        }),
+      );
+      expect(wrapper.find(".readonly-badge").text()).toBe("当前编辑");
+    });
   });
 });

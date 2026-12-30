@@ -609,7 +609,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
             ) {
               draft.chapterContent.value = chDoc.content;
             }
-            draft.chapterOutline.value = outlineDoc.content;
+            if (!isDocPendingSave(`outline:chap:${cid}`)) {
+              draft.chapterOutline.value = outlineDoc.content;
+            }
             snapshots.value = snapList;
           } else {
             draft.clearActiveChapterState();
@@ -626,6 +628,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         if (ui.isMobileViewport && mobileSyncResult.clearedTop) {
           draft.clearActiveChapterState();
           showToast("当前查看的文档已在云端删除，已返回书籍主页");
+        } else if (
+          ui.isMobileViewport &&
+          ui.mobileLeftDrawerOpen &&
+          mobileSyncResult.clearedDrawerDetail
+        ) {
+          showToast("当前查看的参考文档已在云端删除");
         }
         const launcher = useModalLauncherStore();
         launcher.notifyAllChaptersUpdated();
@@ -722,6 +730,27 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       } else {
         ui.openMobileChapterPage(returnToDetail, ch.id);
       }
+    } finally {
+      mobileNavBusy = false;
+    }
+  }
+
+  async function openMobileDetail(
+    detail: import("@/stores/ui").MobileLeftDetail,
+    push = false,
+  ): Promise<boolean> {
+    if (mobileNavBusy) return false;
+    mobileNavBusy = true;
+    try {
+      const ok = await flushAllAndNotifyLeaveIfDirty();
+      if (!ok) return false;
+      draft.clearActiveChapterState();
+      if (push) {
+        ui.pushMobilePage({ page: "detail", detail });
+      } else {
+        ui.openMobileDetailPage(detail, false);
+      }
+      return true;
     } finally {
       mobileNavBusy = false;
     }
@@ -998,6 +1027,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     goToLobby,
     openBookInTab,
     openMobileChapter,
+    openMobileDetail,
     exitMobileChapterToHub,
     popMobileWorkspacePage,
     refreshBookNotes,

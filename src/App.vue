@@ -144,12 +144,12 @@ async function openConflictMerger(chapterId: string | null = null) {
 
 async function handleStatusSyncClick() {
   if (operationLock.isLocked || ui.meSubpageBackLocked) return;
-  if (sync.uiState === "pending_pull") {
-    sync.openPendingPreview();
-    return;
-  }
   if (sync.uiState === "conflict" || sync.conflictCount > 0) {
     await openConflictMerger(null);
+    return;
+  }
+  if (sync.uiState === "pending_pull") {
+    sync.openPendingPreview();
     return;
   }
   if (!sync.isConfigured) {
@@ -190,12 +190,12 @@ async function handleGlobalSearchNavigate(match: WorkspaceSearchMatch) {
       if (match.scope === "chapters") {
         await ws.openMobileChapter(match.targetId);
       } else if (match.scope === "entities") {
-        ui.openMobileDetailPage({ kind: "entity", id: match.targetId });
+        await ws.openMobileDetail({ kind: "entity", id: match.targetId });
       } else if (match.scope === "notes") {
-        ui.openMobileDetailPage({ kind: "note", id: match.targetId });
+        await ws.openMobileDetail({ kind: "note", id: match.targetId });
       } else if (match.scope === "outlines") {
         const target = resolveOutlineTarget(match.targetId, ws.currentBook);
-        if (target) ui.openMobileDetailPage({ kind: "outline", ...target });
+        if (target) await ws.openMobileDetail({ kind: "outline", ...target });
       }
       return;
     }
@@ -343,12 +343,17 @@ async function flushAndSyncOnMobileBackground() {
     appInfo.value?.platform === "ios" ||
     (!appInfo.value &&
       (ui.isMobileViewport || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)));
-  if (!isMobilePlatform || mobileBackgroundFlushInFlight) return;
+  if (!isMobilePlatform || mobileBackgroundFlushInFlight || operationLock.isLocked) return;
   mobileBackgroundFlushInFlight = true;
   try {
     const flushed = await ws.flushPendingSaves();
     if (!flushed) return;
-    if (sync.isConfigured && sync.config?.autoSync) {
+    if (
+      !operationLock.isLocked &&
+      !sync.autoSyncPaused &&
+      sync.isConfigured &&
+      sync.config?.autoSync
+    ) {
       void sync.syncBeforeLeave(5000);
     }
   } finally {
@@ -548,11 +553,20 @@ onMounted(async () => {
               return;
             }
           }
+          if (operationLock.isLocked) {
+            ws.showToast("正在执行关键数据操作，请等待完成后再关闭窗口");
+            return;
+          }
+          if (sync.syncing) {
+            ws.showToast("正在同步云端数据，请等待完成后再关闭窗口");
+            return;
+          }
           shouldDestroy = true;
           if (
             flushedOk &&
             sync.isConfigured &&
             sync.config?.autoSync &&
+            sync.conflictCount === 0 &&
             (sync.dirtySinceLastSync || sync.syncing)
           ) {
             let resolveSkip: (() => void) | null = null;

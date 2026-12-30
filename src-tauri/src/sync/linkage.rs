@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::error::{PaperkiteError, PaperkiteResult};
 use crate::models::book::{BookMeta, OutlineScope};
 use crate::models::sync::SyncManifest;
 use crate::models::workspace::{BookSummary, WorkspaceIndex};
@@ -100,16 +101,23 @@ impl SyncLinkagePlan {
     }
 }
 
-fn read_local_json_opt<T: serde::de::DeserializeOwned>(
+fn read_local_json_checked<T: serde::de::DeserializeOwned>(
     store: &WorkspaceStore,
     rel_path: &str,
     local_files: &BTreeMap<String, LocalFileSnapshot>,
-) -> Option<T> {
-    let snap = local_files.get(rel_path)?;
-    let bytes = with_rel_path_lock(store, rel_path, || read_file_if_exists(&snap.abs_path))
-        .ok()
-        .flatten()?;
-    read_json_bytes::<T>(&bytes).ok()
+) -> PaperkiteResult<Option<T>> {
+    let Some(snap) = local_files.get(rel_path) else {
+        return Ok(None);
+    };
+    let Some(bytes) = with_rel_path_lock(store, rel_path, || read_file_if_exists(&snap.abs_path))?
+    else {
+        return Ok(None);
+    };
+    match read_json_bytes::<T>(&bytes) {
+        Ok(val) => Ok(Some(val)),
+        Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => Err(err),
+        Err(_) => Ok(None),
+    }
 }
 
 fn read_remote_json_opt<T: serde::de::DeserializeOwned>(
@@ -268,7 +276,7 @@ pub(crate) fn compute_sync_linkage_plan(
     base_manifest: &SyncManifest,
     remote_manifest: &SyncManifest,
     prefetched_remote: &BTreeMap<String, Vec<u8>>,
-) -> SyncLinkagePlan {
+) -> PaperkiteResult<SyncLinkagePlan> {
     let mut plan = SyncLinkagePlan::default();
 
     // 1. Scan all book child files in memory to detect which books/volumes/chapters/outlines
@@ -320,7 +328,8 @@ pub(crate) fn compute_sync_linkage_plan(
     }
 
     // 2. Determine target workspace.json and preserved book IDs.
-    let local_ws: Option<WorkspaceIndex> = read_local_json_opt(store, "workspace.json", local_files);
+    let local_ws: Option<WorkspaceIndex> =
+        read_local_json_checked(store, "workspace.json", local_files)?;
     let remote_ws: Option<WorkspaceIndex> = read_remote_json_opt("workspace.json", prefetched_remote);
     let base_ws: Option<WorkspaceIndex> = store.read_sync_workspace_base();
 
@@ -366,7 +375,8 @@ pub(crate) fn compute_sync_linkage_plan(
     if let Some(ref mut ws) = target_ws {
         for bid in &locally_modified_books {
             let book_rel = format!("books/{bid}/book.json");
-            let local_book: Option<BookMeta> = read_local_json_opt(store, &book_rel, local_files);
+            let local_book: Option<BookMeta> =
+            read_local_json_checked(store, &book_rel, local_files)?;
             if ensure_book_in_workspace(ws, bid, local_ws.as_ref(), local_book.as_ref()) {
                 ws_reconciled = true;
             }
@@ -420,7 +430,8 @@ pub(crate) fn compute_sync_linkage_plan(
             plan.revived_books_from_local.insert(bid.clone());
         }
 
-        let local_book: Option<BookMeta> = read_local_json_opt(store, &book_rel, local_files);
+        let local_book: Option<BookMeta> =
+            read_local_json_checked(store, &book_rel, local_files)?;
         let remote_book: Option<BookMeta> = read_remote_json_opt(&book_rel, prefetched_remote);
         let base_book: Option<BookMeta> = store.read_sync_book_base(bid);
 
@@ -512,5 +523,5 @@ pub(crate) fn compute_sync_linkage_plan(
         }
     }
 
-    plan
+    Ok(plan)
 }

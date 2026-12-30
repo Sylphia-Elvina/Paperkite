@@ -294,7 +294,7 @@ async function handleManualSync() {
               <div v-else class="profile-bio muted">点击右侧按钮可自定义头像、笔名与签名</div>
             </div>
           </div>
-          <button class="btn-outline" @click="showProfileModal = true">
+          <button class="btn-outline" :disabled="isNavBlocked" @click="showProfileModal = true">
             <Pencil :size="13" />
             <span>编辑资料</span>
           </button>

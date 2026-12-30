@@ -241,12 +241,10 @@ fn collect_conflict_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Pap
     Ok(())
 }
 
-/// Checks whether at least one unresolved `.conflict.*` file exists for `target_rel_path`
-/// by inspecting only the owning directory (O(directory entries), zero file reads).
-pub(crate) fn has_conflict_for_rel_path(
+fn collect_conflicts_for_rel_path(
     root: &Path,
     target_rel_path: &str,
-) -> PaperkiteResult<bool> {
+) -> PaperkiteResult<Vec<String>> {
     let (dir_rel, _) = match target_rel_path.rsplit_once('/') {
         Some((d, f)) => (Some(d), f),
         None => (None, target_rel_path),
@@ -256,8 +254,9 @@ pub(crate) fn has_conflict_for_rel_path(
         None => root.to_path_buf(),
     };
     if !dir_abs.exists() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
+    let mut matches = Vec::new();
     for entry in fs::read_dir(&dir_abs)? {
         let entry = entry?;
         let path = entry.path();
@@ -270,10 +269,20 @@ pub(crate) fn has_conflict_for_rel_path(
             None => name,
         };
         if parse_target_from_conflict_rel_path(&rel_posix).as_deref() == Some(target_rel_path) {
-            return Ok(true);
+            matches.push(rel_posix);
         }
     }
-    Ok(false)
+    matches.sort();
+    Ok(matches)
+}
+
+/// Checks whether at least one unresolved `.conflict.*` file exists for `target_rel_path`
+/// by inspecting only the owning directory (O(directory entries), zero file reads).
+pub(crate) fn has_conflict_for_rel_path(
+    root: &Path,
+    target_rel_path: &str,
+) -> PaperkiteResult<bool> {
+    Ok(!collect_conflicts_for_rel_path(root, target_rel_path)?.is_empty())
 }
 
 fn has_any_conflict_in_dir(root: &Path, dir: &Path) -> PaperkiteResult<bool> {
@@ -577,20 +586,24 @@ fn assess_conflict_health(
         Err(err) => Some(format!("读取云端冲突副本失败: {err}")),
     };
 
-    let (target_file_missing, local_error) = match fs::read(&target_abs) {
-        Ok(bytes) => (
-            false,
-            validate_target_doc_bytes(&target, &bytes)
-                .err()
-                .map(|e| e.to_string()),
-        ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (true, None),
-        Err(err) => (false, Some(format!("读取本地主文件失败: {err}"))),
+    let (target_file_missing, local_error, local_unsupported_schema) = match fs::read(&target_abs) {
+        Ok(bytes) => match validate_target_doc_bytes(&target, &bytes) {
+            Ok(_) => (false, None, false),
+            Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => {
+                (false, Some(err.to_string()), true)
+            }
+            Err(err) => (false, Some(err.to_string()), false),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (true, None, false),
+        Err(err) => (false, Some(format!("读取本地主文件失败: {err}")), false),
     };
 
     let target_missing = target_file_missing || book_or_catalog_missing;
     let can_adopt_local = !target_missing && local_error.is_none();
-    let can_adopt_remote = !book_or_catalog_missing && remote_error.is_none();
+    // Never allow downgrading a newer-schemaVersion local primary file via `Remote` overwrite;
+    // marking both sides unadoptable unlocks the safe cleanup escape hatch without touching local/cloud data.
+    let can_adopt_remote =
+        !book_or_catalog_missing && remote_error.is_none() && !local_unsupported_schema;
 
     Ok(ConflictAssessment {
         target_rel,
@@ -664,30 +677,40 @@ pub fn list_conflicts(
             ),
         };
 
-        let (current_content, local_title, target_file_missing, local_error) =
-            match fs::read(&target_abs) {
-                Ok(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes).into_owned();
-                    match validate_target_doc_bytes(&target, &bytes) {
-                        Ok(title) => (text, title, false, None),
-                        Err(err) => (text, None, false, Some(err.to_string())),
+        let (
+            current_content,
+            local_title,
+            target_file_missing,
+            local_error,
+            local_unsupported_schema,
+        ) = match fs::read(&target_abs) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                match validate_target_doc_bytes(&target, &bytes) {
+                    Ok(title) => (text, title, false, None, false),
+                    Err(err @ PaperkiteError::UnsupportedSchemaVersion { .. }) => {
+                        (text, None, false, Some(err.to_string()), true)
                     }
+                    Err(err) => (text, None, false, Some(err.to_string()), false),
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    (String::new(), None, true, None)
-                }
-                Err(err) => (
-                    String::new(),
-                    None,
-                    false,
-                    Some(format!("读取本地主文件失败: {err}")),
-                ),
-            };
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                (String::new(), None, true, None, false)
+            }
+            Err(err) => (
+                String::new(),
+                None,
+                false,
+                Some(format!("读取本地主文件失败: {err}")),
+                false,
+            ),
+        };
 
         let book_or_catalog_missing = !catalog_exists;
         let target_missing = target_file_missing || book_or_catalog_missing;
         let can_adopt_local = !target_missing && local_error.is_none();
-        let can_adopt_remote = !book_or_catalog_missing && remote_error.is_none();
+        let can_adopt_remote =
+            !book_or_catalog_missing && remote_error.is_none() && !local_unsupported_schema;
         let read_error = join_errors(local_error.as_deref(), remote_error.as_deref());
 
         let item_title = match &target {
@@ -946,24 +969,48 @@ fn align_baseline_after_conflict(
     let recorded_remote = state.pending_conflicts.remove(conflict_id);
     let mut changed = recorded_remote.is_some();
 
-    // Advance `base_manifest[target_rel]` only after the LAST conflict copy for this target
-    // has been removed, preventing earlier resolutions from clobbering sibling conflict copies.
-    if update_base_manifest && !has_conflict_for_rel_path(store.root(), target_rel)? {
-        let next_entry = recorded_remote.or_else(|| {
-            fallback_remote_bytes.map(|bytes| SyncFileEntry {
-                sha256: sha256_hex(bytes),
-                updated_at: Utc::now(),
-                size: bytes.len() as u64,
-                deleted: false,
-                remote_key: None,
-            })
-        });
-        if let Some(entry) = next_entry {
-            state
-                .base_manifest
-                .files
-                .insert(target_rel.to_string(), entry);
-            changed = true;
+    let remaining_conflicts = collect_conflicts_for_rel_path(store.root(), target_rel)?;
+    if update_base_manifest {
+        if remaining_conflicts.is_empty() {
+            // Advance `base_manifest[target_rel]` only after the LAST conflict copy for this target
+            // has been removed, preventing earlier resolutions from clobbering sibling conflict copies.
+            let next_entry = recorded_remote.or_else(|| {
+                fallback_remote_bytes.map(|bytes| SyncFileEntry {
+                    sha256: sha256_hex(bytes),
+                    updated_at: Utc::now(),
+                    size: bytes.len() as u64,
+                    deleted: false,
+                    remote_key: None,
+                })
+            });
+            if let Some(entry) = next_entry {
+                state
+                    .base_manifest
+                    .files
+                    .insert(target_rel.to_string(), entry);
+                changed = true;
+            }
+        } else if let Some(removed_entry) = recorded_remote {
+            // Carry forward the highest-watermark remote entry to remaining sibling conflict copies
+            // so resolving newest-first (default UI order) never regresses `base_manifest` to an older rev.
+            let mut updated_any_sibling = false;
+            for sibling_id in &remaining_conflicts {
+                if let Some(existing) = state.pending_conflicts.get_mut(sibling_id) {
+                    updated_any_sibling = true;
+                    if removed_entry.updated_at > existing.updated_at {
+                        *existing = removed_entry.clone();
+                        changed = true;
+                    }
+                }
+            }
+            if !updated_any_sibling {
+                if let Some(first_sibling) = remaining_conflicts.first() {
+                    state
+                        .pending_conflicts
+                        .insert(first_sibling.clone(), removed_entry);
+                    changed = true;
+                }
+            }
         }
     }
 
@@ -1188,12 +1235,21 @@ pub fn resolve_conflict(
                     for ch in &mut book.chapters {
                         ch.has_conflict = false;
                     }
-                    let book_lock = store.book_mutex(book_id)?;
-                    let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ =
-                        guard_existing_json_before_remote_overwrite::<BookMeta>(&target_abs)?;
-                    store.save_book_tree_unlocked(&book)?;
-                    store.write_sync_book_base(&book)?;
+                    let total_words: usize = book.chapters.iter().map(|c| c.word_count).sum();
+                    {
+                        let book_lock = store.book_mutex(book_id)?;
+                        let _book_guard = book_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ =
+                            guard_existing_json_before_remote_overwrite::<BookMeta>(&target_abs)?;
+                        store.save_book_tree_unlocked(&book)?;
+                        store.write_sync_book_base(&book)?;
+                    }
+                    if let Err(err) = store.sync_book_summary_words(book_id, total_words) {
+                        crate::logging::log_backend_warn(
+                            "sync:conflict",
+                            &format!("采用云端作品元数据后同步总字数失败 ({book_id}): {err}"),
+                        );
+                    }
                 }
                 SyncTextDocTarget::DailyStats { book_id } => {
                     let book_lock = store.book_mutex(book_id)?;

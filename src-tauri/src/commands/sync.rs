@@ -158,7 +158,7 @@ pub async fn discard_conflict(
         sync_arc.discard_conflict(&store_owned, &conflict_id)
     })
     .await
-    .map_err(|e| PaperkiteError::Sync(format!("放弃同步冲突副本任务异常: {e}")))
+    .map_err(|e| PaperkiteError::Sync(format!("清理异常冲突副本任务异常: {e}")))
     .and_then(|inner| inner);
     log_cmd_result(res)
 }

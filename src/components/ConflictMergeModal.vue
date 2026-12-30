@@ -82,7 +82,14 @@ const {
 
     <div v-else-if="sync.conflicts.length === 0" class="empty-all">
       <p>当前没有任何未解决的同步冲突，云同步已恢复可用。</p>
-      <button type="button" class="secondary-btn" @click="emit('close')">关闭</button>
+      <button
+        type="button"
+        class="secondary-btn"
+        :disabled="closeDisabled"
+        @click="handleRequestClose"
+      >
+        关闭
+      </button>
     </div>
 
     <div v-else class="modal-body">

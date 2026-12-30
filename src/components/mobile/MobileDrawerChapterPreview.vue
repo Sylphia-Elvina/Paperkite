@@ -57,7 +57,9 @@ const volumeTitle = computed(() => {
   return ws.currentBook?.volumes.find((v) => v.id === vid)?.title ?? "所属分卷";
 });
 
-const isActiveEditingChapter = computed(() => ws.currentChapterId === props.chapterId);
+const isActiveEditingChapter = computed(
+  () => ui.mobileBookPage === "chapter" && ws.currentChapterId === props.chapterId,
+);
 const effectiveReadonly = computed(() => props.readonly || isActiveEditingChapter.value);
 
 const displayContent = computed(() =>

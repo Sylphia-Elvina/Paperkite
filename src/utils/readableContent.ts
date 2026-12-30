@@ -16,6 +16,9 @@ export interface ReadableFormatResult {
   parseError: string | null;
 }
 
+export const ENTITY_READABLE_FALLBACK_TEXT =
+  "设定内容格式异常或版本不兼容，无法按字段预览";
+
 export const NOTE_READABLE_FALLBACK_TEXT =
   "笔记内容格式异常或版本不兼容，无法按字段预览";
 
@@ -67,7 +70,10 @@ export function formatEntityJsonReadable(rawJson: string): ReadableFormatResult 
   }
   const text = formatEntitySnapshotReadable(rawJson);
   if (text === ENTITY_SNAPSHOT_FALLBACK_TEXT) {
-    return { text, parseError: ENTITY_SNAPSHOT_FALLBACK_TEXT };
+    return {
+      text: ENTITY_READABLE_FALLBACK_TEXT,
+      parseError: ENTITY_READABLE_FALLBACK_TEXT,
+    };
   }
   return { text, parseError: null };
 }
@@ -134,7 +140,7 @@ export function formatProfileJsonReadable(rawJson: string): ReadableFormatResult
   lines.push(`笔名：${nickname || "未设置"}`);
   if (typeof parsed.avatarPath === "string" && parsed.avatarPath.trim()) {
     lines.push(`头像文件：${parsed.avatarPath.trim()}`);
-  } else if (parsed.avatarPath === null) {
+  } else {
     lines.push("头像文件：未设置");
   }
   lines.push("");

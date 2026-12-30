@@ -4,6 +4,7 @@ import { formatDocumentContent } from "@/editor/novelFormatting";
 import { useDialogStore } from "@/stores/dialog";
 import { useModalLauncherStore } from "@/stores/modalLauncher";
 import { useOperationLockStore } from "@/stores/operationLock";
+import { useSyncStore } from "@/stores/sync";
 import {
   formatBlankLineModeLabel,
   useUiStore,
@@ -35,11 +36,16 @@ export function useBatchFormatting() {
   const dialog = useDialogStore();
   const launcher = useModalLauncherStore();
   const operationLock = useOperationLockStore();
+  const sync = useSyncStore();
   const formatting = ref(false);
 
   async function formatBookChapters() {
     const book = ws.currentBook;
     if (!book || formatting.value) return;
+    if (sync.syncing) {
+      ws.showToast("正在同步云端数据，请等待完成后再批量排版");
+      return;
+    }
     const chapters = [...book.chapters];
     if (chapters.length === 0) {
       ws.showToast("当前作品暂无章节可排版");
@@ -55,6 +61,7 @@ export function useBatchFormatting() {
 
     formatting.value = true;
     const bookId = book.id;
+    sync.pauseAutoSync();
     try {
       await operationLock.runLocked(
         {
@@ -63,6 +70,9 @@ export function useBatchFormatting() {
           delayMs: 180,
         },
         async () => {
+          if (sync.syncing) {
+            throw new Error("正在同步云端数据，请等待完成后再批量排版");
+          }
           const flushed = await ws.flushPendingSaves();
           if (!flushed) {
             throw new Error("当前文档保存失败，已中止批量排版以防覆盖最新修改");
@@ -115,6 +125,7 @@ export function useBatchFormatting() {
     } catch (err) {
       ws.setError(err);
     } finally {
+      sync.resumeAutoSync();
       formatting.value = false;
     }
   }
@@ -122,6 +133,10 @@ export function useBatchFormatting() {
   async function formatBookOutlines() {
     const book = ws.currentBook;
     if (!book || formatting.value) return;
+    if (sync.syncing) {
+      ws.showToast("正在同步云端数据，请等待完成后再批量排版");
+      return;
+    }
 
     const scopes: OutlineScope[] = [
       ...ws.orderedBookOutlines.map((o): OutlineScope => ({ book: { outlineId: o.id } })),
@@ -142,6 +157,7 @@ export function useBatchFormatting() {
 
     formatting.value = true;
     const bookId = book.id;
+    sync.pauseAutoSync();
     try {
       await operationLock.runLocked(
         {
@@ -150,6 +166,9 @@ export function useBatchFormatting() {
           delayMs: 180,
         },
         async () => {
+          if (sync.syncing) {
+            throw new Error("正在同步云端数据，请等待完成后再批量排版");
+          }
           const flushed = await ws.flushPendingSaves();
           if (!flushed) {
             throw new Error("当前文档保存失败，已中止批量排版以防覆盖最新修改");
@@ -206,6 +225,7 @@ export function useBatchFormatting() {
     } catch (err) {
       ws.setError(err);
     } finally {
+      sync.resumeAutoSync();
       formatting.value = false;
     }
   }
@@ -213,6 +233,10 @@ export function useBatchFormatting() {
   async function formatBookNotes() {
     const book = ws.currentBook;
     if (!book || formatting.value) return;
+    if (sync.syncing) {
+      ws.showToast("正在同步云端数据，请等待完成后再批量排版");
+      return;
+    }
     if (ws.bookNotes.length === 0) {
       ws.showToast("当前作品暂无笔记可排版");
       return;
@@ -227,6 +251,7 @@ export function useBatchFormatting() {
 
     formatting.value = true;
     const bookId = book.id;
+    sync.pauseAutoSync();
     try {
       await operationLock.runLocked(
         {
@@ -235,6 +260,9 @@ export function useBatchFormatting() {
           delayMs: 180,
         },
         async () => {
+          if (sync.syncing) {
+            throw new Error("正在同步云端数据，请等待完成后再批量排版");
+          }
           const flushed = await ws.flushPendingSaves();
           if (!flushed) {
             throw new Error("当前文档保存失败，已中止批量排版以防覆盖最新修改");
@@ -288,6 +316,7 @@ export function useBatchFormatting() {
     } catch (err) {
       ws.setError(err);
     } finally {
+      sync.resumeAutoSync();
       formatting.value = false;
     }
   }

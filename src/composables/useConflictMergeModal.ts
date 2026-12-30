@@ -127,6 +127,9 @@ export function useConflictMergeModal(options: UseConflictMergeModalOptions) {
     if (c.remoteError) {
       parts.push(`云端副本异常：${c.remoteError}`);
     }
+    if (!canAdoptLocal.value && !canAdoptRemote.value && !c.targetMissing && !c.remoteError && c.localError) {
+      parts.push("为防止降级覆写更高版本本地文件，当前禁止采用云端覆盖，可清理此异常冲突副本解除同步冻结。");
+    }
     if (parts.length === 0 && c.readError) {
       parts.push(c.readError);
     }
@@ -220,33 +223,42 @@ export function useConflictMergeModal(options: UseConflictMergeModalOptions) {
 
     resolving.value = true;
     try {
-      const flushed = await ws.flushPendingSaves();
-      if (!flushed) {
-        ws.setError("当前存在未保存成功的修改，请先重试保存后再裁决冲突");
-        return;
-      }
-      await sync.resolveConflict(conflict.id, choice);
-      resolvedAny = true;
-      await notifyViewsAfterChoice(conflict, choice);
+      await operationLock.runLocked(
+        {
+          title: choice === "local" ? "正在采用本地版本…" : "正在采用云端版本…",
+          detail: "正在创建保护快照、写入文件并更新同步基线，请稍候",
+          delayMs: 120,
+        },
+        async () => {
+          const flushed = await ws.flushPendingSaves();
+          if (!flushed) {
+            ws.setError("当前存在未保存成功的修改，请先重试保存后再裁决冲突");
+            return;
+          }
+          await sync.resolveConflict(conflict.id, choice);
+          resolvedAny = true;
+          await notifyViewsAfterChoice(conflict, choice);
 
-      // L1: Only mention snapshot backup when the discarded side was actually valid and present.
-      const backupHint = !supportsSnapshotBackup.value
-        ? ""
-        : choice === "local"
-          ? !conflict.remoteError
-            ? "（云端版本已存入历史快照）"
-            : ""
-          : !conflict.targetMissing && !conflict.localError
-            ? "（原本地版本已存入历史快照）"
-            : "";
-      ws.showToast(
-        choice === "local" ? `已采用本地版本${backupHint}` : `已采用云端版本${backupHint}`,
+          // L1: Only mention snapshot backup when the discarded side was actually valid and present.
+          const backupHint = !supportsSnapshotBackup.value
+            ? ""
+            : choice === "local"
+              ? !conflict.remoteError
+                ? "（云端版本已存入历史快照）"
+                : ""
+              : !conflict.targetMissing && !conflict.localError
+                ? "（原本地版本已存入历史快照）"
+                : "";
+          ws.showToast(
+            choice === "local" ? `已采用本地版本${backupHint}` : `已采用云端版本${backupHint}`,
+          );
+
+          // L3: Use unified `sync.conflictCount === 0` criteria for auto-closing.
+          if (sync.conflictCount === 0) {
+            options.onClose();
+          }
+        },
       );
-
-      // L3: Use unified `sync.conflictCount === 0` criteria for auto-closing.
-      if (sync.conflictCount === 0) {
-        options.onClose();
-      }
     } catch (err) {
       ws.setError(err);
     } finally {
@@ -268,12 +280,21 @@ export function useConflictMergeModal(options: UseConflictMergeModalOptions) {
 
     resolving.value = true;
     try {
-      await sync.discardConflict(conflict.id);
-      resolvedAny = true;
-      ws.showToast("已清理异常冲突副本");
-      if (sync.conflictCount === 0) {
-        options.onClose();
-      }
+      await operationLock.runLocked(
+        {
+          title: "正在清理异常冲突副本…",
+          detail: "正在移除本地冲突副本并刷新同步状态，请稍候",
+          delayMs: 120,
+        },
+        async () => {
+          await sync.discardConflict(conflict.id);
+          resolvedAny = true;
+          ws.showToast("已清理异常冲突副本");
+          if (sync.conflictCount === 0) {
+            options.onClose();
+          }
+        },
+      );
     } catch (err) {
       ws.setError(err);
     } finally {

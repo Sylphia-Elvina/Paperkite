@@ -248,6 +248,7 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
         title: "正在应用云端同步变更",
         detail: "正在校验文件完整性、创建同步前快照并写入本地工作区，请稍候…",
       });
+      let shouldOpenConflicts = false;
       try {
         const result = await sync.commitPendingPlan();
         if (result.status === "stale") {
@@ -265,18 +266,20 @@ export function useSyncPreviewModal(options: { onOpenConflicts?: () => void } = 
           if (refreshed.status === "completed") {
             ws.showToast(refreshed.report.message);
             if (refreshed.report.conflictsCreated > 0) {
-              options.onOpenConflicts?.();
+              shouldOpenConflicts = true;
             }
           }
-          return;
-        }
-
-        ws.showToast(result.report.message);
-        if (result.report.conflictsCreated > 0) {
-          options.onOpenConflicts?.();
+        } else {
+          ws.showToast(result.report.message);
+          if (result.report.conflictsCreated > 0) {
+            shouldOpenConflicts = true;
+          }
         }
       } finally {
         operationLock.endLock(lockToken);
+      }
+      if (shouldOpenConflicts) {
+        options.onOpenConflicts?.();
       }
     } catch (err) {
       actionError.value = formatErrorMessage(err, "应用云端同步变更失败");

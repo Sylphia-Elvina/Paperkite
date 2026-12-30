@@ -58,6 +58,8 @@ const editFormRef = ref<InstanceType<typeof EntityEditForm> | null>(null);
 let lastHydratedUpdatedAt = "";
 let hasHydratedCurrent = false;
 let isDeleted = false;
+let loadedWasWritable = !props.readonly;
+let loadedExtensions: Record<string, unknown> = {};
 let switchSeq = 0;
 let suppressEmitSavedDepth = 0;
 let unregisterFlusher: (() => void) | null = null;
@@ -79,7 +81,7 @@ function hasSubstantialContent(): boolean {
 
 const saver = useAutoSaveController({
   delayMs: () => ui.autoSaveDelayMs,
-  canSave: () => Boolean(!props.readonly && !notFound.value && ws.currentBook && !isDeleted && name.value.trim()),
+  canSave: () => Boolean(loadedWasWritable && !notFound.value && ws.currentBook && !isDeleted && name.value.trim()),
   capture: () => ({
     wasNew: activeEntityId.value === null,
     payload: {
@@ -94,6 +96,7 @@ const saver = useAutoSaveController({
         .filter((f) => f.label || f.value),
       detailMarkdown: detailMarkdown.value,
       tags: [...tags.value],
+      extensions: { ...loadedExtensions },
     },
   }),
   persist: async (snap) => {
@@ -125,6 +128,7 @@ function applyCardToForm(card: EntityCard) {
       ? card.summaryFields.map((f) => ({ ...f }))
       : [{ label: "", value: "" }];
   detailMarkdown.value = card.detailMarkdown;
+  loadedExtensions = card.extensions ? { ...card.extensions } : {};
   lastHydratedUpdatedAt = card.updatedAt;
   hasHydratedCurrent = true;
 }
@@ -136,6 +140,7 @@ function hydrateForTargetId(targetId: string) {
   saver.reset("saved");
   hasHydratedCurrent = false;
   lastHydratedUpdatedAt = "";
+  loadedExtensions = {};
 
   if (targetId === "new") {
     notFound.value = false;
@@ -182,7 +187,7 @@ async function saveNow(options?: {
   suppressEmitSaved?: boolean;
   notifyEmptyName?: boolean;
 }): Promise<boolean> {
-  if (props.readonly || notFound.value || !ws.currentBook || isDeleted) return true;
+  if (!loadedWasWritable || notFound.value || !ws.currentBook || isDeleted) return true;
   if (!saver.hasPending()) return true;
 
   if (!name.value.trim()) {
@@ -498,6 +503,7 @@ async function handleOpenAppearanceChapter(chapterId: string) {
 function syncFlusherRegistration() {
   unregisterFlusher?.();
   unregisterFlusher = null;
+  loadedWasWritable = !props.readonly;
   if (props.readonly) {
     isEditing.value = false;
     saver.reset("saved");
@@ -509,13 +515,20 @@ function syncFlusherRegistration() {
     onAbandon: () => {
       isDeleted = true;
     },
-    canResume: () => !isDeleted && !props.readonly && !notFound.value,
+    canResume: () => !isDeleted && loadedWasWritable && !props.readonly && !notFound.value,
   });
 }
 
 watch(
   () => props.readonly,
-  () => {
+  async (nextReadonly) => {
+    const seq = ++switchSeq;
+    if (nextReadonly && loadedWasWritable && !isDeleted && saver.hasPending()) {
+      const ok = await saveNow({ suppressEmitSaved: true });
+      if (seq !== switchSeq) return;
+      if (!ok) return;
+    }
+    if (seq !== switchSeq) return;
     syncFlusherRegistration();
   },
 );
@@ -527,7 +540,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unregisterFlusher?.();
   unregisterFlusher = null;
-  if (!props.readonly && !isDeleted && saver.hasPending() && name.value.trim()) {
+  if (loadedWasWritable && !isDeleted && saver.hasPending() && name.value.trim()) {
     void ws.trackPendingBackgroundSave(
       saveNow({ suppressEmitSaved: true, notifyEmptyName: false }),
     );

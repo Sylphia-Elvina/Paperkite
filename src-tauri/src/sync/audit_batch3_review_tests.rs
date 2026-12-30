@@ -1211,3 +1211,274 @@ fn m10_backend_readable_formatters_match_frontend_contract() {
         "笔名：未设置\n头像文件：未设置\n\n【个人签名】\n（暂无签名）"
     );
 }
+
+#[test]
+fn conflict_newer_schema_local_with_valid_remote_unlocks_escape_hatch_without_downgrade() {
+    let dir = TempDirGuard::new("schema_escape");
+    let store = WorkspaceStore::new(dir.path().to_path_buf());
+    store.ensure_initialized().unwrap();
+    let book = store
+        .create_book("测试作品".into(), "作者甲".into(), "".into())
+        .unwrap();
+    let ent = store
+        .save_entity(
+            &book.id,
+            SaveEntityInput {
+                id: None,
+                name: "角色甲".into(),
+                icon: "user".into(),
+                aliases: vec![],
+                highlight_enabled: true,
+                color_token: "character".into(),
+                summary_fields: vec![],
+                detail_markdown: "初始设定".into(),
+                tags: vec![],
+                extensions: Extensions::new(),
+            },
+        )
+        .unwrap();
+
+    let ent_rel = format!("books/{}/entities/{}.json", book.id, ent.id);
+    let ent_abs = store.entity_path(&book.id, &ent.id).unwrap();
+    let valid_remote_bytes = fs::read(&ent_abs).unwrap();
+
+    let mut newer_val: serde_json::Value = serde_json::from_slice(&valid_remote_bytes).unwrap();
+    newer_val["schemaVersion"] = serde_json::json!(99);
+    let newer_local_bytes = serde_json::to_vec_pretty(&newer_val).unwrap();
+    atomic_write_bytes(&ent_abs, &newer_local_bytes).unwrap();
+
+    let ts = Utc::now();
+    let ent_cf =
+        make_unique_conflict_rel_path(store.root(), &ent_rel, "remote", ts, &HashSet::new())
+            .unwrap();
+    atomic_write_bytes(&dir.path().join(&ent_cf), &valid_remote_bytes).unwrap();
+
+    let mut state = store.load_sync_state().unwrap();
+    state.base_manifest.files.insert(
+        ent_rel.clone(),
+        SyncFileEntry {
+            sha256: "orig-base-sha".into(),
+            updated_at: ts,
+            size: 10,
+            deleted: false,
+            remote_key: None,
+        },
+    );
+    state.pending_conflicts.insert(
+        ent_cf.clone(),
+        SyncFileEntry {
+            sha256: sha256_hex(&valid_remote_bytes),
+            updated_at: ts,
+            size: valid_remote_bytes.len() as u64,
+            deleted: false,
+            remote_key: None,
+        },
+    );
+    store.save_sync_state(&state).unwrap();
+
+    let items = list_conflicts(&store, Some(&book.id)).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, ent_cf);
+    assert!(!items[0].can_adopt_local);
+    assert!(!items[0].can_adopt_remote);
+
+    let err = resolve_conflict(&store, &ent_cf, ConflictResolutionChoice::Remote)
+        .expect_err("must reject downgrading newer schemaVersion local file");
+    assert!(matches!(
+        err,
+        PaperkiteError::UnsupportedSchemaVersion {
+            found: 99,
+            supported: SCHEMA_VERSION,
+            ..
+        }
+    ));
+
+    discard_conflict(&store, &ent_cf).unwrap();
+    assert!(!dir.path().join(&ent_cf).exists());
+    assert_eq!(fs::read(&ent_abs).unwrap(), newer_local_bytes);
+
+    let state_after = store.load_sync_state().unwrap();
+    assert_eq!(
+        state_after
+            .base_manifest
+            .files
+            .get(&ent_rel)
+            .map(|e| e.sha256.as_str()),
+        Some("orig-base-sha")
+    );
+    assert!(!state_after.pending_conflicts.contains_key(&ent_cf));
+}
+
+#[test]
+fn linkage_reconciled_fast_path_rejects_newer_schema_and_backs_up_corrupt_local() {
+    // Subcase A: local book.json with schemaVersion 99 + remote change triggers linkage ->
+    // must abort with UnsupportedSchemaVersion and leave local high-version book.json untouched.
+    let (_da, _db, store_a, store_b, cloud, book_id) = setup_pair("linkage_newer_schema");
+    store_a
+        .create_chapter(&book_id, None, "第一章".into(), Some("初版".into()))
+        .unwrap();
+    run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+    run_incremental_sync(&store_b, &cloud, "dev_b").unwrap();
+
+    let book_abs_b = store_b.book_dir(&book_id).unwrap().join("book.json");
+    let mut book_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(&book_abs_b).unwrap()).unwrap();
+    book_val["schemaVersion"] = serde_json::json!(99);
+    let newer_book_bytes = serde_json::to_vec_pretty(&book_val).unwrap();
+    atomic_write_bytes(&book_abs_b, &newer_book_bytes).unwrap();
+
+    store_a
+        .create_chapter(&book_id, None, "第二章".into(), Some("远端新增".into()))
+        .unwrap();
+    run_incremental_sync(&store_a, &cloud, "dev_a").unwrap();
+
+    let err = run_incremental_sync(&store_b, &cloud, "dev_b")
+        .expect_err("linkage must abort on newer schemaVersion local book.json");
+    assert!(matches!(
+        err,
+        PaperkiteError::UnsupportedSchemaVersion {
+            found: 99,
+            supported: SCHEMA_VERSION,
+            ..
+        }
+    ));
+    assert_eq!(fs::read(&book_abs_b).unwrap(), newer_book_bytes);
+
+    // Subcase B: corrupt local workspace.json + locally created book triggers linkage.reconciled_workspace
+    // fast path (snapshot_before_overwrite: local_snap.is_some()) -> repairs workspace.json and writes
+    // `workspace.json.corrupt.*.bak`.
+    // Note: linkage.reconciled_books cannot be triggered when local book.json itself is corrupt because
+    // read_local_json_checked returns None for parse errors, leaving target_book == remote_book.clone()
+    // where ensure_book_entries_alive(book, remote) is always a no-op.
+    let (_da2, _db2, store_a2, store_b2, cloud2, book_id2) = setup_pair("linkage_corrupt_local");
+    let local_book2 = store_b2
+        .create_book("本地新书".into(), "作者乙".into(), "".into())
+        .unwrap();
+    let ws_abs_b2 = store_b2.workspace_index_path();
+    atomic_write_bytes(&ws_abs_b2, b"{corrupt").unwrap();
+
+    store_a2
+        .create_chapter(&book_id2, None, "远端章".into(), Some("远端内容".into()))
+        .unwrap();
+    run_incremental_sync(&store_a2, &cloud2, "dev_a").unwrap();
+
+    run_incremental_sync(&store_b2, &cloud2, "dev_b").unwrap();
+    let repaired_ws: WorkspaceIndex = read_json_file(&ws_abs_b2).unwrap();
+    assert!(repaired_ws.books.iter().any(|b| b.id == book_id2));
+    assert!(repaired_ws.books.iter().any(|b| b.id == local_book2.id));
+    let has_ws_bak = fs::read_dir(store_b2.root())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.starts_with("workspace.json.corrupt.") && name.ends_with(".bak")
+        });
+    assert!(
+        has_ws_bak,
+        "linkage reconciled fast path must back up corrupt local index as .corrupt.*.bak"
+    );
+}
+
+#[test]
+fn multi_sibling_conflicts_resolved_newest_first_preserves_high_watermark_baseline() {
+    let dir = TempDirGuard::new("multi_newest_first");
+    let store = WorkspaceStore::new(dir.path().to_path_buf());
+    store.ensure_initialized().unwrap();
+    let book = store.create_book("测试书".into(), "".into(), "".into()).unwrap();
+    let ch = store
+        .create_chapter(&book.id, None, "第一章".into(), Some("本地正文".into()))
+        .unwrap();
+    let ch_rel = format!("books/{}/chapters/{}.txt", book.id, ch.id);
+
+    let ts_old = Utc::now() - Duration::seconds(30);
+    let ts_new = ts_old + Duration::seconds(20);
+    let cf_old =
+        make_unique_conflict_rel_path(store.root(), &ch_rel, "remote", ts_old, &HashSet::new())
+            .unwrap();
+    let mut reserved = HashSet::new();
+    reserved.insert(cf_old.clone());
+    let cf_new =
+        make_unique_conflict_rel_path(store.root(), &ch_rel, "remote", ts_new, &reserved).unwrap();
+
+    atomic_write_bytes(&dir.path().join(&cf_old), b"remote old").unwrap();
+    atomic_write_bytes(&dir.path().join(&cf_new), b"remote new").unwrap();
+
+    let mut state = store.load_sync_state().unwrap();
+    state.base_manifest.files.insert(
+        ch_rel.clone(),
+        SyncFileEntry {
+            sha256: "orig-base-sha".into(),
+            updated_at: ts_old - Duration::seconds(10),
+            size: 10,
+            deleted: false,
+            remote_key: None,
+        },
+    );
+    state.pending_conflicts.insert(
+        cf_old.clone(),
+        SyncFileEntry {
+            sha256: "old-remote-sha".into(),
+            updated_at: ts_old,
+            size: 10,
+            deleted: false,
+            remote_key: None,
+        },
+    );
+    state.pending_conflicts.insert(
+        cf_new.clone(),
+        SyncFileEntry {
+            sha256: "new-remote-sha".into(),
+            updated_at: ts_new,
+            size: 10,
+            deleted: false,
+            remote_key: None,
+        },
+    );
+    store.save_sync_state(&state).unwrap();
+
+    // Resolve newest first (default UI order): base_manifest must NOT advance yet.
+    resolve_conflict(&store, &cf_new, ConflictResolutionChoice::Local).unwrap();
+    let state_mid = store.load_sync_state().unwrap();
+    assert_eq!(state_mid.base_manifest.files[&ch_rel].sha256, "orig-base-sha");
+
+    // Resolve older sibling: base_manifest must keep high-watermark `new-remote-sha`.
+    resolve_conflict(&store, &cf_old, ConflictResolutionChoice::Local).unwrap();
+    let state_end = store.load_sync_state().unwrap();
+    assert_eq!(state_end.base_manifest.files[&ch_rel].sha256, "new-remote-sha");
+}
+
+#[test]
+fn resolve_conflict_remote_book_meta_syncs_workspace_total_words() {
+    let dir = TempDirGuard::new("remote_book_words");
+    let store = WorkspaceStore::new(dir.path().to_path_buf());
+    store.ensure_initialized().unwrap();
+    let book = store.create_book("测试书".into(), "".into(), "".into()).unwrap();
+    let ch = store
+        .create_chapter(&book.id, None, "第一章".into(), Some("短正文".into()))
+        .unwrap();
+
+    let book_rel = format!("books/{}/book.json", book.id);
+    let mut remote_book = store.get_book_tree(&book.id).unwrap();
+    remote_book
+        .chapters
+        .iter_mut()
+        .find(|c| c.id == ch.id)
+        .unwrap()
+        .word_count = 1234;
+    let remote_bytes = serde_json::to_vec_pretty(&remote_book).unwrap();
+
+    let book_cf = make_unique_conflict_rel_path(
+        store.root(),
+        &book_rel,
+        "remote",
+        Utc::now(),
+        &HashSet::new(),
+    )
+    .unwrap();
+    atomic_write_bytes(&dir.path().join(&book_cf), &remote_bytes).unwrap();
+
+    resolve_conflict(&store, &book_cf, ConflictResolutionChoice::Remote).unwrap();
+    let ws = store.get_workspace().unwrap();
+    let summary = ws.books.iter().find(|b| b.id == book.id).unwrap();
+    assert_eq!(summary.total_words, 1234);
+}

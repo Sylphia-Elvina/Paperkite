@@ -487,6 +487,11 @@ onMounted(async () => {
   background: rgba(220, 38, 38, 0.08);
 }
 
+.ghost-danger-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .ghost-danger-btn:hover {
     background: rgba(220, 38, 38, 0.08);

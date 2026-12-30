@@ -221,7 +221,7 @@ function makeEntity(overrides: Partial<EntityCard> = {}): EntityCard {
     highlightEnabled: true,
     colorToken: "character",
     summaryFields: [
-      { label: "身份", value: "测试宗门弟子" },
+      { label: "身份", value: "测试角色描述" },
       { label: "武器", value: "长剑" },
     ],
     detailMarkdown: "性格**沉稳**。\n\n[安全链接](https://example.com/lore)",
@@ -1138,7 +1138,7 @@ describe("Mobile swipe sheets integration", () => {
         const summaryItems = wrapper.findAll(".summary-item");
         expect(summaryItems).toHaveLength(2);
         expect(summaryItems[0].text()).toContain("身份");
-        expect(summaryItems[0].text()).toContain("测试宗门弟子");
+        expect(summaryItems[0].text()).toContain("测试角色描述");
         expect(summaryItems[1].text()).toContain("武器");
         expect(summaryItems[1].text()).toContain("长剑");
 

@@ -932,7 +932,7 @@ pub(crate) fn prepare_sync_plan_with_provider(
         &base_manifest,
         &remote_manifest,
         &prefetched_indices,
-    );
+    )?;
 
     struct RawPullItem {
         rel_path: String,

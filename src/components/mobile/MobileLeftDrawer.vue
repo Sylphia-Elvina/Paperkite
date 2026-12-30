@@ -285,21 +285,24 @@ async function openCurrentDetailInMainEditor() {
     if (detail.kind === "outline") {
       const ok = await drawerOutlineEditorRef.value?.flushSave();
       if (ok === false) return;
-      ui.pushMobilePage({ page: "detail", detail: { ...detail, title: mobileLeftDetailTitle.value } });
+      await ws.openMobileDetail(
+        { ...detail, title: mobileLeftDetailTitle.value },
+        true,
+      );
       return;
     }
     if (detail.kind === "note") {
       const ok = await drawerNoteEditorRef.value?.flushSave();
       if (ok === false) return;
       const updatedDetail = ui.mobileLeftDetail ?? detail;
-      ui.pushMobilePage({ page: "detail", detail: updatedDetail });
+      await ws.openMobileDetail(updatedDetail, true);
       return;
     }
     if (detail.kind === "entity") {
       const ok = await drawerEntityEditorRef.value?.flushSave();
       if (ok === false) return;
       const updatedDetail = ui.mobileLeftDetail ?? detail;
-      ui.pushMobilePage({ page: "detail", detail: updatedDetail });
+      await ws.openMobileDetail(updatedDetail, true);
     }
   });
 }

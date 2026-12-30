@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useBatchFormatting } from "./useBatchFormatting";
 import { useDialogStore } from "@/stores/dialog";
 import { useOperationLockStore } from "@/stores/operationLock";
+import { useSyncStore } from "@/stores/sync";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { BookMeta, NoteItem } from "@/types/models";
 
@@ -90,12 +91,14 @@ describe("useBatchFormatting", () => {
   it("locks the UI during chapter batch formatting, snapshots changed chapters, and updates active content", async () => {
     const ws = useWorkspaceStore();
     const lock = useOperationLockStore();
+    const sync = useSyncStore();
     ws.currentBook = makeBook();
     ws.currentChapterId = "ch_1";
     ws.chapterContent = "  旧段落一\n  旧段落二";
     vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
 
     let lockedDuringSave = false;
+    let pausedDuringSave = false;
     apiMocks.readChapter.mockResolvedValue({
       bookId: "bk_1",
       chapterId: "ch_1",
@@ -104,13 +107,16 @@ describe("useBatchFormatting", () => {
     apiMocks.createSystemSnapshot.mockResolvedValue(undefined);
     apiMocks.saveChapter.mockImplementation(async () => {
       lockedDuringSave = lock.isLocked;
+      pausedDuringSave = sync.autoSyncPaused;
     });
 
     const { formatBookChapters } = useBatchFormatting();
     await formatBookChapters();
 
     expect(lockedDuringSave).toBe(true);
+    expect(pausedDuringSave).toBe(true);
     expect(lock.isLocked).toBe(false);
+    expect(sync.autoSyncPaused).toBe(false);
     expect(apiMocks.createSystemSnapshot).toHaveBeenCalledWith(
       "bk_1",
       "ch_1",
@@ -138,18 +144,25 @@ describe("useBatchFormatting", () => {
   it("formats outlines and notes under operation lock and syncs updated state", async () => {
     const ws = useWorkspaceStore();
     const lock = useOperationLockStore();
+    const sync = useSyncStore();
     ws.currentBook = makeBook();
     ws.currentChapterId = "ch_1";
     ws.chapterOutline = "  旧章纲";
     vi.spyOn(ws, "flushPendingSaves").mockResolvedValue(true);
 
+    let pausedDuringOutlineSave = false;
+    let pausedDuringNoteSave = false;
     apiMocks.readOutline.mockResolvedValue({ bookId: "bk_1", content: "  旧大纲" });
     apiMocks.createSystemSnapshot.mockResolvedValue(undefined);
-    apiMocks.saveOutline.mockResolvedValue(undefined);
+    apiMocks.saveOutline.mockImplementation(async () => {
+      pausedDuringOutlineSave = sync.autoSyncPaused;
+    });
 
     const { formatBookOutlines, formatBookNotes } = useBatchFormatting();
     await formatBookOutlines();
 
+    expect(pausedDuringOutlineSave).toBe(true);
+    expect(sync.autoSyncPaused).toBe(false);
     expect(lock.isLocked).toBe(false);
     expect(apiMocks.saveOutline).toHaveBeenCalledTimes(2);
     expect(ws.chapterOutline).toBe("旧大纲");
@@ -168,9 +181,14 @@ describe("useBatchFormatting", () => {
     };
     ws.bookNotes = [note];
     apiMocks.listNotes.mockResolvedValue([note]);
-    apiMocks.saveNote.mockResolvedValue(note);
+    apiMocks.saveNote.mockImplementation(async () => {
+      pausedDuringNoteSave = sync.autoSyncPaused;
+      return note;
+    });
 
     await formatBookNotes();
+    expect(pausedDuringNoteSave).toBe(true);
+    expect(sync.autoSyncPaused).toBe(false);
     expect(lock.isLocked).toBe(false);
     expect(apiMocks.saveNote).toHaveBeenCalledWith(
       expect.objectContaining({ id: "nt_1", content: "需要排版的内容" }),
